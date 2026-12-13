@@ -14,11 +14,13 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "npm run build -w @openride/protocol && npm run build -w @openride/mcp-driver-tools && npm run build -w @openride/agents && npm run build -w @openride/simulator",
+    "build": "npm run build -w @openride/protocol && npm run build -w @openride/mcp-driver-tools && npm run build -w @openride/agents && npm run build -w @openride/simulator && npm run build -w @openride/pilot-gateway",
     "test": "vitest run",
     "test:watch": "vitest",
     "sim:cli": "tsx apps/simulator/src/cli-demo.ts",
-    "sim:web": "tsx apps/simulator/src/web-server.ts"
+    "sim:web": "tsx apps/simulator/src/web-server.ts",
+    "pilot:start": "tsx apps/pilot-gateway/src/server.ts",
+    "interop:python": "tsx apps/simulator/src/interop-ts-python-runner.ts"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",

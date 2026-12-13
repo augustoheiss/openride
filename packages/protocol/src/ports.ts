@@ -72,13 +72,22 @@ export type ConfirmSlotResult =
   | { ok: true; slot: ScheduledSlot; replayed: boolean }
   | { ok: false; code: "SLOT_CONFLICT" | "QUOTE_EXPIRED"; reason: string };
 
+export interface BlockSlotCommand {
+  driverId: string;
+  startAtIso: string;
+  endAtIso: string;
+  reason?: string;
+}
+
 export interface ScheduleLedgerPort {
   isAvailable(driverId: string, startAtIso: string, endAtIso: string, nowIso?: string): boolean;
   listActiveSlots(driverId: string, nowIso?: string): ScheduledSlot[];
   holdSlot(cmd: HoldSlotCommand, nowIso?: string): HoldSlotResult;
   confirmSlot(cmd: ConfirmSlotCommand, nowIso?: string): ConfirmSlotResult;
+  blockSlot(cmd: BlockSlotCommand, nowIso?: string): ConfirmSlotResult;
   releaseHold(driverId: string, quoteId: string): boolean;
   cancelBooking(driverId: string, bookingId: string, passengerId: string): boolean;
+  tryMarkWebhookProcessed(messageId: string, nowIso?: string): boolean;
   close(): void;
 }
 

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import {
   ClientFactory,
   ClientFactoryOptions,
+  DefaultAgentCardResolver,
   JsonRpcTransportFactory,
   createAuthenticatingFetchWithRetry,
 } from "@a2a-js/sdk/client";
@@ -82,6 +83,15 @@ export class HandoffCoordinator {
     private readonly peerAuth?: PeerAuthPort,
     private readonly onTrace?: (event: AgentTraceEvent) => void,
   ) {}
+
+  getCircuitStatus(peerId: string, nowMs: number = Date.now()): { open: boolean; failures: number } {
+    const state = this.circuits.get(peerId);
+    if (!state) return { open: false, failures: 0 };
+    if (state.openUntilMs > nowMs) {
+      return { open: true, failures: state.failures };
+    }
+    return { open: false, failures: state.failures };
+  }
 
   private isCircuitOpen(peerId: string, nowMs: number): boolean {
     const state = this.circuits.get(peerId);
@@ -243,15 +253,25 @@ export class HandoffCoordinator {
     timeoutMs: number,
     bearerToken?: string,
   ): Promise<RideQuoteOffer | null> {
+    const deadlineSignal = AbortSignal.timeout(timeoutMs);
+    const timedFetch: typeof fetch = (input, init) =>
+      fetch(input, {
+        ...init,
+        signal: init?.signal
+          ? AbortSignal.any([init.signal, deadlineSignal])
+          : deadlineSignal,
+      });
+
     const fetchImpl = bearerToken
-      ? createAuthenticatingFetchWithRetry(fetch, {
+      ? createAuthenticatingFetchWithRetry(timedFetch, {
           headers: async () => ({ Authorization: `Bearer ${bearerToken}` }),
           shouldRetryWithHeaders: async () => undefined,
         })
-      : fetch;
+      : timedFetch;
 
     const factory = new ClientFactory(
       ClientFactoryOptions.createFrom(ClientFactoryOptions.default, {
+        cardResolver: new DefaultAgentCardResolver({ fetchImpl: timedFetch }),
         transports: [new JsonRpcTransportFactory({ fetchImpl })],
       }),
     );
@@ -272,7 +292,7 @@ export class HandoffCoordinator {
         },
         metadata: undefined,
       },
-      { signal: AbortSignal.timeout(timeoutMs) },
+      { signal: deadlineSignal },
     );
 
     const data = extractDataPayloadFromTaskOrMessage(result);

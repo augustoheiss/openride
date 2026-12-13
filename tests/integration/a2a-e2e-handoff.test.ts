@@ -201,6 +201,8 @@ describe("A2A v1.0 End-to-End Federated Mobility Network", () => {
     if (confirmRes.response.kind !== "openride.booking_receipt") return;
 
     expect(confirmRes.response.providerDriverId).toBe("driver-beta");
+    expect(confirmRes.response.viaHandoffFromDriverId).toBe("driver-alfa");
+    expect(confirmRes.response.handoffChain).toEqual(["driver-alfa", "driver-beta"]);
     expect(confirmRes.response.paymentSettlement.platformFeeCents).toBe(0);
     expect(confirmRes.response.paymentSettlement.referralCreditCents).toBe(300);
 

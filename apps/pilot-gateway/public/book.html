@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OpenRide — Agendar Corrida Direta (0% Taxa)</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1020'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%2338bdf8' stroke-width='6'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%2334d399'/%3E%3C/svg%3E"
+    />
+    <style>
+      :root {
+        --bg: #0b1020;
+        --panel: #121a30;
+        --border: #243154;
+        --text: #e6ecf8;
+        --muted: #93a4c8;
+        --accent: #38bdf8;
+        --green: #34d399;
+        --amber: #fbbf24;
+        --red: #f87171;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.5;
+      }
+      main {
+        max-width: 640px;
+        margin: 0 auto;
+        padding: 20px 16px 48px;
+        display: grid;
+        gap: 16px;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 18px;
+      }
+      h1 { margin: 0 0 6px; font-size: 1.25rem; }
+      h2 { margin: 0 0 12px; font-size: 1.05rem; }
+      .muted { color: var(--muted); font-size: 0.9rem; }
+      label { display: block; font-size: 0.85rem; color: var(--muted); margin: 10px 0 4px; }
+      input, select, textarea {
+        width: 100%;
+        padding: 10px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: #080c17;
+        color: var(--text);
+        font-size: 0.95rem;
+      }
+      .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+      button, .btn {
+        display: inline-block;
+        width: 100%;
+        margin-top: 12px;
+        padding: 12px 14px;
+        border-radius: 10px;
+        border: 1px solid #3b82f6;
+        background: #1d4ed8;
+        color: #fff;
+        font-weight: 700;
+        font-size: 0.95rem;
+        cursor: pointer;
+        text-align: center;
+        text-decoration: none;
+      }
+      button.secondary { background: #172546; border-color: var(--border); color: var(--accent); }
+      button.green, .btn.green { background: #047857; border-color: var(--green); }
+      .pill {
+        display: inline-block;
+        padding: 3px 9px;
+        border-radius: 999px;
+        font-size: 0.78rem;
+        background: #172546;
+        border: 1px solid var(--border);
+        color: var(--green);
+      }
+      .pill.handoff { color: var(--amber); border-color: #92400e; }
+      .pix-box {
+        background: #080c17;
+        border: 1px dashed var(--green);
+        border-radius: 8px;
+        padding: 10px;
+        word-break: break-all;
+        font-family: ui-monospace, SFMono-Regular, monospace;
+        font-size: 0.78rem;
+        margin-top: 8px;
+      }
+      .error { color: var(--red); font-weight: 600; }
+      .hidden { display: none; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <section class="card">
+        <span class="pill">OpenRide A2A · Taxa Plataforma R$ 0,00</span>
+        <h1 id="driverTitle">Carregando motorista...</h1>
+        <div class="muted" id="driverMeta">Protocolo aberto com handoff para colegas de confiança.</div>
+      </section>
+
+      <section class="card">
+        <h2>Atalho por frase livre (0 tokens de IA)</h2>
+        <textarea
+          id="naturalText"
+          rows="2"
+          placeholder="Ex.: Quero ir do Centro pro Aeroporto amanhã às 08h15"
+        ></textarea>
+        <button class="secondary" onclick="parseIntent()">Interpretar frase automaticamente</button>
+      </section>
+
+      <section class="card">
+        <h2>Detalhes do Agendamento</h2>
+        <label for="passengerName">Seu nome / apelido</label>
+        <input id="passengerName" value="Passageiro Piloto" />
+
+        <div class="row">
+          <div>
+            <label for="pickupSelect">Origem</label>
+            <select id="pickupSelect"></select>
+          </div>
+          <div>
+            <label for="dropoffSelect">Destino</label>
+            <select id="dropoffSelect"></select>
+          </div>
+        </div>
+
+        <label for="scheduledAt">Data e horário (UTC ISO — ex.: 2026-12-14T11:15:00Z dispara handoff em Alfa)</label>
+        <input id="scheduledAt" value="2026-12-14T11:15:00Z" />
+
+        <button onclick="requestQuote()">Cotar Corrida via A2A</button>
+        <div id="statusMsg" class="muted" style="margin-top: 10px;"></div>
+      </section>
+
+      <section class="card hidden" id="quoteCard">
+        <h2>Cotação Recebida</h2>
+        <div id="quoteDetails"></div>
+        <button class="green" onclick="confirmQuote()">Confirmar Corrida e Gerar Pix Direto</button>
+      </section>
+
+      <section class="card hidden" id="receiptCard">
+        <h2>Corrida Confirmada!</h2>
+        <div id="receiptDetails"></div>
+        <div id="pixContainer" class="hidden">
+          <div class="muted" style="margin-top:10px;"><strong>Pix Copia e Cola (Padrão BCB — direto ao motorista):</strong></div>
+          <div class="pix-box" id="pixPayloadBox"></div>
+          <button class="secondary" onclick="copyPix()">Copiar Pix Copia e Cola</button>
+        </div>
+        <a id="waShareBtn" class="btn green" target="_blank" rel="noopener">Enviar confirmação no WhatsApp</a>
+      </section>
+    </main>
+
+    <script>
+      const driverId = location.pathname.split("/").filter(Boolean)[1] || "driver-alfa";
+      let landmarks = [];
+      let currentOffer = null;
+      let currentPassengerId = "pax-piloto";
+
+      function formatBrl(value) {
+        return Number(value).toFixed(2).replace(".", ",");
+      }
+
+      async function init() {
+        const res = await fetch("/api/public/drivers");
+        const data = await res.json();
+        landmarks = data.landmarks;
+
+        const drv = data.drivers.find((d) => d.driverId === driverId) || data.drivers[0];
+        if (drv) {
+          document.getElementById("driverTitle").textContent = drv.displayName;
+          document.getElementById("driverMeta").textContent =
+            `${drv.serviceArea.city}/${drv.serviceArea.state} · Classe ${drv.vehicleClass} · Handoff ativo: ${drv.supportsHandoff ? "Sim" : "Não"}`;
+        }
+
+        const pickupSel = document.getElementById("pickupSelect");
+        const dropoffSel = document.getElementById("dropoffSelect");
+        for (const lm of landmarks) {
+          pickupSel.add(new Option(lm.zoneLabel, lm.zoneLabel));
+          dropoffSel.add(new Option(lm.zoneLabel, lm.zoneLabel));
+        }
+        pickupSel.value = "Centro";
+        dropoffSel.value = "Aeroporto Afonso Pena";
+      }
+
+      async function parseIntent() {
+        const text = document.getElementById("naturalText").value;
+        const msg = document.getElementById("statusMsg");
+        const res = await fetch("/api/public/parse-intent", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+        });
+        const data = await res.json();
+        if (!data.ok) {
+          msg.innerHTML = `<span class="error">${data.reason}</span>`;
+          return;
+        }
+        document.getElementById("pickupSelect").value = data.pickup.zoneLabel;
+        document.getElementById("dropoffSelect").value = data.dropoff.zoneLabel;
+        document.getElementById("scheduledAt").value = data.scheduledAtIso;
+        msg.textContent = `Interpretado deterministicamente (0 tokens): ${data.pickup.zoneLabel} → ${data.dropoff.zoneLabel} (${data.scheduledAtIso})`;
+      }
+
+      async function requestQuote() {
+        const msg = document.getElementById("statusMsg");
+        const quoteCard = document.getElementById("quoteCard");
+        const receiptCard = document.getElementById("receiptCard");
+        receiptCard.classList.add("hidden");
+        msg.textContent = "Consultando agente A2A...";
+
+        const pickup = landmarks.find((l) => l.zoneLabel === document.getElementById("pickupSelect").value);
+        const dropoff = landmarks.find((l) => l.zoneLabel === document.getElementById("dropoffSelect").value);
+        currentPassengerId =
+          "pax_" +
+          document
+            .getElementById("passengerName")
+            .value.toLowerCase()
+            .replace(/[^a-z0-9]/g, "")
+            .slice(0, 16) || "pax_web";
+
+        const res = await fetch("/api/public/quote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            driverId,
+            passengerId: currentPassengerId,
+            pickup: { lat: pickup.lat, lng: pickup.lng, zoneLabel: pickup.zoneLabel },
+            dropoff: { lat: dropoff.lat, lng: dropoff.lng, zoneLabel: dropoff.zoneLabel },
+            scheduledAtIso: document.getElementById("scheduledAt").value.trim(),
+            allowHandoff: true,
+          }),
+        });
+        const data = await res.json();
+
+        if (data.response?.kind === "openride.quote_offer") {
+          currentOffer = data.response;
+          const o = currentOffer;
+          const handoffBadge = o.viaHandoffFromDriverId
+            ? `<div style="margin-bottom:8px;"><span class="pill handoff">Handoff Federado A2A: ${o.handoffChain.join(" → ")}</span></div>`
+            : "";
+          document.getElementById("quoteDetails").innerHTML = `
+            ${handoffBadge}
+            <div><strong>Motorista executor:</strong> ${o.providerDisplayName}</div>
+            <div><strong>Valor fechado:</strong> R$ ${formatBrl(o.fareBrl)} (taxa plataforma R$ 0,00)</div>
+            <div class="muted">Distância estimada: ${formatBrl(o.estimatedDistanceKm)} km · Duração: ${o.estimatedDurationMin} min · Tokens LLM: ${o.policyAudit.llmTokensUsed}</div>
+          `;
+          quoteCard.classList.remove("hidden");
+          msg.textContent = "Cotação pronta para confirmação.";
+        } else {
+          currentOffer = null;
+          quoteCard.classList.add("hidden");
+          msg.innerHTML = `<span class="error">${data.response?.reason || data.error || "Não foi possível cotar."}</span>`;
+        }
+      }
+
+      async function confirmQuote() {
+        if (!currentOffer) return;
+        const msg = document.getElementById("statusMsg");
+        msg.textContent = "Gravando reserva atômica no agente do motorista...";
+
+        const res = await fetch("/api/public/confirm", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            quoteId: currentOffer.quoteId,
+            passengerId: currentPassengerId,
+            paymentMethod: "pix_direct",
+          }),
+        });
+        const data = await res.json();
+
+        if (data.response?.kind === "openride.booking_receipt") {
+          const r = data.response;
+          document.getElementById("receiptDetails").innerHTML = `
+            <div><strong>Reserva:</strong> <code>${r.bookingId}</code></div>
+            <div><strong>Motorista:</strong> ${r.providerDisplayName} ${r.viaHandoffFromDriverId ? `(cadeia: ${r.handoffChain.join(" → ")})` : ""}</div>
+            <div><strong>Valor:</strong> R$ ${formatBrl(r.fareBrl)} · <strong>Taxa plataforma:</strong> R$ 0,00</div>
+          `;
+          if (r.paymentSettlement?.pixPayload) {
+            document.getElementById("pixPayloadBox").textContent = r.paymentSettlement.pixPayload;
+            document.getElementById("pixContainer").classList.remove("hidden");
+          }
+          const waUrl = `https://wa.me/?text=${encodeURIComponent(data.whatsappShareText || "")}`;
+          document.getElementById("waShareBtn").href = waUrl;
+          document.getElementById("quoteCard").classList.add("hidden");
+          document.getElementById("receiptCard").classList.remove("hidden");
+          msg.textContent = "Corrida confirmada com sucesso!";
+        } else {
+          msg.innerHTML = `<span class="error">${data.response?.reason || data.error || "Falha na confirmação."}</span>`;
+        }
+      }
+
+      async function copyPix() {
+        const txt = document.getElementById("pixPayloadBox").textContent;
+        await navigator.clipboard.writeText(txt);
+        document.getElementById("statusMsg").textContent = "Pix Copia e Cola copiado!";
+      }
+
+      init();
+    </script>
+  </body>
+</html>

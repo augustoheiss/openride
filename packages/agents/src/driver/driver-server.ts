@@ -56,7 +56,9 @@ export interface RunningDriverAgentServer {
   policy: DriverPolicy;
   agentCard: AgentCard;
   ledger: ScheduleLedgerPort;
+  handoffCoordinator: HandoffCoordinator;
   server: Server;
+  updatePolicy(nextPolicy: DriverPolicy): DriverPolicy;
   close(): Promise<void>;
 }
 
@@ -162,7 +164,18 @@ export async function startDriverAgentServer(
     policy,
     agentCard,
     ledger,
+    handoffCoordinator,
     server,
+    updatePolicy(nextPolicy: DriverPolicy): DriverPolicy {
+      const validated = DriverPolicySchema.parse(nextPolicy);
+      if (validated.driverId !== policy.driverId) {
+        throw new Error(`Cannot change driverId from '${policy.driverId}' to '${validated.driverId}'`);
+      }
+      // Validate public AgentCard PII invariants before mutating live policy
+      buildDriverAgentCard(validated, boundUrl);
+      Object.assign(policy, validated);
+      return policy;
+    },
     async close() {
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));

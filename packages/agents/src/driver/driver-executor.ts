@@ -241,6 +241,10 @@ export class DriverAgentExecutor implements AgentExecutor {
   private async evaluateLocalQuote(
     request: RideQuoteRequest,
     referralCreditCents: number,
+    handoffProvenance?: {
+      viaHandoffFromDriverId: string;
+      visitedAgentIds: string[];
+    },
   ): Promise<
     | { ok: true; offer: RideQuoteOffer; route: RouteEstimate }
     | { ok: false; busy: boolean; code: RejectionCode; reason: string }
@@ -303,7 +307,10 @@ export class DriverAgentExecutor implements AgentExecutor {
       providerDriverId: policy.driverId,
       providerDisplayName: policy.displayName,
       providerUrl: this.opts.getPublicUrl(),
-      handoffChain: [policy.driverId],
+      viaHandoffFromDriverId: handoffProvenance?.viaHandoffFromDriverId,
+      handoffChain: handoffProvenance
+        ? [...handoffProvenance.visitedAgentIds, policy.driverId]
+        : [policy.driverId],
       referralCreditCents,
       fareCents: evalRes.profitability.fareCents,
       fareBrl: evalRes.profitability.fareBrl,
@@ -424,7 +431,16 @@ export class DriverAgentExecutor implements AgentExecutor {
       { handoffId: handoff.handoffId, visitedAgentIds: handoff.visitedAgentIds },
     );
 
-    const local = await this.evaluateLocalQuote(handoff.rideRequest, handoff.referralCreditCents);
+    const directReferrer =
+      handoff.visitedAgentIds[handoff.visitedAgentIds.length - 1] ?? handoff.originDriverId;
+    const local = await this.evaluateLocalQuote(
+      handoff.rideRequest,
+      handoff.referralCreditCents,
+      {
+        viaHandoffFromDriverId: directReferrer,
+        visitedAgentIds: handoff.visitedAgentIds,
+      },
+    );
     if (local.ok) {
       this.publishOffer(ctx, eventBus, local.offer, true);
       return;

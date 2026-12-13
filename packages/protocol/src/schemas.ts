@@ -242,6 +242,8 @@ export const PaymentSettlementReceiptSchema = z.object({
   driverNetCents: z.number().int().positive(),
   platformFeeCents: z.number().int().min(0),
   referralCreditCents: z.number().int().min(0),
+  /** Optional official BCB EMV BR Code ("Pix Copia e Cola") payload when driver Pix key is configured */
+  pixPayload: z.string().min(20).max(512).optional(),
 });
 export type PaymentSettlementReceipt = z.infer<typeof PaymentSettlementReceiptSchema>;
 

@@ -4,6 +4,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>OpenRide v0.1 — Console Auditável A2A + MCP</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1020'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%2338bdf8' stroke-width='6'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%2334d399'/%3E%3C/svg%3E"
+    />
     <style>
       :root {
         --bg: #0b1020;
@@ -145,6 +150,10 @@
     </main>
 
     <script>
+      function formatBrl(value) {
+        return Number(value).toFixed(2).replace(".", ",");
+      }
+
       async function refreshNetwork() {
         const res = await fetch("/api/network");
         const data = await res.json();
@@ -157,7 +166,7 @@
           <div class="card">
             <h3>${d.displayName}</h3>
             <div class="muted">ID: <code>${d.driverId}</code> · Classe: ${d.vehicleClass}</div>
-            <div class="muted">Tarifa: R$ ${d.pricePerKmBrl.toFixed(2)}/km · Mínima: R$ ${d.minFareBrl.toFixed(2)}</div>
+            <div class="muted">Tarifa: R$ ${formatBrl(d.pricePerKmBrl)}/km · Mínima: R$ ${formatBrl(d.minFareBrl)}</div>
             <div class="muted" style="margin:6px 0;">
               <a href="${d.agentCardUrl}" target="_blank" rel="noopener">Abrir /.well-known/agent-card.json</a>
             </div>

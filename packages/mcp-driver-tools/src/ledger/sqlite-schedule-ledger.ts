@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
+  BlockSlotCommand,
   ConfirmSlotCommand,
   ConfirmSlotResult,
   HoldSlotCommand,
@@ -90,6 +91,11 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
 
       CREATE INDEX IF NOT EXISTS idx_schedule_hold_expiry
         ON schedule_slots (status, hold_expires_at_iso);
+
+      CREATE TABLE IF NOT EXISTS processed_webhook_messages (
+        message_id TEXT PRIMARY KEY,
+        processed_at_iso TEXT NOT NULL
+      );
     `);
   }
 
@@ -437,6 +443,40 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
           bookingId: cmd.bookingId,
         },
       };
+    });
+  }
+
+  blockSlot(cmd: BlockSlotCommand, nowIso: string = new Date().toISOString()): ConfirmSlotResult {
+    const id = `manual_${crypto.randomUUID().slice(0, 8)}`;
+    return this.confirmSlot(
+      {
+        driverId: cmd.driverId,
+        passengerId: cmd.reason ? `manual:${cmd.reason}` : "manual:driver_block",
+        quoteId: `q_${id}`,
+        requestId: `req_${id}`,
+        idempotencyKey: `idem_${id}`,
+        startAtIso: cmd.startAtIso,
+        endAtIso: cmd.endAtIso,
+        fareCents: 1,
+        bookingId: `blk_${id}`,
+      },
+      nowIso,
+    );
+  }
+
+  tryMarkWebhookProcessed(
+    messageId: string,
+    nowIso: string = new Date().toISOString(),
+  ): boolean {
+    const now = normalizeIso(nowIso);
+    return this.withImmediateTx(() => {
+      const res = this.db
+        .prepare(
+          `INSERT OR IGNORE INTO processed_webhook_messages (message_id, processed_at_iso)
+           VALUES (?, ?)`,
+        )
+        .run(messageId, now);
+      return Number(res.changes) > 0;
     });
   }
 
