@@ -1,0 +1,121 @@
+{
+  "networkName": "Rede Fechada Piloto Sintética — Curitiba/PR (Dados 100% Fictícios)",
+  "city": "Curitiba",
+  "state": "PR",
+  "busyBookingForAlfa": {
+    "passengerId": "pax-cliente-recorrente-01",
+    "startAtIso": "2026-12-14T11:00:00Z",
+    "endAtIso": "2026-12-14T12:00:00Z",
+    "fareCents": 8900
+  },
+  "drivers": [
+    {
+      "driverId": "driver-alfa",
+      "displayName": "Alfa Particular (Titular)",
+      "vehicleClass": "sedan",
+      "serviceArea": {
+        "city": "Curitiba",
+        "state": "PR",
+        "coverageZones": ["Centro", "Batel", "Água Verde", "Aeroporto Afonso Pena"]
+      },
+      "baseLocation": { "lat": -25.4284, "lng": -49.2733 },
+      "baseFareCents": 1000,
+      "pricePerKmCents": 350,
+      "pricePerMinCents": 50,
+      "minFareCents": 3500,
+      "operatingCostPerKmCents": 110,
+      "minNetPerKmCents": 200,
+      "extraWaitPerMinCents": 100,
+      "maxDeadheadKm": 15,
+      "quoteTtlSeconds": 180,
+      "holdTtlSeconds": 180,
+      "maxActiveHoldsPerPassenger": 1,
+      "avoidZones": ["Zona Restrita Demo"],
+      "workingHours": [],
+      "trustedPeers": [],
+      "handoff": {
+        "enabled": true,
+        "maxHops": 2,
+        "timeoutMs": 3000,
+        "maxFanOut": 3
+      },
+      "compliance": {
+        "hasEarDeclaration": true,
+        "hasAppInsuranceDeclaration": true,
+        "verificationLevel": "network_vouched"
+      }
+    },
+    {
+      "driverId": "driver-beta",
+      "displayName": "Beta Executivo (Colega)",
+      "vehicleClass": "sedan",
+      "serviceArea": {
+        "city": "Curitiba",
+        "state": "PR",
+        "coverageZones": ["Centro", "Batel", "Cabral", "Aeroporto Afonso Pena"]
+      },
+      "baseLocation": { "lat": -25.435, "lng": -49.268 },
+      "baseFareCents": 1000,
+      "pricePerKmCents": 320,
+      "pricePerMinCents": 45,
+      "minFareCents": 3500,
+      "operatingCostPerKmCents": 105,
+      "minNetPerKmCents": 195,
+      "extraWaitPerMinCents": 100,
+      "maxDeadheadKm": 15,
+      "quoteTtlSeconds": 180,
+      "holdTtlSeconds": 180,
+      "maxActiveHoldsPerPassenger": 1,
+      "avoidZones": ["Zona Restrita Demo"],
+      "workingHours": [],
+      "trustedPeers": [],
+      "handoff": {
+        "enabled": true,
+        "maxHops": 2,
+        "timeoutMs": 3000,
+        "maxFanOut": 3
+      },
+      "compliance": {
+        "hasEarDeclaration": true,
+        "hasAppInsuranceDeclaration": true,
+        "verificationLevel": "network_vouched"
+      }
+    },
+    {
+      "driverId": "driver-gamma",
+      "displayName": "Gamma SUV Premium (Colega)",
+      "vehicleClass": "suv",
+      "serviceArea": {
+        "city": "Curitiba",
+        "state": "PR",
+        "coverageZones": ["Batel", "Ecoville", "Centro", "Aeroporto Afonso Pena"]
+      },
+      "baseLocation": { "lat": -25.441, "lng": -49.285 },
+      "baseFareCents": 1800,
+      "pricePerKmCents": 520,
+      "pricePerMinCents": 70,
+      "minFareCents": 6000,
+      "operatingCostPerKmCents": 165,
+      "minNetPerKmCents": 300,
+      "extraWaitPerMinCents": 150,
+      "maxDeadheadKm": 15,
+      "quoteTtlSeconds": 180,
+      "holdTtlSeconds": 180,
+      "maxActiveHoldsPerPassenger": 1,
+      "avoidZones": ["Zona Restrita Demo"],
+      "workingHours": [],
+      "trustedPeers": [],
+      "handoff": {
+        "enabled": true,
+        "maxHops": 2,
+        "timeoutMs": 3000,
+        "maxFanOut": 3
+      },
+      "compliance": {
+        "hasEarDeclaration": true,
+        "hasAppInsuranceDeclaration": true,
+        "verificationLevel": "kyc_verified"
+      }
+    }
+  ]
+}

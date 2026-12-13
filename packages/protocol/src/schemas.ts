@@ -1,0 +1,273 @@
+import { z } from "zod";
+
+export const OPENRIDE_PROTOCOL_VERSION = "0.1.0" as const;
+export const OPENRIDE_EXTENSION_URI = "https://openride.dev/ext/mobility/v1" as const;
+
+export const GeoPointSchema = z.object({
+  lat: z.number().min(-90).max(90),
+  lng: z.number().min(-180).max(180),
+});
+export type GeoPoint = z.infer<typeof GeoPointSchema>;
+
+export const RidePlaceSchema = GeoPointSchema.extend({
+  zoneLabel: z.string().min(2).max(120),
+  /** Detailed street address is only exchanged after HOLD/CONFIRMED, never in public discovery */
+  addressDetail: z.string().max(240).optional(),
+});
+export type RidePlace = z.infer<typeof RidePlaceSchema>;
+
+export const VehicleClassSchema = z.enum(["sedan", "suv", "executive", "van"]);
+export type VehicleClass = z.infer<typeof VehicleClassSchema>;
+
+export const ComplianceDeclarationSchema = z.object({
+  hasEarDeclaration: z.boolean(),
+  hasAppInsuranceDeclaration: z.boolean(),
+  verificationLevel: z.enum(["self_declared", "network_vouched", "kyc_verified"]),
+});
+export type ComplianceDeclaration = z.infer<typeof ComplianceDeclarationSchema>;
+
+export const ServiceAreaSchema = z.object({
+  city: z.string().min(2).max(80),
+  state: z.string().length(2),
+  coverageZones: z.array(z.string().min(2).max(80)).min(1),
+});
+export type ServiceArea = z.infer<typeof ServiceAreaSchema>;
+
+export const OpenRideAgentCardMetadataSchema = z.object({
+  protocolVersion: z.literal(OPENRIDE_PROTOCOL_VERSION),
+  driverId: z.string().min(2).max(64),
+  displayName: z.string().min(2).max(80),
+  serviceArea: ServiceAreaSchema,
+  vehicleClass: VehicleClassSchema,
+  acceptsScheduled: z.boolean(),
+  supportsHandoff: z.boolean(),
+  compliance: ComplianceDeclarationSchema,
+});
+export type OpenRideAgentCardMetadata = z.infer<typeof OpenRideAgentCardMetadataSchema>;
+
+export const WorkingWindowSchema = z
+  .object({
+    /** 0 = Sunday ... 6 = Saturday */
+    dayOfWeek: z.number().int().min(0).max(6),
+    startHour: z.number().int().min(0).max(23),
+    endHour: z.number().int().min(1).max(24),
+  })
+  .refine((w) => w.endHour > w.startHour, {
+    message: "endHour must be greater than startHour",
+  });
+export type WorkingWindow = z.infer<typeof WorkingWindowSchema>;
+
+export const TrustedPeerSchema = z.object({
+  agentId: z.string().min(2).max(64),
+  displayName: z.string().min(2).max(80),
+  url: z.string().url(),
+  /** Referral credit in integer cents agreed bilaterally when handing off a confirmed ride */
+  referralCreditCents: z.number().int().min(0).max(10_000),
+});
+export type TrustedPeer = z.infer<typeof TrustedPeerSchema>;
+
+export const HandoffPolicySchema = z.object({
+  enabled: z.boolean(),
+  /** Hard upper bound (3) prevents unbounded handoff chains */
+  maxHops: z.number().int().min(0).max(3),
+  timeoutMs: z.number().int().min(250).max(15_000),
+  maxFanOut: z.number().int().min(1).max(10),
+});
+export type HandoffPolicy = z.infer<typeof HandoffPolicySchema>;
+
+export const DriverPolicySchema = z.object({
+  driverId: z.string().min(2).max(64),
+  displayName: z.string().min(2).max(80),
+  vehicleClass: VehicleClassSchema,
+  serviceArea: ServiceAreaSchema,
+  baseLocation: GeoPointSchema,
+  baseFareCents: z.number().int().min(0),
+  pricePerKmCents: z.number().int().positive(),
+  pricePerMinCents: z.number().int().min(0),
+  minFareCents: z.number().int().positive(),
+  operatingCostPerKmCents: z.number().int().min(0),
+  minNetPerKmCents: z.number().int().positive(),
+  extraWaitPerMinCents: z.number().int().min(0).default(100),
+  maxDeadheadKm: z.number().positive(),
+  quoteTtlSeconds: z.number().int().min(5).max(3600).default(180),
+  holdTtlSeconds: z.number().int().min(1).max(900).default(180),
+  maxActiveHoldsPerPassenger: z.number().int().min(1).max(5).default(1),
+  avoidZones: z.array(z.string().min(2)).default([]),
+  /** Empty array means 24/7 availability */
+  workingHours: z.array(WorkingWindowSchema).default([]),
+  trustedPeers: z.array(TrustedPeerSchema).default([]),
+  handoff: HandoffPolicySchema,
+  compliance: ComplianceDeclarationSchema,
+});
+export type DriverPolicy = z.infer<typeof DriverPolicySchema>;
+
+export const RideQuoteRequestSchema = z.object({
+  kind: z.literal("openride.quote_request"),
+  requestId: z.string().min(3).max(128),
+  passengerId: z.string().min(2).max(64),
+  pickup: RidePlaceSchema,
+  dropoff: RidePlaceSchema,
+  scheduledAtIso: z.string().datetime({ offset: true }),
+  passengersCount: z.number().int().min(1).max(8).default(1),
+  luggageNotes: z.string().max(240).optional(),
+  maxBudgetCents: z.number().int().positive().optional(),
+  allowHandoff: z.boolean().default(true),
+});
+export type RideQuoteRequest = z.infer<typeof RideQuoteRequestSchema>;
+
+export const RideHandoffRequestSchema = z.object({
+  kind: z.literal("openride.handoff_request"),
+  handoffId: z.string().min(3).max(128),
+  originDriverId: z.string().min(2).max(64),
+  hopCount: z.number().int().min(1).max(3),
+  maxHops: z.number().int().min(1).max(3),
+  visitedAgentIds: z.array(z.string().min(2)).min(1),
+  deadlineIso: z.string().datetime({ offset: true }),
+  referralCreditCents: z.number().int().min(0),
+  rideRequest: RideQuoteRequestSchema,
+});
+export type RideHandoffRequest = z.infer<typeof RideHandoffRequestSchema>;
+
+export const RideCounterOfferSchema = z.object({
+  kind: z.literal("openride.counter_offer"),
+  quoteId: z.string().min(3).max(128),
+  passengerId: z.string().min(2).max(64),
+  proposedFareCents: z.number().int().positive(),
+  extraWaitMinutes: z.number().int().min(0).max(240).default(0),
+  notes: z.string().max(400).default(""),
+});
+export type RideCounterOffer = z.infer<typeof RideCounterOfferSchema>;
+
+export const PaymentMethodSchema = z.enum(["pix_direct", "pix_scheduled"]);
+export type PaymentMethod = z.infer<typeof PaymentMethodSchema>;
+
+export const RideConfirmCommandSchema = z.object({
+  kind: z.literal("openride.confirm_booking"),
+  idempotencyKey: z.string().min(4).max(128),
+  quoteId: z.string().min(3).max(128),
+  passengerId: z.string().min(2).max(64),
+  acceptedFareCents: z.number().int().positive(),
+  paymentMethod: PaymentMethodSchema.default("pix_direct"),
+  pickupAddressDetail: z.string().max(240).optional(),
+});
+export type RideConfirmCommand = z.infer<typeof RideConfirmCommandSchema>;
+
+export const RideCancelCommandSchema = z.object({
+  kind: z.literal("openride.cancel_booking"),
+  bookingId: z.string().min(3).max(128),
+  passengerId: z.string().min(2).max(64),
+  reason: z.string().max(240).default("passenger_requested"),
+});
+export type RideCancelCommand = z.infer<typeof RideCancelCommandSchema>;
+
+export const OpenRideActionSchema = z.discriminatedUnion("kind", [
+  RideQuoteRequestSchema,
+  RideHandoffRequestSchema,
+  RideCounterOfferSchema,
+  RideConfirmCommandSchema,
+  RideCancelCommandSchema,
+]);
+export type OpenRideAction = z.infer<typeof OpenRideActionSchema>;
+
+export const PolicyAuditSchema = z.object({
+  deterministic: z.boolean(),
+  llmInvoked: z.boolean(),
+  llmTokensUsed: z.number().int().min(0),
+  guardPassed: z.literal(true),
+  note: z.string().max(240).optional(),
+});
+export type PolicyAudit = z.infer<typeof PolicyAuditSchema>;
+
+export const RideQuoteOfferSchema = z.object({
+  kind: z.literal("openride.quote_offer"),
+  quoteId: z.string().min(3).max(128),
+  requestId: z.string().min(3).max(128),
+  providerDriverId: z.string().min(2).max(64),
+  providerDisplayName: z.string().min(2).max(80),
+  providerUrl: z.string().url(),
+  viaHandoffFromDriverId: z.string().min(2).max(64).optional(),
+  handoffChain: z.array(z.string().min(2)).min(1),
+  referralCreditCents: z.number().int().min(0),
+  fareCents: z.number().int().positive(),
+  fareBrl: z.number().positive(),
+  estimatedDistanceKm: z.number().positive(),
+  estimatedDurationMin: z.number().int().positive(),
+  deadheadKm: z.number().min(0),
+  scheduledAtIso: z.string().datetime({ offset: true }),
+  estimatedEndAtIso: z.string().datetime({ offset: true }),
+  expiresAtIso: z.string().datetime({ offset: true }),
+  policyAudit: PolicyAuditSchema,
+});
+export type RideQuoteOffer = z.infer<typeof RideQuoteOfferSchema>;
+
+export const RejectionCodeSchema = z.enum([
+  "AVOIDED_ZONE",
+  "DEADHEAD_EXCEEDED",
+  "BELOW_MIN_FARE",
+  "BELOW_MIN_NET_PER_KM",
+  "OUTSIDE_WORKING_HOURS",
+  "BUDGET_BELOW_POLICY_FLOOR",
+  "POLICY_FLOOR_VIOLATION",
+  "SCHEDULE_BUSY_NO_HANDOFF",
+  "HANDOFF_EXHAUSTED",
+  "HANDOFF_CYCLE_DETECTED",
+  "HANDOFF_MAX_HOPS_EXCEEDED",
+  "HANDOFF_DEADLINE_EXPIRED",
+  "QUOTE_NOT_FOUND",
+  "QUOTE_EXPIRED",
+  "FARE_MISMATCH",
+  "SLOT_CONFLICT",
+  "HOLD_LIMIT_EXCEEDED",
+  "UNAUTHORIZED_PEER",
+  "INVALID_ACTION",
+]);
+export type RejectionCode = z.infer<typeof RejectionCodeSchema>;
+
+export const RideRejectionSchema = z.object({
+  kind: z.literal("openride.rejection"),
+  requestId: z.string().min(1),
+  providerDriverId: z.string().min(2),
+  code: RejectionCodeSchema,
+  reason: z.string().min(2).max(300),
+  attemptedHandoffPeers: z.array(z.string()).default([]),
+  llmTokensUsed: z.number().int().min(0).default(0),
+});
+export type RideRejection = z.infer<typeof RideRejectionSchema>;
+
+export const PaymentSettlementReceiptSchema = z.object({
+  method: PaymentMethodSchema,
+  referenceCode: z.string().min(4).max(128),
+  status: z.enum(["pending_direct_pix", "confirmed_direct_pix"]),
+  grossFareCents: z.number().int().positive(),
+  driverNetCents: z.number().int().positive(),
+  platformFeeCents: z.number().int().min(0),
+  referralCreditCents: z.number().int().min(0),
+});
+export type PaymentSettlementReceipt = z.infer<typeof PaymentSettlementReceiptSchema>;
+
+export const RideBookingReceiptSchema = z.object({
+  kind: z.literal("openride.booking_receipt"),
+  bookingId: z.string().min(3).max(128),
+  idempotencyKey: z.string().min(4).max(128),
+  quoteId: z.string().min(3).max(128),
+  requestId: z.string().min(3).max(128),
+  providerDriverId: z.string().min(2).max(64),
+  providerDisplayName: z.string().min(2).max(80),
+  viaHandoffFromDriverId: z.string().min(2).max(64).optional(),
+  handoffChain: z.array(z.string()).min(1),
+  passengerId: z.string().min(2).max(64),
+  scheduledAtIso: z.string().datetime({ offset: true }),
+  estimatedEndAtIso: z.string().datetime({ offset: true }),
+  fareCents: z.number().int().positive(),
+  fareBrl: z.number().positive(),
+  paymentSettlement: PaymentSettlementReceiptSchema,
+  confirmedAtIso: z.string().datetime({ offset: true }),
+});
+export type RideBookingReceipt = z.infer<typeof RideBookingReceiptSchema>;
+
+export const OpenRideResponseSchema = z.discriminatedUnion("kind", [
+  RideQuoteOfferSchema,
+  RideRejectionSchema,
+  RideBookingReceiptSchema,
+]);
+export type OpenRideResponse = z.infer<typeof OpenRideResponseSchema>;

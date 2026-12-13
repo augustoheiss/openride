@@ -1,0 +1,42 @@
+# Dependências & ambientes isolados (Node + Python futuro)
+node_modules/
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+
+# Builds & caches
+dist/
+build/
+coverage/
+.tsbuildinfo
+*.tsbuildinfo
+
+# Segredos & configurações locais (LGPD / Higiene de Credenciais)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+
+# Dados operacionais, planos internos e exportações (nunca subir no GitHub público)
+master-plan/
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.csv
+*.vcf
+*.xlsx
+data/
+leads/
+clientes/
+
+# Logs & sistema operacional
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

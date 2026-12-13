@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OpenRide v0.1 — Console Auditável A2A + MCP</title>
+    <style>
+      :root {
+        --bg: #0b1020;
+        --panel: #121a30;
+        --border: #243154;
+        --text: #e6ecf8;
+        --muted: #93a4c8;
+        --accent: #38bdf8;
+        --green: #34d399;
+        --amber: #fbbf24;
+        --red: #f87171;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.5;
+      }
+      header {
+        padding: 20px 28px;
+        border-bottom: 1px solid var(--border);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+      h1 { margin: 0; font-size: 1.25rem; }
+      .badge {
+        background: #172546;
+        border: 1px solid var(--border);
+        color: var(--accent);
+        padding: 4px 10px;
+        border-radius: 999px;
+        font-size: 0.8rem;
+      }
+      main {
+        max-width: 1240px;
+        margin: 0 auto;
+        padding: 24px;
+        display: grid;
+        gap: 20px;
+      }
+      .grid-3 {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+        gap: 16px;
+      }
+      .grid-2 {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+        gap: 16px;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 16px;
+      }
+      .card h2, .card h3 { margin: 0 0 10px; font-size: 1rem; }
+      .muted { color: var(--muted); font-size: 0.88rem; }
+      .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+      button {
+        background: #1e3a8a;
+        color: #fff;
+        border: 1px solid #3b82f6;
+        border-radius: 8px;
+        padding: 10px 14px;
+        cursor: pointer;
+        font-weight: 600;
+      }
+      button:hover { background: #2563eb; }
+      button.warn { background: #7c2d12; border-color: #f97316; }
+      button.warn:hover { background: #9a3412; }
+      pre {
+        background: #080c17;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 12px;
+        overflow: auto;
+        max-height: 360px;
+        font-size: 0.82rem;
+      }
+      .trace-item {
+        padding: 8px 10px;
+        border-bottom: 1px solid #1c2745;
+        font-size: 0.85rem;
+      }
+      .phase {
+        display: inline-block;
+        padding: 2px 7px;
+        border-radius: 6px;
+        font-size: 0.72rem;
+        font-weight: 700;
+        margin-right: 6px;
+        background: #1e293b;
+        color: var(--accent);
+      }
+      .phase.booking_confirmed { color: var(--green); }
+      .phase.policy_guard_block, .phase.rejected { color: var(--red); }
+      .phase.handoff_fanout, .phase.handoff_received { color: var(--amber); }
+      a { color: var(--accent); text-decoration: none; }
+      a:hover { text-decoration: underline; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div>
+        <h1>OpenRide v0.1 — Simulador Auditável A2A v1.0 + MCP</h1>
+        <div class="muted" id="networkName">Carregando rede fechada local...</div>
+      </div>
+      <span class="badge">Taxa Plataforma: R$ 0,00 · Regra 90/10 (0 tokens no fluxo padrão)</span>
+    </header>
+
+    <main>
+      <section class="card">
+        <h2>Disparar Cenários Reais sobre HTTP / A2A JSON-RPC</h2>
+        <div class="actions">
+          <button onclick="runScenario('direct')">1. Reserva Direta (Beta — Zero Token)</button>
+          <button onclick="runScenario('handoff')">2. Handoff Federado A2A (Alfa ocupado → Beta/Gamma)</button>
+          <button class="warn" onclick="runScenario('policy_guard')">3. Testar PolicyGuard (Contraproposta R$ 10,00)</button>
+        </div>
+      </section>
+
+      <section class="grid-3" id="driversGrid"></section>
+
+      <section class="grid-2">
+        <div class="card">
+          <h2>Último Payload / Recibo A2A (JSON)</h2>
+          <pre id="resultBox">Clique em um cenário acima para inspecionar os envelopes A2A reais.</pre>
+        </div>
+        <div class="card">
+          <h2>Timeline Ao Vivo (SSE — A2A + MCP + PolicyGuard)</h2>
+          <div id="traceList" style="max-height: 360px; overflow: auto;"></div>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      async function refreshNetwork() {
+        const res = await fetch("/api/network");
+        const data = await res.json();
+        document.getElementById("networkName").textContent = data.networkName;
+
+        const grid = document.getElementById("driversGrid");
+        grid.innerHTML = data.drivers
+          .map(
+            (d) => `
+          <div class="card">
+            <h3>${d.displayName}</h3>
+            <div class="muted">ID: <code>${d.driverId}</code> · Classe: ${d.vehicleClass}</div>
+            <div class="muted">Tarifa: R$ ${d.pricePerKmBrl.toFixed(2)}/km · Mínima: R$ ${d.minFareBrl.toFixed(2)}</div>
+            <div class="muted" style="margin:6px 0;">
+              <a href="${d.agentCardUrl}" target="_blank" rel="noopener">Abrir /.well-known/agent-card.json</a>
+            </div>
+            <div class="muted"><strong>Reservas ativas no SQLite:</strong> ${d.activeSlots.length}</div>
+          </div>`,
+          )
+          .join("");
+      }
+
+      function appendTrace(ev) {
+        const list = document.getElementById("traceList");
+        const div = document.createElement("div");
+        div.className = "trace-item";
+        div.innerHTML = `<span class="phase ${ev.phase}">${ev.phase}</span><strong>${ev.agentId}</strong>: ${ev.summary}`;
+        list.prepend(div);
+      }
+
+      async function runScenario(scenario) {
+        const box = document.getElementById("resultBox");
+        box.textContent = "Executando cenário " + scenario + " via A2A JSON-RPC...";
+        const res = await fetch("/api/scenarios/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ scenario }),
+        });
+        const data = await res.json();
+        box.textContent = JSON.stringify(data, null, 2);
+        await refreshNetwork();
+      }
+
+      const evtSource = new EventSource("/api/events");
+      evtSource.onmessage = (e) => appendTrace(JSON.parse(e.data));
+
+      refreshNetwork();
+    </script>
+  </body>
+</html>

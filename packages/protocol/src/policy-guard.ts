@@ -1,0 +1,292 @@
+import type {
+  DriverPolicy,
+  OpenRideAgentCardMetadata,
+  RejectionCode,
+  RideQuoteRequest,
+} from "./schemas.js";
+
+export function brlToCents(amountBrl: number): number {
+  if (!Number.isFinite(amountBrl)) {
+    throw new RangeError("BRL amount must be finite");
+  }
+  return Math.round(amountBrl * 100);
+}
+
+export function centsToBrl(cents: number): number {
+  if (!Number.isSafeInteger(cents)) {
+    throw new RangeError("Cents value must be a safe integer");
+  }
+  return Number((cents / 100).toFixed(2));
+}
+
+export interface ProfitabilityInput {
+  tripKm: number;
+  tripMinutes: number;
+  deadheadKm: number;
+  extraWaitMinutes?: number;
+  referralCreditCents?: number;
+}
+
+export interface ProfitabilityResult {
+  rawFareCents: number;
+  fareCents: number;
+  fareBrl: number;
+  totalKm: number;
+  operatingCostCents: number;
+  referralCreditCents: number;
+  netProfitCents: number;
+  netPerKmCents: number;
+  approved: boolean;
+  violations: Array<{ code: RejectionCode; reason: string }>;
+}
+
+export class PolicyViolationError extends Error {
+  readonly code: RejectionCode;
+
+  constructor(code: RejectionCode, reason: string) {
+    super(reason);
+    this.name = "PolicyViolationError";
+    this.code = code;
+  }
+}
+
+export function normalizeZone(zone: string): string {
+  return zone
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim()
+    .toLowerCase();
+}
+
+export function calculateProfitability(
+  input: ProfitabilityInput,
+  policy: DriverPolicy,
+): ProfitabilityResult {
+  if (input.tripKm <= 0 || !Number.isFinite(input.tripKm)) {
+    throw new RangeError("tripKm must be a positive finite number");
+  }
+  if (input.deadheadKm < 0 || !Number.isFinite(input.deadheadKm)) {
+    throw new RangeError("deadheadKm must be a non-negative finite number");
+  }
+  if (input.tripMinutes <= 0 || !Number.isFinite(input.tripMinutes)) {
+    throw new RangeError("tripMinutes must be a positive finite number");
+  }
+
+  const extraWaitMin = input.extraWaitMinutes ?? 0;
+  const referralCreditCents = input.referralCreditCents ?? 0;
+  const totalKm = Number((input.tripKm + input.deadheadKm).toFixed(3));
+
+  const distanceFareCents = Math.round(input.tripKm * policy.pricePerKmCents);
+  const timeFareCents = Math.round(input.tripMinutes * policy.pricePerMinCents);
+  const extraWaitCents = Math.round(extraWaitMin * policy.extraWaitPerMinCents);
+  const rawFareCents = policy.baseFareCents + distanceFareCents + timeFareCents + extraWaitCents;
+
+  const operatingCostCents = Math.round(totalKm * policy.operatingCostPerKmCents);
+  const minFareForNetPerKmCents =
+    operatingCostCents + referralCreditCents + Math.ceil(totalKm * policy.minNetPerKmCents);
+
+  const fareCents = Math.max(rawFareCents, policy.minFareCents, minFareForNetPerKmCents);
+  const netProfitCents = fareCents - operatingCostCents - referralCreditCents;
+  const netPerKmCents = Math.floor(netProfitCents / totalKm);
+
+  const violations: Array<{ code: RejectionCode; reason: string }> = [];
+
+  if (input.deadheadKm > policy.maxDeadheadKm) {
+    violations.push({
+      code: "DEADHEAD_EXCEEDED",
+      reason: `Deadhead ${input.deadheadKm.toFixed(1)} km exceeds driver max ${policy.maxDeadheadKm.toFixed(1)} km`,
+    });
+  }
+  if (fareCents < policy.minFareCents) {
+    violations.push({
+      code: "BELOW_MIN_FARE",
+      reason: `Fare ${centsToBrl(fareCents)} BRL is below minimum ${centsToBrl(policy.minFareCents)} BRL`,
+    });
+  }
+  if (netPerKmCents < policy.minNetPerKmCents) {
+    violations.push({
+      code: "BELOW_MIN_NET_PER_KM",
+      reason: `Net per km ${centsToBrl(netPerKmCents)} BRL/km is below floor ${centsToBrl(policy.minNetPerKmCents)} BRL/km`,
+    });
+  }
+
+  return {
+    rawFareCents,
+    fareCents,
+    fareBrl: centsToBrl(fareCents),
+    totalKm,
+    operatingCostCents,
+    referralCreditCents,
+    netProfitCents,
+    netPerKmCents,
+    approved: violations.length === 0,
+    violations,
+  };
+}
+
+export interface PolicyEvaluationResult {
+  approved: boolean;
+  profitability: ProfitabilityResult;
+  violations: Array<{ code: RejectionCode; reason: string }>;
+}
+
+export function isWithinWorkingHours(scheduledAtIso: string, policy: DriverPolicy): boolean {
+  if (policy.workingHours.length === 0) {
+    return true;
+  }
+  const date = new Date(scheduledAtIso);
+  if (Number.isNaN(date.getTime())) {
+    return false;
+  }
+  const day = date.getUTCDay();
+  const hour = date.getUTCHours();
+  return policy.workingHours.some(
+    (w) => w.dayOfWeek === day && hour >= w.startHour && hour < w.endHour,
+  );
+}
+
+export function evaluatePolicyForRequest(
+  request: RideQuoteRequest,
+  route: { tripKm: number; tripMinutes: number; deadheadKm: number },
+  policy: DriverPolicy,
+  referralCreditCents = 0,
+): PolicyEvaluationResult {
+  const profitability = calculateProfitability(
+    {
+      tripKm: route.tripKm,
+      tripMinutes: route.tripMinutes,
+      deadheadKm: route.deadheadKm,
+      referralCreditCents,
+    },
+    policy,
+  );
+
+  const violations = [...profitability.violations];
+
+  const avoided = new Set(policy.avoidZones.map(normalizeZone));
+  if (
+    avoided.has(normalizeZone(request.pickup.zoneLabel)) ||
+    avoided.has(normalizeZone(request.dropoff.zoneLabel))
+  ) {
+    violations.push({
+      code: "AVOIDED_ZONE",
+      reason: `Route touches avoided zone (${request.pickup.zoneLabel} -> ${request.dropoff.zoneLabel})`,
+    });
+  }
+
+  if (!isWithinWorkingHours(request.scheduledAtIso, policy)) {
+    violations.push({
+      code: "OUTSIDE_WORKING_HOURS",
+      reason: `Scheduled time ${request.scheduledAtIso} is outside driver working windows`,
+    });
+  }
+
+  if (request.maxBudgetCents !== undefined && profitability.fareCents > request.maxBudgetCents) {
+    violations.push({
+      code: "BUDGET_BELOW_POLICY_FLOOR",
+      reason: `Passenger budget R$ ${centsToBrl(request.maxBudgetCents).toFixed(2)} is below driver required fare R$ ${profitability.fareBrl.toFixed(2)}`,
+    });
+  }
+
+  return {
+    approved: violations.length === 0,
+    profitability,
+    violations,
+  };
+}
+
+export interface OfferGuardCandidate {
+  fareCents: number;
+  pickupZone: string;
+  dropoffZone: string;
+  tripKm: number;
+  deadheadKm: number;
+  referralCreditCents?: number;
+}
+
+/**
+ * Sovereign deterministic guard that validates ANY offer candidate
+ * (including adjustments proposed by an LLM) before it may become an A2A offer.
+ * Throws PolicyViolationError on any floor or zone violation.
+ */
+export function validateProposedOffer(
+  candidate: OfferGuardCandidate,
+  policy: DriverPolicy,
+): {
+  fareCents: number;
+  netProfitCents: number;
+  netPerKmCents: number;
+} {
+  if (!Number.isSafeInteger(candidate.fareCents) || candidate.fareCents <= 0) {
+    throw new PolicyViolationError(
+      "POLICY_FLOOR_VIOLATION",
+      "Proposed fare must be a positive integer in cents",
+    );
+  }
+
+  const avoided = new Set(policy.avoidZones.map(normalizeZone));
+  if (
+    avoided.has(normalizeZone(candidate.pickupZone)) ||
+    avoided.has(normalizeZone(candidate.dropoffZone))
+  ) {
+    throw new PolicyViolationError(
+      "AVOIDED_ZONE",
+      `Candidate touches avoided zone (${candidate.pickupZone} -> ${candidate.dropoffZone})`,
+    );
+  }
+
+  if (candidate.deadheadKm > policy.maxDeadheadKm) {
+    throw new PolicyViolationError(
+      "DEADHEAD_EXCEEDED",
+      `Deadhead ${candidate.deadheadKm.toFixed(1)} km exceeds limit ${policy.maxDeadheadKm.toFixed(1)} km`,
+    );
+  }
+
+  if (candidate.fareCents < policy.minFareCents) {
+    throw new PolicyViolationError(
+      "POLICY_FLOOR_VIOLATION",
+      `Proposed fare R$ ${centsToBrl(candidate.fareCents).toFixed(2)} violates driver minimum fare R$ ${centsToBrl(policy.minFareCents).toFixed(2)}`,
+    );
+  }
+
+  const totalKm = Math.max(0.1, candidate.tripKm + candidate.deadheadKm);
+  const operatingCostCents = Math.round(totalKm * policy.operatingCostPerKmCents);
+  const referralCreditCents = candidate.referralCreditCents ?? 0;
+  const netProfitCents = candidate.fareCents - operatingCostCents - referralCreditCents;
+  const netPerKmCents = Math.floor(netProfitCents / totalKm);
+
+  if (netPerKmCents < policy.minNetPerKmCents) {
+    throw new PolicyViolationError(
+      "POLICY_FLOOR_VIOLATION",
+      `Proposed fare yields net R$ ${centsToBrl(netPerKmCents).toFixed(2)}/km, below driver floor R$ ${centsToBrl(policy.minNetPerKmCents).toFixed(2)}/km`,
+    );
+  }
+
+  return {
+    fareCents: candidate.fareCents,
+    netProfitCents,
+    netPerKmCents,
+  };
+}
+
+const CPF_PATTERN = /\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/;
+const BR_PHONE_PATTERN = /\b(?:\+?55\s?)?(?:\(?\d{2}\)?\s?)?9\d{4}-?\d{4}\b/;
+const MERCOSUL_OR_OLD_PLATE_PATTERN = /\b[A-Z]{3}-?\d[A-Z0-9]\d{2}\b/;
+
+/**
+ * LGPD Public-by-Design guard for AgentCard metadata.
+ * Ensures no CPF, personal mobile phone, or license plate leaks into discovery cards.
+ */
+export function assertNoPiiInAgentCardMetadata(metadata: OpenRideAgentCardMetadata): void {
+  const serialized = JSON.stringify(metadata);
+  if (
+    CPF_PATTERN.test(serialized) ||
+    BR_PHONE_PATTERN.test(serialized) ||
+    MERCOSUL_OR_OLD_PLATE_PATTERN.test(serialized)
+  ) {
+    throw new PolicyViolationError(
+      "INVALID_ACTION",
+      "PII detected in public AgentCard metadata (CPF, mobile phone, or license plate forbidden by LGPD policy)",
+    );
+  }
+}

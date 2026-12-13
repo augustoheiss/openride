@@ -1,0 +1,786 @@
+import crypto from "node:crypto";
+import {
+  AgentEvent,
+  type AgentExecutor,
+  type ExecutionEventBus,
+  type RequestContext,
+} from "@a2a-js/sdk/server";
+import {
+  OpenRideActionSchema,
+  PolicyViolationError,
+  centsToBrl,
+  evaluatePolicyForRequest,
+  validateProposedOffer,
+  type DriverPolicy,
+  type LlmNegotiationPort,
+  type PaymentPort,
+  type RejectionCode,
+  type RideBookingReceipt,
+  type RideCancelCommand,
+  type RideConfirmCommand,
+  type RideCounterOffer,
+  type RideHandoffRequest,
+  type RideQuoteOffer,
+  type RideQuoteRequest,
+  type RideRejection,
+  type RouteEstimate,
+  type ScheduleLedgerPort,
+} from "@openride/protocol";
+import type { EmbeddedMcpDriverToolkit } from "@openride/mcp-driver-tools";
+import {
+  Role,
+  TaskState,
+  createOpenRideArtifact,
+  createOpenRideMessage,
+  extractDataPayloadFromParts,
+  type AgentTraceEvent,
+} from "../a2a-helpers.js";
+import { HandoffCoordinator, validateIncomingHandoff } from "./handoff-coordinator.js";
+
+interface StoredQuote {
+  offer: RideQuoteOffer;
+  request: RideQuoteRequest;
+  route: RouteEstimate;
+  referralCreditCents: number;
+}
+
+export interface DriverAgentExecutorOptions {
+  policy: DriverPolicy;
+  getPublicUrl: () => string;
+  mcpToolkit: EmbeddedMcpDriverToolkit;
+  ledger: ScheduleLedgerPort;
+  paymentPort: PaymentPort;
+  llmNegotiationPort: LlmNegotiationPort;
+  handoffCoordinator: HandoffCoordinator;
+  requirePeerAuthForHandoff: boolean;
+  onTrace?: (event: AgentTraceEvent) => void;
+}
+
+export class DriverAgentExecutor implements AgentExecutor {
+  private readonly quotes = new Map<string, StoredQuote>();
+  private readonly receiptsByIdempotency = new Map<string, RideBookingReceipt>();
+
+  constructor(private readonly opts: DriverAgentExecutorOptions) {}
+
+  private trace(
+    phase: AgentTraceEvent["phase"],
+    summary: string,
+    data?: Record<string, unknown>,
+  ): void {
+    this.opts.onTrace?.({
+      timestampIso: new Date().toISOString(),
+      agentId: this.opts.policy.driverId,
+      phase,
+      summary,
+      data,
+    });
+  }
+
+  private publishInitialTask(ctx: RequestContext, eventBus: ExecutionEventBus): void {
+    const existing = ctx.task;
+    eventBus.publish(
+      AgentEvent.task({
+        id: ctx.taskId,
+        contextId: ctx.contextId,
+        status: {
+          state: TaskState.TASK_STATE_WORKING,
+          message: undefined,
+          timestamp: new Date().toISOString(),
+        },
+        artifacts: existing?.artifacts ?? [],
+        history: existing?.history ? [...existing.history, ctx.userMessage] : [ctx.userMessage],
+        metadata: existing?.metadata,
+      }),
+    );
+  }
+
+  private publishRejection(
+    ctx: RequestContext,
+    eventBus: ExecutionEventBus,
+    rejection: RideRejection,
+  ): void {
+    this.trace("rejected", `${rejection.code}: ${rejection.reason}`, {
+      requestId: rejection.requestId,
+      code: rejection.code,
+      attemptedHandoffPeers: rejection.attemptedHandoffPeers,
+    });
+
+    eventBus.publish(
+      AgentEvent.artifactUpdate({
+        taskId: ctx.taskId,
+        contextId: ctx.contextId,
+        artifact: createOpenRideArtifact(
+          "openride-rejection",
+          `Ride rejected (${rejection.code})`,
+          rejection,
+        ),
+        append: false,
+        lastChunk: true,
+        metadata: undefined,
+      }),
+    );
+
+    eventBus.publish(
+      AgentEvent.statusUpdate({
+        taskId: ctx.taskId,
+        contextId: ctx.contextId,
+        status: {
+          state: TaskState.TASK_STATE_REJECTED,
+          message: createOpenRideMessage({
+            role: Role.ROLE_AGENT,
+            data: rejection,
+            textSummary: `[${this.opts.policy.displayName}] ${rejection.code}: ${rejection.reason}`,
+            contextId: ctx.contextId,
+            taskId: ctx.taskId,
+          }),
+          timestamp: new Date().toISOString(),
+        },
+        metadata: undefined,
+      }),
+    );
+  }
+
+  private publishOffer(
+    ctx: RequestContext,
+    eventBus: ExecutionEventBus,
+    offer: RideQuoteOffer,
+    terminalForSubtask: boolean,
+  ): void {
+    eventBus.publish(
+      AgentEvent.artifactUpdate({
+        taskId: ctx.taskId,
+        contextId: ctx.contextId,
+        artifact: createOpenRideArtifact(
+          "openride-quote-offer",
+          `Quote ${offer.quoteId} — R$ ${offer.fareBrl.toFixed(2)}`,
+          offer,
+        ),
+        append: false,
+        lastChunk: true,
+        metadata: undefined,
+      }),
+    );
+
+    eventBus.publish(
+      AgentEvent.statusUpdate({
+        taskId: ctx.taskId,
+        contextId: ctx.contextId,
+        status: {
+          state: terminalForSubtask
+            ? TaskState.TASK_STATE_COMPLETED
+            : TaskState.TASK_STATE_INPUT_REQUIRED,
+          message: createOpenRideMessage({
+            role: Role.ROLE_AGENT,
+            data: offer,
+            textSummary: `Quote ${offer.quoteId} by ${offer.providerDisplayName}: R$ ${offer.fareBrl.toFixed(2)} (${offer.estimatedDistanceKm} km, ${offer.estimatedDurationMin} min)`,
+            contextId: ctx.contextId,
+            taskId: ctx.taskId,
+          }),
+          timestamp: new Date().toISOString(),
+        },
+        metadata: undefined,
+      }),
+    );
+  }
+
+  async execute(ctx: RequestContext, eventBus: ExecutionEventBus): Promise<void> {
+    // A2A v1.0 contract: ALWAYS publish a `task` or `message` event first
+    this.publishInitialTask(ctx, eventBus);
+
+    const rawData = extractDataPayloadFromParts(ctx.userMessage.parts);
+    const parsed = OpenRideActionSchema.safeParse(rawData);
+
+    if (!parsed.success) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: ctx.taskId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "INVALID_ACTION",
+        reason: `Invalid OpenRide action payload: ${parsed.error.issues[0]?.message ?? "schema mismatch"}`,
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
+    const action = parsed.data;
+    switch (action.kind) {
+      case "openride.quote_request":
+        await this.handleQuoteRequest(action, ctx, eventBus);
+        return;
+      case "openride.handoff_request":
+        await this.handleHandoffRequest(action, ctx, eventBus);
+        return;
+      case "openride.counter_offer":
+        await this.handleCounterOffer(action, ctx, eventBus);
+        return;
+      case "openride.confirm_booking":
+        await this.handleConfirmBooking(action, ctx, eventBus);
+        return;
+      case "openride.cancel_booking":
+        await this.handleCancelBooking(action, ctx, eventBus);
+        return;
+    }
+  }
+
+  async cancelTask(taskId: string, eventBus: ExecutionEventBus): Promise<void> {
+    eventBus.publish(
+      AgentEvent.statusUpdate({
+        taskId,
+        contextId: taskId,
+        status: {
+          state: TaskState.TASK_STATE_CANCELED,
+          message: undefined,
+          timestamp: new Date().toISOString(),
+        },
+        metadata: undefined,
+      }),
+    );
+  }
+
+  private async evaluateLocalQuote(
+    request: RideQuoteRequest,
+    referralCreditCents: number,
+  ): Promise<
+    | { ok: true; offer: RideQuoteOffer; route: RouteEstimate }
+    | { ok: false; busy: boolean; code: RejectionCode; reason: string }
+  > {
+    const policy = this.opts.policy;
+
+    const route = await this.opts.mcpToolkit.estimateRoute({
+      pickup: { lat: request.pickup.lat, lng: request.pickup.lng },
+      dropoff: { lat: request.dropoff.lat, lng: request.dropoff.lng },
+      scheduledAtIso: request.scheduledAtIso,
+    });
+
+    this.trace("mcp_tool", `MCP estimate_route -> ${route.tripKm} km trip, ${route.deadheadKm} km deadhead`, {
+      requestId: request.requestId,
+      route,
+    });
+
+    const evalRes = evaluatePolicyForRequest(request, route, policy, referralCreditCents);
+    if (!evalRes.approved) {
+      const primary = evalRes.violations[0]!;
+      return {
+        ok: false,
+        busy: false,
+        code: primary.code,
+        reason: primary.reason,
+      };
+    }
+
+    const startMs = Date.parse(request.scheduledAtIso);
+    const totalBlockMin = route.tripMinutes + Math.max(10, route.deadheadMinutes);
+    const estimatedEndAtIso = new Date(startMs + totalBlockMin * 60_000).toISOString();
+
+    const avail = await this.opts.mcpToolkit.checkAvailability({
+      startAtIso: request.scheduledAtIso,
+      endAtIso: estimatedEndAtIso,
+    });
+
+    this.trace(
+      "mcp_tool",
+      `MCP check_availability -> ${avail.available ? "AVAILABLE" : "BUSY"} (${request.scheduledAtIso}..${estimatedEndAtIso})`,
+      { requestId: request.requestId, available: avail.available },
+    );
+
+    if (!avail.available) {
+      return {
+        ok: false,
+        busy: true,
+        code: "SCHEDULE_BUSY_NO_HANDOFF",
+        reason: `Driver '${policy.driverId}' already has a booking overlapping ${request.scheduledAtIso}`,
+      };
+    }
+
+    const quoteId = `q_${policy.driverId}_${crypto.randomUUID().slice(0, 8)}`;
+    const expiresAtIso = new Date(Date.now() + policy.quoteTtlSeconds * 1000).toISOString();
+
+    const offer: RideQuoteOffer = {
+      kind: "openride.quote_offer",
+      quoteId,
+      requestId: request.requestId,
+      providerDriverId: policy.driverId,
+      providerDisplayName: policy.displayName,
+      providerUrl: this.opts.getPublicUrl(),
+      handoffChain: [policy.driverId],
+      referralCreditCents,
+      fareCents: evalRes.profitability.fareCents,
+      fareBrl: evalRes.profitability.fareBrl,
+      estimatedDistanceKm: route.tripKm,
+      estimatedDurationMin: route.tripMinutes,
+      deadheadKm: route.deadheadKm,
+      scheduledAtIso: request.scheduledAtIso,
+      estimatedEndAtIso,
+      expiresAtIso,
+      policyAudit: {
+        deterministic: true,
+        llmInvoked: false,
+        llmTokensUsed: 0,
+        guardPassed: true,
+        note: `Deterministic MCP quote (net R$ ${centsToBrl(evalRes.profitability.netPerKmCents).toFixed(2)}/km)`,
+      },
+    };
+
+    this.quotes.set(quoteId, {
+      offer,
+      request,
+      route,
+      referralCreditCents,
+    });
+
+    this.trace("policy_eval", `Quote ${quoteId} approved deterministically: R$ ${offer.fareBrl.toFixed(2)} (0 LLM tokens)`, {
+      quoteId,
+      fareBrl: offer.fareBrl,
+      netPerKmBrl: centsToBrl(evalRes.profitability.netPerKmCents),
+      llmTokensUsed: 0,
+    });
+
+    return { ok: true, offer, route };
+  }
+
+  private async handleQuoteRequest(
+    request: RideQuoteRequest,
+    ctx: RequestContext,
+    eventBus: ExecutionEventBus,
+  ): Promise<void> {
+    const local = await this.evaluateLocalQuote(request, 0);
+
+    if (local.ok) {
+      this.publishOffer(ctx, eventBus, local.offer, false);
+      return;
+    }
+
+    // If busy (or outside own policy) and handoff is allowed, delegate to trusted peers in parallel
+    if (request.allowHandoff && this.opts.policy.handoff.enabled && local.busy) {
+      const handoffRes = await this.opts.handoffCoordinator.delegateToPeers(request);
+      if (handoffRes.bestOffer) {
+        this.publishOffer(ctx, eventBus, handoffRes.bestOffer, false);
+        return;
+      }
+
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: request.requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: handoffRes.attemptedPeers.length > 0 ? "HANDOFF_EXHAUSTED" : "SCHEDULE_BUSY_NO_HANDOFF",
+        reason:
+          handoffRes.attemptedPeers.length > 0
+            ? `Driver busy and no trusted peer accepted handoff (tried: ${handoffRes.attemptedPeers.join(", ")})`
+            : local.reason,
+        attemptedHandoffPeers: handoffRes.attemptedPeers,
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
+    this.publishRejection(ctx, eventBus, {
+      kind: "openride.rejection",
+      requestId: request.requestId,
+      providerDriverId: this.opts.policy.driverId,
+      code: local.code,
+      reason: local.reason,
+      attemptedHandoffPeers: [],
+      llmTokensUsed: 0,
+    });
+  }
+
+  private async handleHandoffRequest(
+    handoff: RideHandoffRequest,
+    ctx: RequestContext,
+    eventBus: ExecutionEventBus,
+  ): Promise<void> {
+    // Peer JWT Authentication Gate
+    if (this.opts.requirePeerAuthForHandoff && !ctx.context.user?.isAuthenticated) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: handoff.rideRequest.requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "UNAUTHORIZED_PEER",
+        reason: "Handoff requires a valid closed-network peer Bearer JWT",
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
+    const validation = validateIncomingHandoff(handoff, this.opts.policy.driverId);
+    if (!validation.valid) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: handoff.rideRequest.requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: validation.code ?? "HANDOFF_CYCLE_DETECTED",
+        reason: validation.reason ?? "Invalid handoff envelope",
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
+    this.trace(
+      "handoff_received",
+      `Authenticated handoff ${handoff.handoffId} from ${handoff.originDriverId} (hop ${handoff.hopCount}/${handoff.maxHops})`,
+      { handoffId: handoff.handoffId, visitedAgentIds: handoff.visitedAgentIds },
+    );
+
+    const local = await this.evaluateLocalQuote(handoff.rideRequest, handoff.referralCreditCents);
+    if (local.ok) {
+      this.publishOffer(ctx, eventBus, local.offer, true);
+      return;
+    }
+
+    if (local.busy && handoff.hopCount < handoff.maxHops && this.opts.policy.handoff.enabled) {
+      const delegated = await this.opts.handoffCoordinator.delegateToPeers(
+        handoff.rideRequest,
+        handoff,
+      );
+      if (delegated.bestOffer) {
+        this.publishOffer(ctx, eventBus, delegated.bestOffer, true);
+        return;
+      }
+    }
+
+    this.publishRejection(ctx, eventBus, {
+      kind: "openride.rejection",
+      requestId: handoff.rideRequest.requestId,
+      providerDriverId: this.opts.policy.driverId,
+      code: local.code,
+      reason: local.reason,
+      attemptedHandoffPeers: [],
+      llmTokensUsed: 0,
+    });
+  }
+
+  private async handleCounterOffer(
+    counter: RideCounterOffer,
+    ctx: RequestContext,
+    eventBus: ExecutionEventBus,
+  ): Promise<void> {
+    const stored = this.quotes.get(counter.quoteId);
+    if (!stored) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: counter.quoteId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "QUOTE_NOT_FOUND",
+        reason: `Quote '${counter.quoteId}' not found on driver '${this.opts.policy.driverId}'`,
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
+    if (Date.now() > Date.parse(stored.offer.expiresAtIso)) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: stored.request.requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "QUOTE_EXPIRED",
+        reason: `Quote '${counter.quoteId}' expired at ${stored.offer.expiresAtIso}`,
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
+    const proposal = await this.opts.llmNegotiationPort.evaluateException({
+      policy: this.opts.policy,
+      originalRequest: stored.request,
+      currentOffer: stored.offer,
+      counterOffer: counter,
+      route: stored.route,
+    });
+
+    this.trace("llm_exception", `Exception evaluator proposed '${proposal.decision}' at R$ ${centsToBrl(proposal.proposedFareCents).toFixed(2)}`, {
+      llmInvoked: proposal.llmInvoked,
+      tokensUsed: proposal.tokensUsed,
+      decision: proposal.decision,
+    });
+
+    if (proposal.decision === "reject") {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: stored.request.requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "POLICY_FLOOR_VIOLATION",
+        reason: proposal.rationale,
+        attemptedHandoffPeers: [],
+        llmTokensUsed: proposal.tokensUsed,
+      });
+      return;
+    }
+
+    // SOVEREIGN DETERMINISTIC POLICY GUARD — never trusts LLM output blindly
+    try {
+      validateProposedOffer(
+        {
+          fareCents: proposal.proposedFareCents,
+          pickupZone: stored.request.pickup.zoneLabel,
+          dropoffZone: stored.request.dropoff.zoneLabel,
+          tripKm: stored.route.tripKm,
+          deadheadKm: stored.route.deadheadKm,
+          referralCreditCents: stored.referralCreditCents,
+        },
+        this.opts.policy,
+      );
+    } catch (err) {
+      const code: RejectionCode =
+        err instanceof PolicyViolationError ? err.code : "POLICY_FLOOR_VIOLATION";
+      const reason =
+        err instanceof Error
+          ? `PolicyGuard blocked proposal: ${err.message}`
+          : "PolicyGuard blocked unsafe proposal";
+
+      this.trace("policy_guard_block", reason, {
+        proposedFareCents: proposal.proposedFareCents,
+        llmInvoked: proposal.llmInvoked,
+      });
+
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: stored.request.requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code,
+        reason,
+        attemptedHandoffPeers: [],
+        llmTokensUsed: proposal.tokensUsed,
+      });
+      return;
+    }
+
+    const updatedOffer: RideQuoteOffer = {
+      ...stored.offer,
+      fareCents: proposal.proposedFareCents,
+      fareBrl: centsToBrl(proposal.proposedFareCents),
+      expiresAtIso: new Date(Date.now() + this.opts.policy.quoteTtlSeconds * 1000).toISOString(),
+      policyAudit: {
+        deterministic: !proposal.llmInvoked,
+        llmInvoked: proposal.llmInvoked,
+        llmTokensUsed: proposal.tokensUsed,
+        guardPassed: true,
+        note: proposal.rationale,
+      },
+    };
+
+    this.quotes.set(counter.quoteId, { ...stored, offer: updatedOffer });
+    this.publishOffer(ctx, eventBus, updatedOffer, false);
+  }
+
+  private async handleConfirmBooking(
+    cmd: RideConfirmCommand,
+    ctx: RequestContext,
+    eventBus: ExecutionEventBus,
+  ): Promise<void> {
+    // Fast-path idempotency replay
+    const existingReceipt = this.receiptsByIdempotency.get(cmd.idempotencyKey);
+    if (existingReceipt) {
+      this.publishReceipt(ctx, eventBus, existingReceipt);
+      return;
+    }
+
+    const stored = this.quotes.get(cmd.quoteId);
+    if (!stored) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: cmd.quoteId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "QUOTE_NOT_FOUND",
+        reason: `Quote '${cmd.quoteId}' not found on driver '${this.opts.policy.driverId}'`,
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
+    if (Date.now() > Date.parse(stored.offer.expiresAtIso)) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: stored.request.requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "QUOTE_EXPIRED",
+        reason: `Quote '${cmd.quoteId}' expired before confirmation`,
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
+    if (cmd.acceptedFareCents !== stored.offer.fareCents) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: stored.request.requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "FARE_MISMATCH",
+        reason: `Accepted fare R$ ${centsToBrl(cmd.acceptedFareCents).toFixed(2)} does not match quoted fare R$ ${stored.offer.fareBrl.toFixed(2)}`,
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
+    // Place atomic hold then promote to confirmed via MCP Server
+    const holdRes = await this.opts.mcpToolkit.holdSlot({
+      passengerId: cmd.passengerId,
+      quoteId: cmd.quoteId,
+      requestId: stored.request.requestId,
+      startAtIso: stored.offer.scheduledAtIso,
+      endAtIso: stored.offer.estimatedEndAtIso,
+      fareCents: stored.offer.fareCents,
+    });
+
+    if (!holdRes.ok) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: stored.request.requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: holdRes.code,
+        reason: holdRes.reason,
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
+    const bookingId = `bk_${this.opts.policy.driverId}_${crypto.randomUUID().slice(0, 8)}`;
+    const confirmRes = await this.opts.mcpToolkit.confirmSlot({
+      passengerId: cmd.passengerId,
+      quoteId: cmd.quoteId,
+      requestId: stored.request.requestId,
+      idempotencyKey: cmd.idempotencyKey,
+      startAtIso: stored.offer.scheduledAtIso,
+      endAtIso: stored.offer.estimatedEndAtIso,
+      fareCents: stored.offer.fareCents,
+      bookingId,
+    });
+
+    if (!confirmRes.ok) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: stored.request.requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: confirmRes.code,
+        reason: confirmRes.reason,
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
+    const finalBookingId = confirmRes.slot.bookingId ?? bookingId;
+    const settlement = await this.opts.paymentPort.prepareSettlement({
+      bookingId: finalBookingId,
+      providerDriverId: this.opts.policy.driverId,
+      grossFareCents: stored.offer.fareCents,
+      referralCreditCents: stored.referralCreditCents,
+      method: cmd.paymentMethod,
+    });
+
+    const receipt: RideBookingReceipt = {
+      kind: "openride.booking_receipt",
+      bookingId: finalBookingId,
+      idempotencyKey: cmd.idempotencyKey,
+      quoteId: cmd.quoteId,
+      requestId: stored.request.requestId,
+      providerDriverId: this.opts.policy.driverId,
+      providerDisplayName: this.opts.policy.displayName,
+      viaHandoffFromDriverId: stored.offer.viaHandoffFromDriverId,
+      handoffChain: stored.offer.handoffChain,
+      passengerId: cmd.passengerId,
+      scheduledAtIso: stored.offer.scheduledAtIso,
+      estimatedEndAtIso: stored.offer.estimatedEndAtIso,
+      fareCents: stored.offer.fareCents,
+      fareBrl: stored.offer.fareBrl,
+      paymentSettlement: settlement,
+      confirmedAtIso: new Date().toISOString(),
+    };
+
+    this.receiptsByIdempotency.set(cmd.idempotencyKey, receipt);
+
+    this.trace(
+      "booking_confirmed",
+      `Booking ${receipt.bookingId} confirmed! Fare R$ ${receipt.fareBrl.toFixed(2)} — Platform fee R$ 0.00 (Pix ref ${settlement.referenceCode})`,
+      {
+        bookingId: receipt.bookingId,
+        quoteId: cmd.quoteId,
+        fareBrl: receipt.fareBrl,
+        platformFeeCents: settlement.platformFeeCents,
+      },
+    );
+
+    this.publishReceipt(ctx, eventBus, receipt);
+  }
+
+  private publishReceipt(
+    ctx: RequestContext,
+    eventBus: ExecutionEventBus,
+    receipt: RideBookingReceipt,
+  ): void {
+    eventBus.publish(
+      AgentEvent.artifactUpdate({
+        taskId: ctx.taskId,
+        contextId: ctx.contextId,
+        artifact: createOpenRideArtifact(
+          "openride-booking-receipt",
+          `Confirmed booking ${receipt.bookingId}`,
+          receipt,
+        ),
+        append: false,
+        lastChunk: true,
+        metadata: undefined,
+      }),
+    );
+
+    eventBus.publish(
+      AgentEvent.statusUpdate({
+        taskId: ctx.taskId,
+        contextId: ctx.contextId,
+        status: {
+          state: TaskState.TASK_STATE_COMPLETED,
+          message: createOpenRideMessage({
+            role: Role.ROLE_AGENT,
+            data: receipt,
+            textSummary: `Booking ${receipt.bookingId} confirmed with ${receipt.providerDisplayName} for R$ ${receipt.fareBrl.toFixed(2)} (Pix direct, 0% platform fee).`,
+            contextId: ctx.contextId,
+            taskId: ctx.taskId,
+          }),
+          timestamp: new Date().toISOString(),
+        },
+        metadata: undefined,
+      }),
+    );
+  }
+
+  private async handleCancelBooking(
+    cmd: RideCancelCommand,
+    ctx: RequestContext,
+    eventBus: ExecutionEventBus,
+  ): Promise<void> {
+    const cancelled = this.opts.ledger.cancelBooking(
+      this.opts.policy.driverId,
+      cmd.bookingId,
+      cmd.passengerId,
+    );
+
+    eventBus.publish(
+      AgentEvent.statusUpdate({
+        taskId: ctx.taskId,
+        contextId: ctx.contextId,
+        status: {
+          state: cancelled ? TaskState.TASK_STATE_CANCELED : TaskState.TASK_STATE_REJECTED,
+          message: createOpenRideMessage({
+            role: Role.ROLE_AGENT,
+            data: { cancelled, bookingId: cmd.bookingId, reason: cmd.reason },
+            textSummary: cancelled
+              ? `Booking ${cmd.bookingId} cancelled.`
+              : `Booking ${cmd.bookingId} not found for passenger ${cmd.passengerId}.`,
+            contextId: ctx.contextId,
+            taskId: ctx.taskId,
+          }),
+          timestamp: new Date().toISOString(),
+        },
+        metadata: undefined,
+      }),
+    );
+  }
+}

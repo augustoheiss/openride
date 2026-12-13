@@ -1,0 +1,282 @@
+import crypto from "node:crypto";
+import {
+  ClientFactory,
+  ClientFactoryOptions,
+  JsonRpcTransportFactory,
+  createAuthenticatingFetchWithRetry,
+} from "@a2a-js/sdk/client";
+import {
+  RideQuoteOfferSchema,
+  type DriverPolicy,
+  type PeerAuthPort,
+  type RejectionCode,
+  type RideHandoffRequest,
+  type RideQuoteOffer,
+  type RideQuoteRequest,
+  type TrustedPeer,
+} from "@openride/protocol";
+import {
+  Role,
+  createOpenRideMessage,
+  extractDataPayloadFromTaskOrMessage,
+  type AgentTraceEvent,
+} from "../a2a-helpers.js";
+
+export interface HandoffValidationResult {
+  valid: boolean;
+  code?: RejectionCode;
+  reason?: string;
+}
+
+export function validateIncomingHandoff(
+  handoff: RideHandoffRequest,
+  selfDriverId: string,
+  nowMs: number = Date.now(),
+): HandoffValidationResult {
+  if (handoff.visitedAgentIds.includes(selfDriverId)) {
+    return {
+      valid: false,
+      code: "HANDOFF_CYCLE_DETECTED",
+      reason: `Cycle detected: driver '${selfDriverId}' already in visitedAgentIds [${handoff.visitedAgentIds.join(", ")}]`,
+    };
+  }
+
+  if (handoff.hopCount > handoff.maxHops) {
+    return {
+      valid: false,
+      code: "HANDOFF_MAX_HOPS_EXCEEDED",
+      reason: `Handoff hopCount (${handoff.hopCount}) exceeds maxHops (${handoff.maxHops})`,
+    };
+  }
+
+  const deadlineMs = Date.parse(handoff.deadlineIso);
+  if (Number.isNaN(deadlineMs) || nowMs > deadlineMs) {
+    return {
+      valid: false,
+      code: "HANDOFF_DEADLINE_EXPIRED",
+      reason: `Handoff deadline ${handoff.deadlineIso} already expired`,
+    };
+  }
+
+  return { valid: true };
+}
+
+interface CircuitState {
+  failures: number;
+  openUntilMs: number;
+}
+
+export interface HandoffDelegationResult {
+  bestOffer?: RideQuoteOffer;
+  attemptedPeers: string[];
+  skippedPeers: string[];
+}
+
+export class HandoffCoordinator {
+  private readonly circuits = new Map<string, CircuitState>();
+  private readonly circuitFailureThreshold = 3;
+  private readonly circuitCooldownMs = 60_000;
+
+  constructor(
+    private readonly policy: DriverPolicy,
+    private readonly peerAuth?: PeerAuthPort,
+    private readonly onTrace?: (event: AgentTraceEvent) => void,
+  ) {}
+
+  private isCircuitOpen(peerId: string, nowMs: number): boolean {
+    const state = this.circuits.get(peerId);
+    if (!state) return false;
+    if (state.openUntilMs > nowMs) {
+      return true;
+    }
+    if (state.openUntilMs > 0) {
+      this.circuits.delete(peerId);
+    }
+    return false;
+  }
+
+  private recordSuccess(peerId: string): void {
+    this.circuits.delete(peerId);
+  }
+
+  private recordFailure(peerId: string, nowMs: number): void {
+    const prev = this.circuits.get(peerId) ?? { failures: 0, openUntilMs: 0 };
+    const failures = prev.failures + 1;
+    const openUntilMs =
+      failures >= this.circuitFailureThreshold ? nowMs + this.circuitCooldownMs : 0;
+    this.circuits.set(peerId, { failures, openUntilMs });
+  }
+
+  async delegateToPeers(
+    rideRequest: RideQuoteRequest,
+    incoming?: Pick<
+      RideHandoffRequest,
+      "handoffId" | "originDriverId" | "hopCount" | "maxHops" | "visitedAgentIds" | "deadlineIso"
+    >,
+  ): Promise<HandoffDelegationResult> {
+    if (!this.policy.handoff.enabled || this.policy.trustedPeers.length === 0) {
+      return { attemptedPeers: [], skippedPeers: [] };
+    }
+
+    const nowMs = Date.now();
+    const visited = new Set<string>(incoming?.visitedAgentIds ?? []);
+    visited.add(this.policy.driverId);
+
+    const nextHopCount = (incoming?.hopCount ?? 0) + 1;
+    const effectiveMaxHops = Math.min(
+      this.policy.handoff.maxHops,
+      incoming?.maxHops ?? this.policy.handoff.maxHops,
+    );
+
+    if (nextHopCount > effectiveMaxHops) {
+      return { attemptedPeers: [], skippedPeers: this.policy.trustedPeers.map((p) => p.agentId) };
+    }
+
+    const parentDeadlineMs = incoming ? Date.parse(incoming.deadlineIso) : Number.POSITIVE_INFINITY;
+    const ownDeadlineMs = nowMs + this.policy.handoff.timeoutMs;
+    const effectiveDeadlineMs = Math.min(parentDeadlineMs, ownDeadlineMs);
+    const remainingMs = effectiveDeadlineMs - nowMs;
+
+    if (remainingMs <= 50) {
+      return { attemptedPeers: [], skippedPeers: this.policy.trustedPeers.map((p) => p.agentId) };
+    }
+
+    const skippedPeers: string[] = [];
+    const eligiblePeers: TrustedPeer[] = [];
+
+    for (const peer of this.policy.trustedPeers) {
+      if (visited.has(peer.agentId) || this.isCircuitOpen(peer.agentId, nowMs)) {
+        skippedPeers.push(peer.agentId);
+        continue;
+      }
+      if (eligiblePeers.length < this.policy.handoff.maxFanOut) {
+        eligiblePeers.push(peer);
+      } else {
+        skippedPeers.push(peer.agentId);
+      }
+    }
+
+    if (eligiblePeers.length === 0) {
+      return { attemptedPeers: [], skippedPeers };
+    }
+
+    const handoffId = incoming?.handoffId ?? `hoff_${crypto.randomUUID()}`;
+    const originDriverId = incoming?.originDriverId ?? this.policy.driverId;
+    const deadlineIso = new Date(effectiveDeadlineMs).toISOString();
+
+    this.onTrace?.({
+      timestampIso: new Date().toISOString(),
+      agentId: this.policy.driverId,
+      phase: "handoff_fanout",
+      summary: `Busy — delegating ride ${rideRequest.requestId} in parallel to ${eligiblePeers.length} trusted peer(s) (hop ${nextHopCount}/${effectiveMaxHops})`,
+      data: {
+        handoffId,
+        hopCount: nextHopCount,
+        peers: eligiblePeers.map((p) => p.agentId),
+        skippedPeers,
+      },
+    });
+
+    const token = this.peerAuth
+      ? await this.peerAuth.issueToken(this.policy.driverId, ["openride:handoff"], 60)
+      : undefined;
+
+    const settled = await Promise.allSettled(
+      eligiblePeers.map((peer) =>
+        this.queryPeer(
+          peer,
+          {
+            kind: "openride.handoff_request",
+            handoffId,
+            originDriverId,
+            hopCount: nextHopCount,
+            maxHops: effectiveMaxHops,
+            visitedAgentIds: [...visited],
+            deadlineIso,
+            referralCreditCents: peer.referralCreditCents,
+            rideRequest,
+          },
+          remainingMs,
+          token,
+        ),
+      ),
+    );
+
+    const validOffers: RideQuoteOffer[] = [];
+    const attemptedPeers = eligiblePeers.map((p) => p.agentId);
+
+    for (let i = 0; i < settled.length; i++) {
+      const outcome = settled[i]!;
+      const peer = eligiblePeers[i]!;
+      if (outcome.status === "fulfilled") {
+        this.recordSuccess(peer.agentId);
+        if (outcome.value) {
+          validOffers.push(outcome.value);
+        }
+      } else {
+        this.recordFailure(peer.agentId, Date.now());
+      }
+    }
+
+    if (validOffers.length === 0) {
+      return { attemptedPeers, skippedPeers };
+    }
+
+    // Choose lowest fare, tie-break by lowest deadhead distance
+    validOffers.sort((a, b) => a.fareCents - b.fareCents || a.deadheadKm - b.deadheadKm);
+    const winner = validOffers[0]!;
+
+    const enrichedOffer: RideQuoteOffer = {
+      ...winner,
+      viaHandoffFromDriverId: this.policy.driverId,
+      handoffChain: winner.handoffChain.includes(this.policy.driverId)
+        ? winner.handoffChain
+        : [this.policy.driverId, ...winner.handoffChain],
+    };
+
+    return { bestOffer: enrichedOffer, attemptedPeers, skippedPeers };
+  }
+
+  private async queryPeer(
+    peer: TrustedPeer,
+    handoffPayload: RideHandoffRequest,
+    timeoutMs: number,
+    bearerToken?: string,
+  ): Promise<RideQuoteOffer | null> {
+    const fetchImpl = bearerToken
+      ? createAuthenticatingFetchWithRetry(fetch, {
+          headers: async () => ({ Authorization: `Bearer ${bearerToken}` }),
+          shouldRetryWithHeaders: async () => undefined,
+        })
+      : fetch;
+
+    const factory = new ClientFactory(
+      ClientFactoryOptions.createFrom(ClientFactoryOptions.default, {
+        transports: [new JsonRpcTransportFactory({ fetchImpl })],
+      }),
+    );
+
+    const client = await factory.createFromUrl(peer.url);
+    const result = await client.sendMessage(
+      {
+        tenant: "",
+        message: createOpenRideMessage({
+          role: Role.ROLE_USER,
+          data: handoffPayload,
+          textSummary: `OpenRide handoff ${handoffPayload.handoffId} (hop ${handoffPayload.hopCount}) from ${this.policy.driverId}`,
+        }),
+        configuration: {
+          acceptedOutputModes: ["application/json", "text/plain"],
+          taskPushNotificationConfig: undefined,
+          returnImmediately: false,
+        },
+        metadata: undefined,
+      },
+      { signal: AbortSignal.timeout(timeoutMs) },
+    );
+
+    const data = extractDataPayloadFromTaskOrMessage(result);
+    const parsedOffer = RideQuoteOfferSchema.safeParse(data);
+    return parsedOffer.success ? parsedOffer.data : null;
+  }
+}

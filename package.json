@@ -1,0 +1,30 @@
+{
+  "name": "openride",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OpenRide — Protocolo aberto nativo A2A + MCP para redes fechadas de motoristas particulares e corridas agendadas com handoff federado.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "npm run build -w @openride/protocol && npm run build -w @openride/mcp-driver-tools && npm run build -w @openride/agents && npm run build -w @openride/simulator",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "sim:cli": "tsx apps/simulator/src/cli-demo.ts",
+    "sim:web": "tsx apps/simulator/src/web-server.ts"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^24.0.0",
+    "tsx": "^4.23.0",
+    "typescript": "^5.8.0",
+    "vitest": "^5.1.0"
+  }
+}

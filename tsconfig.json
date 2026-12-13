@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@openride/protocol": ["./packages/protocol/src/index.ts"],
+      "@openride/mcp-driver-tools": ["./packages/mcp-driver-tools/src/index.ts"],
+      "@openride/agents": ["./packages/agents/src/index.ts"]
+    }
+  },
+  "include": [
+    "packages/*/src/**/*.ts",
+    "apps/*/src/**/*.ts",
+    "tests/**/*.ts",
+    "vitest.config.ts"
+  ]
+}

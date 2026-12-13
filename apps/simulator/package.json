@@ -1,0 +1,15 @@
+{
+  "name": "@openride/simulator",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@openride/agents": "0.1.0",
+    "@openride/mcp-driver-tools": "0.1.0",
+    "@openride/protocol": "0.1.0",
+    "express": "^5.2.1"
+  }
+}
