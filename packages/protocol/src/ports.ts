@@ -1,12 +1,15 @@
 import type {
+  CancellationPolicy,
   DriverPolicy,
   GeoPoint,
   PaymentMethod,
   PaymentSettlementReceipt,
+  PaymentSettlementStatus,
   RideCounterOffer,
   RideQuoteOffer,
   RideQuoteRequest,
 } from "./schemas.js";
+import type { CancellationActor, CancellationDenialCode } from "./cancellation-policy.js";
 
 export interface RouteEstimate {
   tripKm: number;
@@ -83,14 +86,144 @@ export type ConsumeMandateResult =
   | { ok: true; replayedSameIdempotency: boolean }
   | { ok: false; code: "MANDATE_REPLAYED"; reason: string };
 
+export interface BookingSettlementRecord {
+  bookingId: string;
+  driverId: string;
+  passengerId: string;
+  rideStatus: "CONFIRMED" | "COMPLETED" | "CANCELLED";
+  paymentMethod: PaymentMethod;
+  paymentStatus: PaymentSettlementStatus;
+  referenceCode: string;
+  grossFareCents: number;
+  endToEndId?: string;
+  refundId?: string;
+  refundedCents: number;
+  refundNote?: string;
+  cancelledBy?: CancellationActor;
+  cancelReason?: string;
+  cancelledAtIso?: string;
+  completedAtIso?: string;
+  cancelTokenHash?: string;
+  bookedAtIso: string;
+  updatedAtIso: string;
+}
+
+export type LiveRideStatus =
+  | "CONFIRMED"
+  | "EN_ROUTE_PICKUP"
+  | "IN_PROGRESS"
+  | "COMPLETED"
+  | "CANCELLED";
+
+export interface BookingLiveTrackingRecord {
+  bookingId: string;
+  driverId: string;
+  liveStatus: LiveRideStatus;
+  pickupLat?: number;
+  pickupLng?: number;
+  pickupLabel?: string;
+  dropoffLat?: number;
+  dropoffLng?: number;
+  dropoffLabel?: string;
+  driverLat?: number;
+  driverLng?: number;
+  driverSpeedKmh?: number;
+  updatedAtIso: string;
+}
+
+export interface UpsertBookingSettlementInput {
+  bookingId: string;
+  driverId: string;
+  passengerId: string;
+  paymentMethod: PaymentMethod;
+  paymentStatus: PaymentSettlementStatus;
+  referenceCode: string;
+  grossFareCents: number;
+  cancelTokenHash?: string;
+  bookedAtIso?: string;
+}
+
+export type BeginCancellationResult =
+  | {
+      ok: true;
+      needsPixApiRefund: boolean;
+      endToEndId?: string;
+      refundId?: string;
+      refundCents: number;
+      retainedCents: number;
+      refundPercent: number;
+      explanation: string;
+      settlement: BookingSettlementRecord;
+    }
+  | {
+      ok: false;
+      code: CancellationDenialCode | "BOOKING_NOT_FOUND";
+      reason: string;
+    };
+
+export type MarkCompletedResult =
+  | { ok: true; settlement: BookingSettlementRecord }
+  | { ok: false; code: "BOOKING_NOT_FOUND" | "ALREADY_CANCELLED" | "ALREADY_COMPLETED"; reason: string };
+
 export interface ScheduleLedgerPort {
   isAvailable(driverId: string, startAtIso: string, endAtIso: string, nowIso?: string): boolean;
   listActiveSlots(driverId: string, nowIso?: string): ScheduledSlot[];
+  getBookingById(driverId: string, bookingId: string): ScheduledSlot | undefined;
   holdSlot(cmd: HoldSlotCommand, nowIso?: string): HoldSlotResult;
   confirmSlot(cmd: ConfirmSlotCommand, nowIso?: string): ConfirmSlotResult;
   blockSlot(cmd: BlockSlotCommand, nowIso?: string): ConfirmSlotResult;
   releaseHold(driverId: string, quoteId: string): boolean;
   cancelBooking(driverId: string, bookingId: string, passengerId: string): boolean;
+  upsertBookingSettlement(input: UpsertBookingSettlementInput): BookingSettlementRecord;
+  getBookingSettlement(driverId: string, bookingId: string): BookingSettlementRecord | undefined;
+  listBookingSettlements(driverId: string): BookingSettlementRecord[];
+  recordPixPaymentPaid(input: {
+    driverId: string;
+    bookingId?: string;
+    referenceCode?: string;
+    endToEndId: string;
+    paidAmountCents: number;
+    paidAtIso?: string;
+  }): BookingSettlementRecord | null;
+  beginBookingCancellation(input: {
+    driverId: string;
+    bookingId: string;
+    actor: CancellationActor;
+    reason: string;
+    policy: CancellationPolicy;
+    cancelledAtIso?: string;
+  }): BeginCancellationResult;
+  completeBookingRefund(input: {
+    driverId: string;
+    bookingId: string;
+    status: "refunded" | "refund_pending";
+    refundId: string;
+    refundedCents: number;
+    note?: string;
+    nowIso?: string;
+  }): BookingSettlementRecord | null;
+  markBookingCompleted(
+    driverId: string,
+    bookingId: string,
+    completedAtIso?: string,
+  ): MarkCompletedResult;
+  upsertBookingTracking(input: {
+    bookingId: string;
+    driverId: string;
+    liveStatus: LiveRideStatus;
+    pickupLat?: number;
+    pickupLng?: number;
+    pickupLabel?: string;
+    dropoffLat?: number;
+    dropoffLng?: number;
+    dropoffLabel?: string;
+    driverLat?: number;
+    driverLng?: number;
+    driverSpeedKmh?: number;
+    updatedAtIso?: string;
+  }): BookingLiveTrackingRecord;
+  getBookingTracking(driverId: string, bookingId: string): BookingLiveTrackingRecord | undefined;
+  listBookingTrackings(driverId: string): BookingLiveTrackingRecord[];
   tryMarkWebhookProcessed(messageId: string, nowIso?: string): boolean;
   tryConsumeMandate(mandateId: string, idempotencyKey: string, nowIso?: string): ConsumeMandateResult;
   close(): void;
@@ -116,6 +249,30 @@ export interface LlmNegotiationPort {
   evaluateException(ctx: LlmNegotiationContext): Promise<LlmNegotiationProposal>;
 }
 
+export interface PixRefundCommand {
+  providerDriverId: string;
+  bookingId: string;
+  endToEndId: string;
+  refundId: string;
+  amountCents: number;
+  reason: string;
+}
+
+export type PixRefundResult =
+  | {
+      ok: true;
+      status: "refunded";
+      refundId: string;
+      endToEndId: string;
+      refundedAmountCents: number;
+      providerReference: string;
+    }
+  | {
+      ok: false;
+      code: "INSUFFICIENT_FUNDS" | "PROVIDER_NOT_CONFIGURED" | "PROVIDER_ERROR";
+      reason: string;
+    };
+
 export interface PaymentPort {
   prepareSettlement(input: {
     bookingId: string;
@@ -124,6 +281,7 @@ export interface PaymentPort {
     referralCreditCents: number;
     method: PaymentMethod;
   }): Promise<PaymentSettlementReceipt>;
+  refundPixPayment?(cmd: PixRefundCommand): Promise<PixRefundResult>;
 }
 
 export interface VerifiedPeer {

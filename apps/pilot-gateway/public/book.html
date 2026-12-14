@@ -11,6 +11,7 @@
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1020'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%2338bdf8' stroke-width='6'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%2334d399'/%3E%3C/svg%3E"
     />
+    <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" />
     <style>
       :root {
         --bg: #0b1020;
@@ -106,6 +107,15 @@
       }
       button.secondary { background: #172546; border-color: var(--border); color: var(--accent); }
       button.green, .btn.green { background: #047857; border-color: var(--green); }
+      button.danger { background: #7f1d1d; border-color: var(--red); }
+      .notice-box {
+        background: #0d1529;
+        border: 1px solid #2b3f6b;
+        border-radius: 10px;
+        padding: 12px;
+        font-size: 0.84rem;
+        color: var(--muted);
+      }
       .pill {
         display: inline-block;
         padding: 3px 9px;
@@ -153,6 +163,90 @@
       }
       .error { color: var(--red); font-weight: 600; }
       .hidden { display: none; }
+      #routePreviewWrap {
+        margin-top: 14px;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 10px;
+        background: #090e1c;
+      }
+      #routeMap {
+        width: 100%;
+        height: 290px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: #0d1426;
+        margin-top: 8px;
+      }
+      #routeMap .leaflet-tile-pane {
+        filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%);
+      }
+      .route-legend {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        font-size: 0.82rem;
+      }
+      .dot-pickup { display:inline-block;width:10px;height:10px;border-radius:50%;background:#34d399;margin-right:4px; }
+      .dot-dropoff { display:inline-block;width:10px;height:10px;border-radius:50%;background:#fbbf24;margin-right:4px; }
+      .pin-badge {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 26px;
+        height: 26px;
+        border-radius: 50%;
+        font-weight: 800;
+        font-size: 12px;
+        color: #0b1020;
+        border: 2px solid #ffffff;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+      }
+      .car-badge {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 32px;
+        height: 32px;
+        border-radius: 50%;
+        background: #1d4ed8;
+        border: 2px solid #38bdf8;
+        color: #fff;
+        font-size: 16px;
+        box-shadow: 0 0 14px rgba(56, 189, 248, 0.75);
+      }
+      .stepper {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 6px;
+        margin: 12px 0;
+      }
+      .step-chip {
+        text-align: center;
+        padding: 6px 4px;
+        border-radius: 8px;
+        font-size: 0.74rem;
+        font-weight: 700;
+        border: 1px solid var(--border);
+        background: #090e1c;
+        color: var(--muted);
+      }
+      .step-chip.done { background: #064e3b; border-color: var(--green); color: var(--green); }
+      .step-chip.active { background: #1e3a8a; border-color: var(--accent); color: #fff; }
+      .step-chip.cancelled { background: #7f1d1d; border-color: var(--red); color: #fecaca; }
+      #liveRideMap {
+        width: 100%;
+        height: 300px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: #0d1426;
+        margin-top: 8px;
+      }
+      #liveRideMap .leaflet-tile-pane {
+        filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%);
+      }
     </style>
   </head>
   <body>
@@ -187,6 +281,12 @@
           </p>
           <a href="/cadastro" class="btn green" style="margin-top:10px;">Cadastrar Primeiro Motorista →</a>
         </div>
+
+        <div class="notice-box" style="margin-top:12px;">
+          <strong style="color:var(--text);">Aviso Transparente de Agendamento Direto:</strong>
+          O OpenRide é um software aberto de agendamento direto (taxa de plataforma <strong>R$ 0,00</strong>). O transporte, o valor combinado e o pagamento Pix acontecem diretamente entre passageiro e motorista particular.
+          <div id="cancelPolicySummary" style="margin-top:6px;color:var(--accent);"></div>
+        </div>
       </section>
 
       <section class="card" id="intentCard">
@@ -204,21 +304,38 @@
         <label for="passengerName">Seu nome / apelido</label>
         <input id="passengerName" value="Passageiro Piloto" />
 
-        <label for="pickupInput">Origem (qualquer rua, bairro ou cidade do Brasil)</label>
+        <label for="pickupInput">Origem (endereço, CEP, lat/lng ou link do Google Maps)</label>
         <div class="search-row">
-          <input id="pickupInput" placeholder="Ex.: Avenida Paulista, São Paulo, SP" autocomplete="off" />
+          <input id="pickupInput" placeholder="Ex.: Av. Paulista, 1578, São Paulo - SP · ou -23.5614, -46.6559 · ou link Google Maps" autocomplete="off" />
           <button type="button" class="inline-btn" onclick="searchPlace('pickup')">Buscar</button>
+          <button type="button" class="inline-btn" title="Abrir busca no Google Maps para copiar coordenadas ou link" onclick="openInGoogleMaps('pickup')">Maps ↗</button>
         </div>
         <div id="pickupSuggestions" class="suggestions"></div>
         <div id="pickupResolved" class="resolved-badge"></div>
 
-        <label for="dropoffInput">Destino (qualquer rua, bairro, aeroporto ou cidade do Brasil)</label>
+        <label for="dropoffInput">Destino (endereço, CEP, lat/lng ou link do Google Maps)</label>
         <div class="search-row">
-          <input id="dropoffInput" placeholder="Ex.: Aeroporto de Congonhas, São Paulo, SP" autocomplete="off" />
+          <input id="dropoffInput" placeholder="Ex.: Aeroporto de Congonhas, São Paulo · ou -23.6261, -46.6564 · ou link Google Maps" autocomplete="off" />
           <button type="button" class="inline-btn" onclick="searchPlace('dropoff')">Buscar</button>
+          <button type="button" class="inline-btn" title="Abrir busca no Google Maps para copiar coordenadas ou link" onclick="openInGoogleMaps('dropoff')">Maps ↗</button>
         </div>
         <div id="dropoffSuggestions" class="suggestions"></div>
         <div id="dropoffResolved" class="resolved-badge"></div>
+        <div class="muted" style="margin-top:6px;font-size:0.8rem;">
+          Dica: no Google Maps, clique com o botão direito no local para copiar <code>latitude, longitude</code> (ou copie o link) e cole direto aqui.
+        </div>
+
+        <div id="routePreviewWrap" class="hidden">
+          <div class="route-legend">
+            <div>
+              <span class="dot-pickup"></span><strong>A: Embarque</strong>
+              &nbsp;&nbsp;
+              <span class="dot-dropoff"></span><strong>B: Destino</strong>
+            </div>
+            <div id="routeSummaryBadge" class="muted">Selecione origem e destino para traçar a rota...</div>
+          </div>
+          <div id="routeMap"></div>
+        </div>
 
         <label for="scheduledAt">Data e horário (UTC ISO)</label>
         <input id="scheduledAt" value="2026-12-22T11:15:00Z" />
@@ -234,17 +351,34 @@
       </section>
 
       <section class="card hidden" id="receiptCard">
-        <h2>Corrida Confirmada!</h2>
+        <h2>Corrida Confirmada — Acompanhamento Ao Vivo</h2>
         <div id="receiptDetails"></div>
+
+        <div id="liveTrackingWrap" style="margin-top:12px;">
+          <div class="stepper" id="rideStepper">
+            <div class="step-chip active" data-step="CONFIRMED">1. Confirmada</div>
+            <div class="step-chip" data-step="EN_ROUTE_PICKUP">2. A Caminho</div>
+            <div class="step-chip" data-step="IN_PROGRESS">3. Em Andamento</div>
+            <div class="step-chip" data-step="COMPLETED">4. Concluída</div>
+          </div>
+          <div id="liveStatusBanner" class="muted" style="font-weight:600;color:var(--accent);">
+            Aguardando o motorista iniciar o deslocamento...
+          </div>
+          <div id="liveRideMap"></div>
+        </div>
+
         <div id="pixContainer" class="hidden">
-          <div class="muted" style="margin-top:10px;"><strong>Pix Copia e Cola (Padrão BCB — direto ao motorista):</strong></div>
+          <div class="muted" style="margin-top:10px;"><strong id="pixLabel">Pix Copia e Cola (Padrão BCB — direto ao motorista):</strong></div>
           <div class="pix-box" id="pixPayloadBox"></div>
           <button type="button" class="secondary" onclick="copyPix()">Copiar Pix Copia e Cola</button>
         </div>
         <a id="waShareBtn" class="btn green" target="_blank" rel="noopener">Enviar confirmação no WhatsApp</a>
+        <button type="button" id="cancelRideBtn" class="danger hidden" onclick="cancelMyBooking()">Cancelar Esta Corrida</button>
+        <div id="cancelResultBox" class="muted" style="margin-top:10px;"></div>
       </section>
     </main>
 
+    <script src="/vendor/leaflet/leaflet.js"></script>
     <script>
       const pathParts = location.pathname.split("/").filter(Boolean);
       let activeDriverId = pathParts[0] === "book" && pathParts[1] ? pathParts[1] : null;
@@ -252,8 +386,270 @@
       let selectedPickup = null;
       let selectedDropoff = null;
       let currentOffer = null;
+      let currentReceipt = null;
+      let currentCancelToken = null;
       let currentPassengerId = "pax_web";
       const debounceTimers = { pickup: null, dropoff: null };
+
+      // Interactive route preview map (Leaflet + keyless OSM tiles + OSRM road geometry)
+      let routeMap = null;
+      let routeLayerGroup = null;
+      let routePreviewSeq = 0;
+      let lastRouteCoordinates = null;
+
+      // Live tracking map after booking confirmation
+      let liveRideMap = null;
+      let liveBaseLayer = null;
+      let liveCarMarker = null;
+      let liveBookingEvt = null;
+
+      function makeCarIcon() {
+        return L.divIcon({
+          className: "",
+          html: `<div class="car-badge" title="Motorista">🚗</div>`,
+          iconSize: [32, 32],
+          iconAnchor: [16, 16],
+          popupAnchor: [0, -16],
+        });
+      }
+
+      async function initLiveRideMap(pickup, dropoff) {
+        if (!liveRideMap) {
+          liveRideMap = L.map("liveRideMap", { zoomControl: true }).setView(
+            [pickup?.lat ?? -23.5505, pickup?.lng ?? -46.6333],
+            13,
+          );
+          L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+            maxZoom: 19,
+            attribution: "&copy; OpenStreetMap contributors",
+          }).addTo(liveRideMap);
+          liveBaseLayer = L.layerGroup().addTo(liveRideMap);
+        } else {
+          liveBaseLayer.clearLayers();
+          if (liveCarMarker) {
+            liveRideMap.removeLayer(liveCarMarker);
+            liveCarMarker = null;
+          }
+        }
+        setTimeout(() => liveRideMap && liveRideMap.invalidateSize(), 80);
+
+        if (pickup) {
+          L.marker([pickup.lat, pickup.lng], { icon: makePinIcon("A", "#34d399") })
+            .bindPopup(`<strong>Embarque (A)</strong><br/>${escapeHtml(pickup.label || pickup.zoneLabel || "Embarque")}`)
+            .addTo(liveBaseLayer);
+        }
+        if (dropoff) {
+          L.marker([dropoff.lat, dropoff.lng], { icon: makePinIcon("B", "#fbbf24") })
+            .bindPopup(`<strong>Destino (B)</strong><br/>${escapeHtml(dropoff.label || dropoff.zoneLabel || "Destino")}`)
+            .addTo(liveBaseLayer);
+        }
+
+        let coords = lastRouteCoordinates;
+        if ((!coords || coords.length < 2) && pickup && dropoff) {
+          try {
+            const qs = new URLSearchParams({
+              fromLat: String(pickup.lat),
+              fromLng: String(pickup.lng),
+              toLat: String(dropoff.lat),
+              toLng: String(dropoff.lng),
+            });
+            const r = await fetch(`/api/public/route-preview?${qs.toString()}`);
+            const d = await r.json();
+            if (r.ok && Array.isArray(d.coordinates) && d.coordinates.length >= 2) {
+              coords = d.coordinates;
+            }
+          } catch {
+            // ignore
+          }
+        }
+
+        if (coords && coords.length >= 2) {
+          const line = L.polyline(coords, {
+            color: "#38bdf8",
+            weight: 5,
+            opacity: 0.9,
+          }).addTo(liveBaseLayer);
+          liveRideMap.fitBounds(line.getBounds(), { padding: [36, 36] });
+        } else if (pickup && dropoff) {
+          liveRideMap.fitBounds(
+            L.latLngBounds([
+              [pickup.lat, pickup.lng],
+              [dropoff.lat, dropoff.lng],
+            ]),
+            { padding: [36, 36] },
+          );
+        }
+      }
+
+      function renderLiveTrackingUpdate(snap) {
+        const order = ["CONFIRMED", "EN_ROUTE_PICKUP", "IN_PROGRESS", "COMPLETED"];
+        const currentIdx = order.indexOf(snap.liveStatus);
+        const chips = document.querySelectorAll("#rideStepper .step-chip");
+        chips.forEach((chip) => {
+          chip.classList.remove("done", "active", "cancelled");
+          const stepIdx = order.indexOf(chip.dataset.step);
+          if (snap.liveStatus === "CANCELLED") {
+            if (stepIdx === 0) chip.classList.add("cancelled");
+          } else if (stepIdx < currentIdx) {
+            chip.classList.add("done");
+          } else if (stepIdx === currentIdx) {
+            chip.classList.add(snap.liveStatus === "COMPLETED" ? "done" : "active");
+          }
+        });
+
+        const banner = document.getElementById("liveStatusBanner");
+        const speedTxt =
+          snap.driverPosition && snap.driverPosition.speedKmh > 0
+            ? ` · ${Math.round(snap.driverPosition.speedKmh)} km/h`
+            : "";
+        const statusMessages = {
+          CONFIRMED: "Reserva confirmada — aguardando motorista iniciar deslocamento.",
+          EN_ROUTE_PICKUP: `Motorista a caminho do local de embarque (A)${speedTxt}.`,
+          IN_PROGRESS: `Corrida EM ANDAMENTO — seguindo pela rota até o destino (B)${speedTxt}.`,
+          COMPLETED: "Corrida CONCLUÍDA! Obrigado por viajar via OpenRide (0% taxa de plataforma).",
+          CANCELLED: "Esta corrida foi cancelada.",
+        };
+        banner.textContent = statusMessages[snap.liveStatus] || snap.liveStatus;
+
+        // Lock cancel button visually once ride is IN_PROGRESS, COMPLETED or CANCELLED
+        const cancelBtn = document.getElementById("cancelRideBtn");
+        if (
+          snap.liveStatus === "IN_PROGRESS" ||
+          snap.liveStatus === "COMPLETED" ||
+          snap.liveStatus === "CANCELLED"
+        ) {
+          cancelBtn.disabled = true;
+          cancelBtn.title = "Cancelamento bloqueado após início ou conclusão da corrida.";
+        }
+
+        if (liveRideMap && snap.driverPosition) {
+          const latlng = [snap.driverPosition.lat, snap.driverPosition.lng];
+          const popupHtml = `<strong>${escapeHtml(snap.driverDisplayName || "Motorista")}</strong><br/>${escapeHtml(statusMessages[snap.liveStatus] || snap.liveStatus)}`;
+          if (!liveCarMarker) {
+            liveCarMarker = L.marker(latlng, { icon: makeCarIcon() })
+              .bindPopup(popupHtml)
+              .addTo(liveRideMap);
+          } else {
+            liveCarMarker.setLatLng(latlng);
+            liveCarMarker.setPopupContent(popupHtml);
+          }
+        }
+      }
+
+      function connectLiveBookingStream(driverId, bookingId, token) {
+        if (liveBookingEvt) {
+          liveBookingEvt.close();
+          liveBookingEvt = null;
+        }
+        const url = `/api/public/booking-stream/${encodeURIComponent(driverId)}/${encodeURIComponent(bookingId)}?token=${encodeURIComponent(token)}`;
+        liveBookingEvt = new EventSource(url);
+        liveBookingEvt.onmessage = (e) => {
+          const snap = JSON.parse(e.data);
+          renderLiveTrackingUpdate(snap);
+        };
+      }
+
+      function ensureRouteMap() {
+        const wrap = document.getElementById("routePreviewWrap");
+        wrap.classList.remove("hidden");
+        if (!routeMap) {
+          routeMap = L.map("routeMap", { zoomControl: true }).setView([-23.5505, -46.6333], 12);
+          L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+            maxZoom: 19,
+            attribution: "&copy; OpenStreetMap contributors",
+          }).addTo(routeMap);
+          routeLayerGroup = L.layerGroup().addTo(routeMap);
+        }
+        setTimeout(() => routeMap && routeMap.invalidateSize(), 60);
+      }
+
+      function makePinIcon(letter, bgColor) {
+        return L.divIcon({
+          className: "",
+          html: `<div class="pin-badge" style="background:${bgColor};">${letter}</div>`,
+          iconSize: [26, 26],
+          iconAnchor: [13, 13],
+          popupAnchor: [0, -14],
+        });
+      }
+
+      async function updateRoutePreview() {
+        if (!selectedPickup && !selectedDropoff) return;
+        ensureRouteMap();
+        routeLayerGroup.clearLayers();
+        const badge = document.getElementById("routeSummaryBadge");
+
+        if (selectedPickup) {
+          L.marker([selectedPickup.lat, selectedPickup.lng], {
+            icon: makePinIcon("A", "#34d399"),
+          })
+            .bindPopup(
+              `<strong>Embarque (A)</strong><br/>${escapeHtml(selectedPickup.label || selectedPickup.zoneLabel)}`,
+            )
+            .addTo(routeLayerGroup);
+        }
+
+        if (selectedDropoff) {
+          L.marker([selectedDropoff.lat, selectedDropoff.lng], {
+            icon: makePinIcon("B", "#fbbf24"),
+          })
+            .bindPopup(
+              `<strong>Destino (B)</strong><br/>${escapeHtml(selectedDropoff.label || selectedDropoff.zoneLabel)}`,
+            )
+            .addTo(routeLayerGroup);
+        }
+
+        if (selectedPickup && !selectedDropoff) {
+          routeMap.setView([selectedPickup.lat, selectedPickup.lng], 15);
+          badge.textContent = "Embarque marcado (A). Informe o destino (B) para ver a rota.";
+          return;
+        }
+        if (!selectedPickup && selectedDropoff) {
+          routeMap.setView([selectedDropoff.lat, selectedDropoff.lng], 15);
+          badge.textContent = "Destino marcado (B). Informe a origem (A) para ver a rota.";
+          return;
+        }
+
+        const seq = ++routePreviewSeq;
+        badge.textContent = "Traçando rota pelas ruas...";
+
+        try {
+          const qs = new URLSearchParams({
+            fromLat: String(selectedPickup.lat),
+            fromLng: String(selectedPickup.lng),
+            toLat: String(selectedDropoff.lat),
+            toLng: String(selectedDropoff.lng),
+          });
+          const res = await fetch(`/api/public/route-preview?${qs.toString()}`);
+          const data = await res.json();
+          if (seq !== routePreviewSeq) return;
+
+          if (res.ok && data.ok && Array.isArray(data.coordinates) && data.coordinates.length >= 2) {
+            lastRouteCoordinates = data.coordinates;
+            const isRoadRoute = data.provider === "osrm";
+            const line = L.polyline(data.coordinates, {
+              color: "#38bdf8",
+              weight: isRoadRoute ? 5 : 4,
+              opacity: 0.92,
+              dashArray: isRoadRoute ? undefined : "8 8",
+            }).addTo(routeLayerGroup);
+
+            routeMap.fitBounds(line.getBounds(), { padding: [36, 36] });
+            const providerTxt = isRoadRoute ? "Rota pelas ruas (OSRM)" : "Prévia direta";
+            badge.innerHTML = `<strong style="color:var(--accent);">${providerTxt}:</strong> ${formatBrl(data.distanceKm)} km · ~${data.durationMin} min`;
+            return;
+          }
+        } catch {
+          // fallback straight bounds below
+        }
+
+        const fallbackBounds = L.latLngBounds([
+          [selectedPickup.lat, selectedPickup.lng],
+          [selectedDropoff.lat, selectedDropoff.lng],
+        ]);
+        routeMap.fitBounds(fallbackBounds, { padding: [36, 36] });
+        badge.textContent = "Pontos A e B marcados no mapa.";
+      }
 
       function escapeHtml(str) {
         return String(str)
@@ -278,6 +674,7 @@
         inputEl.value = place.label || place.zoneLabel;
         sugEl.innerHTML = "";
         badgeEl.textContent = `✓ ${place.label || place.zoneLabel} (${Number(place.lat).toFixed(4)}, ${Number(place.lng).toFixed(4)})`;
+        updateRoutePreview();
       }
 
       async function searchPlace(kind) {
@@ -296,20 +693,36 @@
         if (places.length === 0) {
           const empty = document.createElement("div");
           empty.className = "muted";
-          empty.textContent = "Local não encontrado. Tente incluir cidade/UF (ex.: Avenida Paulista, São Paulo, SP).";
+          empty.textContent = "Local não encontrado. Tente sem abreviações, informe o CEP, ou clique em 'Maps ↗' e cole lat, lng / link do Google Maps.";
           sugEl.appendChild(empty);
           return [];
+        }
+
+        // Auto-select immediately when user pasted direct lat,lng coordinates or a Google Maps URL!
+        if (places.length === 1 && (places[0].source === "direct-coords" || places[0].source === "maps-url")) {
+          setSelectedPlace(kind, places[0]);
+          return places;
         }
 
         for (const p of places) {
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = "suggest-item";
-          btn.textContent = `${p.label}${p.state ? " · " + p.state : ""} (${p.lat.toFixed(3)}, ${p.lng.toFixed(3)})`;
+          btn.textContent = `${p.label}${p.state ? " · " + p.state : ""} (${p.lat.toFixed(4)}, ${p.lng.toFixed(4)})`;
           btn.addEventListener("click", () => setSelectedPlace(kind, p));
           sugEl.appendChild(btn);
         }
         return places;
+      }
+
+      function openInGoogleMaps(kind) {
+        const inputEl = document.getElementById(kind === "pickup" ? "pickupInput" : "dropoffInput");
+        const q = inputEl.value.trim() || "São Paulo, SP";
+        window.open(
+          `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`,
+          "_blank",
+          "noopener",
+        );
       }
 
       function wireAutocomplete(kind) {
@@ -329,6 +742,9 @@
         document.getElementById("driverTitle").textContent = drv.displayName;
         document.getElementById("driverMeta").textContent =
           `${drv.serviceArea.city}/${drv.serviceArea.state} · Classe ${drv.vehicleClass} · Handoff ativo: ${drv.supportsHandoff ? "Sim" : "Não"}`;
+        document.getElementById("cancelPolicySummary").textContent =
+          drv.cancellationPolicySummary ||
+          "Pagar no embarque via Pix direto (R$ 0,00 taxa). Após o início ou término da corrida, cancelamento e estorno ficam bloqueados.";
       }
 
       async function init() {
@@ -445,8 +861,18 @@
           body: JSON.stringify({
             driverId: activeDriverId,
             passengerId: currentPassengerId,
-            pickup: { lat: pickup.lat, lng: pickup.lng, zoneLabel: pickup.label || pickup.zoneLabel },
-            dropoff: { lat: dropoff.lat, lng: dropoff.lng, zoneLabel: dropoff.label || dropoff.zoneLabel },
+            pickup: {
+              lat: pickup.lat,
+              lng: pickup.lng,
+              zoneLabel: String(pickup.zoneLabel || pickup.label || "Origem").slice(0, 120),
+              addressDetail: pickup.label ? String(pickup.label).slice(0, 240) : undefined,
+            },
+            dropoff: {
+              lat: dropoff.lat,
+              lng: dropoff.lng,
+              zoneLabel: String(dropoff.zoneLabel || dropoff.label || "Destino").slice(0, 120),
+              addressDetail: dropoff.label ? String(dropoff.label).slice(0, 240) : undefined,
+            },
             scheduledAtIso: document.getElementById("scheduledAt").value.trim(),
             allowHandoff: true,
           }),
@@ -485,35 +911,91 @@
           body: JSON.stringify({
             quoteId: currentOffer.quoteId,
             passengerId: currentPassengerId,
-            paymentMethod: "pix_direct",
           }),
         });
         const data = await res.json();
 
         if (data.response?.kind === "openride.booking_receipt") {
           const r = data.response;
+          currentReceipt = r;
+          currentCancelToken = data.passengerCancelToken || null;
           const mandateBadge = r.mandateVerification?.verified
             ? `<div style="margin-top:8px;"><span class="pill">Mandato AP2 Ed25519 Verificado · ${escapeHtml(r.mandateVerification.mandateId)}</span></div>`
             : "";
+          const payModeNote =
+            r.paymentSettlement?.status === "pay_on_pickup"
+              ? `<div class="muted" style="margin-top:6px;"><strong>Modo seguro:</strong> Pagar no embarque (nenhum valor cobrado antecipadamente).</div>`
+              : "";
           document.getElementById("receiptDetails").innerHTML = `
             <div><strong>Reserva:</strong> <code>${escapeHtml(r.bookingId)}</code></div>
             <div><strong>Motorista:</strong> ${escapeHtml(r.providerDisplayName)} ${r.viaHandoffFromDriverId ? `(cadeia: ${escapeHtml(r.handoffChain.join(" → "))})` : ""}</div>
             <div><strong>Valor:</strong> R$ ${formatBrl(r.fareBrl)} · <strong>Taxa plataforma:</strong> R$ 0,00</div>
+            ${payModeNote}
             ${mandateBadge}
           `;
           if (r.paymentSettlement?.pixPayload) {
+            document.getElementById("pixLabel").textContent =
+              r.paymentSettlement.status === "pay_on_pickup"
+                ? "Pix Copia e Cola para pagar no embarque (Padrão BCB — direto ao motorista):"
+                : "Pix Copia e Cola (Padrão BCB — direto ao motorista):";
             document.getElementById("pixPayloadBox").textContent = r.paymentSettlement.pixPayload;
             document.getElementById("pixContainer").classList.remove("hidden");
           } else {
             document.getElementById("pixContainer").classList.add("hidden");
+          }
+          const cancelBtn = document.getElementById("cancelRideBtn");
+          document.getElementById("cancelResultBox").textContent = "";
+          if (currentCancelToken) {
+            cancelBtn.disabled = false;
+            cancelBtn.classList.remove("hidden");
+          } else {
+            cancelBtn.classList.add("hidden");
           }
           const waUrl = `https://wa.me/?text=${encodeURIComponent(data.whatsappShareText || "")}`;
           document.getElementById("waShareBtn").href = waUrl;
           document.getElementById("quoteCard").classList.add("hidden");
           document.getElementById("receiptCard").classList.remove("hidden");
           msg.textContent = "Corrida confirmada com sucesso!";
+          await initLiveRideMap(selectedPickup, selectedDropoff);
+          if (currentCancelToken) {
+            connectLiveBookingStream(r.providerDriverId, r.bookingId, currentCancelToken);
+          }
         } else {
           msg.innerHTML = `<span class="error">${escapeHtml(data.response?.reason || data.error || "Falha na confirmação.")}</span>`;
+        }
+      }
+
+      async function cancelMyBooking() {
+        if (!currentReceipt || !currentCancelToken) return;
+        const box = document.getElementById("cancelResultBox");
+        const btn = document.getElementById("cancelRideBtn");
+        btn.disabled = true;
+        box.textContent = "Processando cancelamento seguro...";
+
+        const res = await fetch("/api/public/cancel", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            bookingId: currentReceipt.bookingId,
+            driverId: currentReceipt.providerDriverId,
+            cancelToken: currentCancelToken,
+            reason: "passenger_cancelled_from_web",
+          }),
+        });
+        const data = await res.json();
+        if (res.ok && data.response) {
+          const c = data.response;
+          const refundLine = c.refundRequired
+            ? `<div><strong>Estorno Pix:</strong> R$ ${formatBrl(c.refundAmountCents / 100)} (${escapeHtml(c.paymentStatus)} · <code>${escapeHtml(c.refundId || "")}</code>)</div>`
+            : "";
+          box.innerHTML = `<div style="padding:10px;border:1px solid var(--amber);border-radius:8px;background:#0d1529;color:var(--text);">
+            <strong>Corrida Cancelada (${escapeHtml(c.bookingId)})</strong>
+            <div>${escapeHtml(c.explanation)}</div>
+            ${refundLine}
+          </div>`;
+        } else {
+          btn.disabled = false;
+          box.innerHTML = `<span class="error">${escapeHtml(data.error || "Não foi possível cancelar esta corrida.")}</span>`;
         }
       }
 

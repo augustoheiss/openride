@@ -202,7 +202,11 @@ describe("Onda 3.5 — Modo Real, Auth Individual (Cookie HttpOnly), Isolamento 
       body: JSON.stringify({
         driverId: driverAId,
         passengerId: "pax-synthetic-sp-01",
-        pickup: parsed.pickup,
+        // Regression check: long OSM display_name (>120 chars) must be cleanly normalized without Zod failure
+        pickup: {
+          ...parsed.pickup,
+          zoneLabel: `${parsed.pickup.zoneLabel}, Região Imediata de São Paulo, Região Metropolitana de São Paulo, Região Geográfica Intermediária de São Paulo, Estado de São Paulo, Região Sudeste, Brasil`,
+        },
         dropoff: parsed.dropoff,
         scheduledAtIso: parsed.scheduledAtIso,
         allowHandoff: false,
@@ -240,6 +244,24 @@ describe("Onda 3.5 — Modo Real, Auth Individual (Cookie HttpOnly), Isolamento 
       "pix-synthetic-alpha-001@example.com",
     );
     expect(verifyPixBrCodeCrc(confirmBody.response.paymentSettlement.pixPayload!)).toBe(true);
+
+    // 7B. Route preview endpoint returns valid polyline coordinates & rejects invalid coords
+    const badPreview = await fetch(`${gw.url}/api/public/route-preview?fromLat=999&fromLng=0&toLat=0&toLng=0`);
+    expect(badPreview.status).toBe(400);
+
+    const previewRes = await fetch(
+      `${gw.url}/api/public/route-preview?fromLat=${parsed.pickup.lat}&fromLng=${parsed.pickup.lng}&toLat=${parsed.dropoff.lat}&toLng=${parsed.dropoff.lng}`,
+    );
+    expect(previewRes.status).toBe(200);
+    const previewJson = (await previewRes.json()) as {
+      ok: boolean;
+      distanceKm: number;
+      durationMin: number;
+      coordinates: Array<[number, number]>;
+    };
+    expect(previewJson.ok).toBe(true);
+    expect(previewJson.distanceKm).toBeGreaterThan(1);
+    expect(previewJson.coordinates.length).toBeGreaterThanOrEqual(2);
 
     // 8. Logout revokes session in SQLite immediately + Re-login validates scrypt password
     const logoutRes = await fetch(`${gw.url}/api/auth/logout`, {

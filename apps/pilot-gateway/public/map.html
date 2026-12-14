@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>OpenRide v0.3.5 — Mapa Vivo H3 & Raio-X da Via</title>
+    <title>OpenRide v0.4 — Mapa Vivo H3 & Raio-X da Via</title>
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#0b1020" />
     <link
@@ -211,7 +211,7 @@
   <body>
     <header>
       <div class="brand">
-        <h1>OpenRide v0.3.5 — Mapa Vivo H3 &amp; Raio-X da Via</h1>
+        <h1>OpenRide v0.4 — Mapa Vivo H3 &amp; Raio-X da Via</h1>
       </div>
       <nav>
         <a href="/map" class="active">Mapa Vivo</a>
@@ -248,12 +248,13 @@
         <form class="map-search" id="mapSearchForm">
           <input
             id="mapSearchInput"
-            placeholder="Ir para qualquer cidade ou endereço no Brasil (ex.: Avenida Paulista, São Paulo, SP)..."
+            placeholder="Endereço, CEP, lat/lng (-23.5614, -46.6559) ou link do Google Maps..."
           />
           <button type="submit">Ir no Mapa</button>
+          <button type="button" style="background:#172546;border-color:var(--border);color:var(--accent);" onclick="openMapSearchInGoogleMaps()">Google Maps ↗</button>
         </form>
         <div id="mapSearchMsg" class="muted" style="margin-bottom:8px;">
-          OpenStreetMap + Uber H3 Res-9 (100% gratuito, sem chave de API). Clique em qualquer via ou marcador para inspecionar.
+          OpenStreetMap + Uber H3 Res-9 (100% gratuito, sem chave de API). Cole endereço, CEP, <code>lat, lng</code> ou link do Google Maps — ou clique em qualquer ponto do mapa para ler as coordenadas.
         </div>
         <div id="map"></div>
       </section>
@@ -599,12 +600,12 @@
         const q = document.getElementById("mapSearchInput").value.trim();
         const msg = document.getElementById("mapSearchMsg");
         if (q.length < 2) return;
-        msg.textContent = `Buscando "${q}" no OpenStreetMap (Brasil)...`;
+        msg.textContent = `Buscando "${q}" (OSM / ViaCEP / GPS)...`;
         const res = await fetch(`/api/public/geocode?q=${encodeURIComponent(q)}`);
         const data = await res.json();
         const place = (data.places || [])[0];
         if (!place) {
-          msg.textContent = `Não encontramos "${q}". Tente incluir cidade e estado (ex.: Avenida Paulista, São Paulo, SP).`;
+          msg.textContent = `Não encontramos "${q}". Tente incluir cidade/CEP, colar lat, lng ou clicar em 'Google Maps ↗'.`;
           return;
         }
         searchLayer.clearLayers();
@@ -615,11 +616,33 @@
           fillColor: "#38bdf8",
           fillOpacity: 0.95,
         })
-          .bindPopup(`<strong>${escapeHtml(place.label)}</strong><br/>${place.lat.toFixed(4)}, ${place.lng.toFixed(4)} (${escapeHtml(place.source)})`)
+          .bindPopup(`<strong>${escapeHtml(place.label)}</strong><br/>${place.lat.toFixed(6)}, ${place.lng.toFixed(6)} (${escapeHtml(place.source)})`)
           .addTo(searchLayer)
           .openPopup();
-        map.setView([place.lat, place.lng], 13);
-        msg.textContent = `Centralizado em ${place.label} (${place.lat.toFixed(4)}, ${place.lng.toFixed(4)} · fonte: ${place.source}).`;
+        map.setView([place.lat, place.lng], 15);
+        msg.textContent = `Centralizado em ${place.label} (${place.lat.toFixed(6)}, ${place.lng.toFixed(6)} · fonte: ${place.source}).`;
+      });
+
+      window.openMapSearchInGoogleMaps = function () {
+        const q = document.getElementById("mapSearchInput").value.trim() || "São Paulo, SP";
+        window.open(
+          `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`,
+          "_blank",
+          "noopener",
+        );
+      };
+
+      map.on("click", (ev) => {
+        const lat = ev.latlng.lat.toFixed(6);
+        const lng = ev.latlng.lng.toFixed(6);
+        const coordsText = `${lat}, ${lng}`;
+        L.popup()
+          .setLatLng(ev.latlng)
+          .setContent(
+            `<strong>Coordenadas do Ponto</strong><br/><code>${coordsText}</code><br/>` +
+            `<button type="button" style="margin-top:6px;padding:4px 8px;border-radius:6px;border:1px solid #38bdf8;background:#172546;color:#fff;cursor:pointer;font-size:12px;" onclick="navigator.clipboard.writeText('${coordsText}')">Copiar lat, lng</button>`,
+          )
+          .openOn(map);
       });
 
       window.toggleSimulator = async function () {

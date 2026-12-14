@@ -167,6 +167,9 @@
         <p class="muted" style="margin:0;">
           Cada motorista tem login próprio, senha com hash <code>scrypt</code>, sessão isolada no seu navegador (Cookie <code>HttpOnly; SameSite=Strict</code>) e política de preços sob seu controle total. Nenhuma chave de API paga é necessária.
         </p>
+        <p class="muted" style="margin:8px 0 0;padding-top:8px;border-top:1px dashed var(--border);">
+          <strong>Aviso transparente:</strong> o OpenRide é uma ferramenta aberta de agendamento direto (taxa <strong>R$ 0,00</strong>). Por padrão, corridas usam o modo <strong>Pagar no Embarque</strong> (zero custódia e sem estorno), podendo ativar estorno automático via sua própria API Pix no painel. O transporte é combinado diretamente entre motorista particular e passageiro.
+        </p>
       </section>
 
       <form class="card" id="registerForm">
@@ -185,11 +188,12 @@
           </div>
         </div>
 
-        <h2 style="margin-top:18px;">2. Cidade / Região Base (Busca Livre Brasil · OpenStreetMap)</h2>
-        <label for="baseQuery">Digite sua cidade ou bairro (ex.: São Paulo, SP)</label>
+        <h2 style="margin-top:18px;">2. Cidade / Região Base (Endereço, CEP, lat/lng ou link Google Maps)</h2>
+        <label for="baseQuery">Digite sua cidade, endereço, CEP, lat/lng ou cole um link do Google Maps</label>
         <div class="search-row">
-          <input id="baseQuery" placeholder="Ex.: Avenida Paulista, São Paulo, SP" />
+          <input id="baseQuery" placeholder="Ex.: Avenida Paulista, São Paulo, SP · ou -23.5614, -46.6559 · ou link Google Maps" />
           <button type="button" class="secondary" id="searchBaseBtn">Buscar</button>
+          <button type="button" class="secondary" id="openBaseMapsBtn" title="Abrir busca no Google Maps">Maps ↗</button>
         </div>
         <div id="baseSuggestions" class="suggestions"></div>
         <div id="baseResolved" class="muted" style="margin-top:6px;"></div>
@@ -304,11 +308,16 @@
           return [];
         }
 
+        if (places.length === 1 && (places[0].source === "direct-coords" || places[0].source === "maps-url")) {
+          setResolvedPlace(places[0]);
+          return places;
+        }
+
         for (const p of places) {
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = "suggest-item";
-          btn.textContent = `${p.label}${p.state ? " · " + p.state : ""} (${p.lat.toFixed(3)}, ${p.lng.toFixed(3)})`;
+          btn.textContent = `${p.label}${p.state ? " · " + p.state : ""} (${p.lat.toFixed(4)}, ${p.lng.toFixed(4)})`;
           btn.addEventListener("click", () => {
             document.getElementById("baseQuery").value = p.label;
             setResolvedPlace(p);
@@ -317,6 +326,15 @@
         }
         return places;
       }
+
+      document.getElementById("openBaseMapsBtn").addEventListener("click", () => {
+        const q = document.getElementById("baseQuery").value.trim() || "São Paulo, SP";
+        window.open(
+          `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`,
+          "_blank",
+          "noopener",
+        );
+      });
 
       document.getElementById("searchBaseBtn").addEventListener("click", () => {
         searchBasePlaces(document.getElementById("baseQuery").value);

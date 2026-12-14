@@ -14,24 +14,27 @@ O **OpenRide** substitui o intermediário central por uma **federação de agent
 - **Liquidação Direta Pix (`BrCodePixPaymentAdapter`):** gera **Pix Copia e Cola EMV oficial do Banco Central (CRC16-CCITT)** direto na conta do motorista — taxa de plataforma `R$ 0,00` e zero taxa de gateway.
 - **Regra 90/10 de Economia de Tokens:** 100% do fluxo padrão (incluindo parser PT-BR de frase livre) roda sem gastar tokens de LLM (`llmTokensUsed = 0`). Quando o LLM entra em exceções, sua proposta passa obrigatoriamente pelo **`PolicyGuard` determinístico**, blindado contra *prompt injection*.
 
-## Arquitetura (Monorepo v0.3.5)
+## Arquitetura (Monorepo v0.4)
 ```text
 openride/
 ├── packages/
-│   ├── protocol/               # @openride/protocol — Schemas Zod, GeocodingPort, máquina de estados, PolicyGuard, Pix BR Code EMV, Mandato AP2 Ed25519, JWT PeerAuth
-│   ├── mcp-driver-tools/       # @openride/mcp-driver-tools — McpServer real, OsmBrazilGeocoder (gratuito/sem API key), OSRM+Haversine, SqliteScheduleLedger WAL, BrCodePixPaymentAdapter
+│   ├── protocol/               # @openride/protocol — Schemas Zod, política de cancelamento/reembolso, GeocodingPort, PolicyGuard, Pix BR Code EMV, AP2 Ed25519, JWT PeerAuth
+│   ├── mcp-driver-tools/       # @openride/mcp-driver-tools — McpServer, OsmBrazilGeocoder (sem API key), OSRM+Haversine, SqliteScheduleLedger WAL + booking_settlements, BcbPixApiPaymentAdapter
 │   ├── telemetry/              # @openride/telemetry — Uber H3 Res-9, corredores viários, contagem diária anti-dupla-contagem (LGPD anônima)
 │   ├── directory/              # @openride/directory — Diretório Federado A2A (verificação AgentCard, anti-SSRF, busca H3 gridDisk, sync entre nós)
 │   └── agents/                 # @openride/agents — DriverAgent (A2A v1.0 + AP2 Verifier), policy-loader atômico, HandoffCoordinator, PassengerAgent
 ├── apps/
 │   ├── simulator/              # Simulador CLI auditável + Console Web SSE + runner de interop TS ↔ Python
-│   └── pilot-gateway/          # PWA Instalável: /map (Leaflet+OSM+H3), /cadastro (conta soberana), /meu-painel (Cookie HttpOnly + SSE privado), /book (busca livre Brasil + Pix + AP2) e /webhooks/whatsapp
+│   └── pilot-gateway/          # PWA Instalável: /map, /cadastro, /meu-painel (Cookie HttpOnly, colegas de handoff, concluir/cancelar), /book (busca Brasil, aviso legal, cancelamento/estorno) e webhooks
+├── deploy/ & Dockerfile        # Stack de produção enxuto com Caddy HTTPS automático e backup diário SQLite (VACUUM INTO)
+├── scripts/backup-sqlite.ts    # Backup online atômico SQLite com PRAGMA integrity_check e retenção configurável
 ├── interop/
 │   └── python-passenger/       # Cliente A2A v1.0 em Python (a2a-sdk em .venv) provando interoperabilidade real com servidores TS
-├── tests/                      # Unitários, Geocoding Brasil, Isolamento/Auth 403, Pix CRC16, H3/vias, diretório federado, AP2 segurança, concorrência SQLite e E2E A2A
+├── tests/                      # Unitários, Cancelamento/Estorno Pix e2eid, Hardening (rate-limit 429, SSRF, backup), Clean-Room Hygiene Gate, H3, AP2 e E2E A2A
 └── docs/
     ├── PROTOCOL.md             # Visão técnica do perfil OpenRide
-    └── RFC-0001-OPENRIDE-MOBILITY-EXTENSION.md  # Especificação normativa RFC 2119 (candidata a experimental-ext-mobility no A2A)
+    ├── RFC-0001-OPENRIDE-MOBILITY-EXTENSION.md  # Especificação normativa RFC 2119 (candidata a experimental-ext-mobility no A2A)
+    └── DEPLOY-PILOTO-1-MOTORISTA.md             # Guia de deploy barato com HTTPS e piloto controlado de 2 semanas
 ```
 
 ## Requisitos & Isolamento Local
@@ -64,7 +67,10 @@ npm run pilot:real
 # 5B. Subir o Pilot Gateway em MODO DEMO (com 3 motoristas sintéticos Alfa/Beta/Gamma e frota simulada para testes)
 npm run pilot:start
 
-# 6. Testar interoperabilidade real TypeScript ↔ Python (a2a-sdk em .venv isolado)
+# 6. Gerar backup online atômico de todos os bancos SQLite (VACUUM INTO + integrity_check)
+npm run backup:sqlite
+
+# 7. Testar interoperabilidade real TypeScript ↔ Python (a2a-sdk em .venv isolado)
 python -m venv .venv
 .venv/Scripts/python -m pip install -r interop/python-passenger/requirements.txt   # Linux/macOS: .venv/bin/python
 npm run interop:python

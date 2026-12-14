@@ -1,0 +1,17 @@
+# OpenRide Reverse Proxy com HTTPS automático (Let's Encrypt)
+# Defina OPENRIDE_DOMAIN no seu .env de produção (ex.: piloto.example.com)
+
+{$OPENRIDE_DOMAIN:localhost} {
+  encode zstd gzip
+
+  header {
+    Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    X-Content-Type-Options "nosniff"
+    X-Frame-Options "DENY"
+    Referrer-Policy "strict-origin-when-cross-origin"
+  }
+
+  reverse_proxy openride:4100 {
+    flush_interval -1
+  }
+}

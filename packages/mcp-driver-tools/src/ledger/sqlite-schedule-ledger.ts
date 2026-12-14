@@ -2,15 +2,26 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type {
-  BlockSlotCommand,
-  ConfirmSlotCommand,
-  ConfirmSlotResult,
-  ConsumeMandateResult,
-  HoldSlotCommand,
-  HoldSlotResult,
-  ScheduleLedgerPort,
-  ScheduledSlot,
+import {
+  calculateCancellationRefund,
+  type BeginCancellationResult,
+  type BlockSlotCommand,
+  type BookingLiveTrackingRecord,
+  type BookingSettlementRecord,
+  type CancellationActor,
+  type CancellationPolicy,
+  type ConfirmSlotCommand,
+  type ConfirmSlotResult,
+  type ConsumeMandateResult,
+  type HoldSlotCommand,
+  type HoldSlotResult,
+  type LiveRideStatus,
+  type MarkCompletedResult,
+  type PaymentMethod,
+  type PaymentSettlementStatus,
+  type ScheduleLedgerPort,
+  type ScheduledSlot,
+  type UpsertBookingSettlementInput,
 } from "@openride/protocol";
 
 interface SlotRow {
@@ -26,6 +37,86 @@ interface SlotRow {
   hold_expires_at_iso: string | null;
   idempotency_key: string | null;
   booking_id: string | null;
+}
+
+interface SettlementRow {
+  booking_id: string;
+  driver_id: string;
+  passenger_id: string;
+  ride_status: "CONFIRMED" | "COMPLETED" | "CANCELLED";
+  payment_method: PaymentMethod;
+  payment_status: PaymentSettlementStatus;
+  reference_code: string;
+  gross_fare_cents: number;
+  e2eid: string | null;
+  refund_id: string | null;
+  refunded_cents: number;
+  refund_note: string | null;
+  cancelled_by: CancellationActor | null;
+  cancel_reason: string | null;
+  cancelled_at_iso: string | null;
+  completed_at_iso: string | null;
+  cancel_token_hash: string | null;
+  booked_at_iso: string;
+  updated_at_iso: string;
+}
+
+function rowToSettlement(row: SettlementRow): BookingSettlementRecord {
+  return {
+    bookingId: row.booking_id,
+    driverId: row.driver_id,
+    passengerId: row.passenger_id,
+    rideStatus: row.ride_status,
+    paymentMethod: row.payment_method,
+    paymentStatus: row.payment_status,
+    referenceCode: row.reference_code,
+    grossFareCents: row.gross_fare_cents,
+    endToEndId: row.e2eid ?? undefined,
+    refundId: row.refund_id ?? undefined,
+    refundedCents: row.refunded_cents,
+    refundNote: row.refund_note ?? undefined,
+    cancelledBy: row.cancelled_by ?? undefined,
+    cancelReason: row.cancel_reason ?? undefined,
+    cancelledAtIso: row.cancelled_at_iso ?? undefined,
+    completedAtIso: row.completed_at_iso ?? undefined,
+    cancelTokenHash: row.cancel_token_hash ?? undefined,
+    bookedAtIso: row.booked_at_iso,
+    updatedAtIso: row.updated_at_iso,
+  };
+}
+
+interface TrackingRow {
+  booking_id: string;
+  driver_id: string;
+  live_status: LiveRideStatus;
+  pickup_lat: number | null;
+  pickup_lng: number | null;
+  pickup_label: string | null;
+  dropoff_lat: number | null;
+  dropoff_lng: number | null;
+  dropoff_label: string | null;
+  driver_lat: number | null;
+  driver_lng: number | null;
+  driver_speed_kmh: number | null;
+  updated_at_iso: string;
+}
+
+function rowToTracking(row: TrackingRow): BookingLiveTrackingRecord {
+  return {
+    bookingId: row.booking_id,
+    driverId: row.driver_id,
+    liveStatus: row.live_status,
+    pickupLat: row.pickup_lat ?? undefined,
+    pickupLng: row.pickup_lng ?? undefined,
+    pickupLabel: row.pickup_label ?? undefined,
+    dropoffLat: row.dropoff_lat ?? undefined,
+    dropoffLng: row.dropoff_lng ?? undefined,
+    dropoffLabel: row.dropoff_label ?? undefined,
+    driverLat: row.driver_lat ?? undefined,
+    driverLng: row.driver_lng ?? undefined,
+    driverSpeedKmh: row.driver_speed_kmh ?? undefined,
+    updatedAtIso: row.updated_at_iso,
+  };
 }
 
 function normalizeIso(iso: string): string {
@@ -103,6 +194,50 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         idempotency_key TEXT NOT NULL,
         consumed_at_iso TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS booking_settlements (
+        booking_id TEXT PRIMARY KEY,
+        driver_id TEXT NOT NULL,
+        passenger_id TEXT NOT NULL,
+        ride_status TEXT NOT NULL CHECK (ride_status IN ('CONFIRMED', 'COMPLETED', 'CANCELLED')),
+        payment_method TEXT NOT NULL,
+        payment_status TEXT NOT NULL,
+        reference_code TEXT NOT NULL,
+        gross_fare_cents INTEGER NOT NULL CHECK (gross_fare_cents > 0),
+        e2eid TEXT,
+        refund_id TEXT,
+        refunded_cents INTEGER NOT NULL DEFAULT 0,
+        refund_note TEXT,
+        cancelled_by TEXT,
+        cancel_reason TEXT,
+        cancelled_at_iso TEXT,
+        completed_at_iso TEXT,
+        cancel_token_hash TEXT,
+        booked_at_iso TEXT NOT NULL,
+        updated_at_iso TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_settlements_driver_ref
+        ON booking_settlements (driver_id, reference_code);
+
+      CREATE TABLE IF NOT EXISTS booking_live_tracking (
+        booking_id TEXT PRIMARY KEY,
+        driver_id TEXT NOT NULL,
+        live_status TEXT NOT NULL CHECK (live_status IN ('CONFIRMED', 'EN_ROUTE_PICKUP', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED')),
+        pickup_lat REAL,
+        pickup_lng REAL,
+        pickup_label TEXT,
+        dropoff_lat REAL,
+        dropoff_lng REAL,
+        dropoff_label TEXT,
+        driver_lat REAL,
+        driver_lng REAL,
+        driver_speed_kmh REAL,
+        updated_at_iso TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_tracking_driver
+        ON booking_live_tracking (driver_id, updated_at_iso);
     `);
   }
 
@@ -176,6 +311,19 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
       this.expireStaleHolds(now);
       return !this.hasOverlap(driverId, start, end);
     });
+  }
+
+  getBookingById(driverId: string, bookingId: string): ScheduledSlot | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT slot_id, driver_id, passenger_id, quote_id, request_id, status,
+                start_at_iso, end_at_iso, fare_cents, hold_expires_at_iso,
+                idempotency_key, booking_id
+         FROM schedule_slots
+         WHERE driver_id = ? AND booking_id = ?`,
+      )
+      .get(driverId, bookingId) as SlotRow | undefined;
+    return row ? rowToSlot(row) : undefined;
   }
 
   listActiveSlots(driverId: string, nowIso: string = new Date().toISOString()): ScheduledSlot[] {
@@ -537,6 +685,13 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
   cancelBooking(driverId: string, bookingId: string, passengerId: string): boolean {
     const now = new Date().toISOString();
     return this.withImmediateTx(() => {
+      const settlement = this.db
+        .prepare(`SELECT ride_status FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+        .get(driverId, bookingId) as { ride_status: string } | undefined;
+      if (settlement?.ride_status === "COMPLETED") {
+        return false;
+      }
+
       const res = this.db
         .prepare(
           `UPDATE schedule_slots
@@ -545,6 +700,511 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         )
         .run(now, driverId, bookingId, passengerId);
       return Number(res.changes) > 0;
+    });
+  }
+
+  upsertBookingSettlement(input: UpsertBookingSettlementInput): BookingSettlementRecord {
+    const now = normalizeIso(input.bookedAtIso ?? new Date().toISOString());
+    return this.withImmediateTx(() => {
+      const existing = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE booking_id = ? AND driver_id = ?`)
+        .get(input.bookingId, input.driverId) as SettlementRow | undefined;
+      if (existing) {
+        return rowToSettlement(existing);
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO booking_settlements (
+            booking_id, driver_id, passenger_id, ride_status, payment_method, payment_status,
+            reference_code, gross_fare_cents, e2eid, refund_id, refunded_cents, refund_note,
+            cancelled_by, cancel_reason, cancelled_at_iso, completed_at_iso,
+            cancel_token_hash, booked_at_iso, updated_at_iso
+          ) VALUES (?, ?, ?, 'CONFIRMED', ?, ?, ?, ?, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, ?, ?, ?)`,
+        )
+        .run(
+          input.bookingId,
+          input.driverId,
+          input.passengerId,
+          input.paymentMethod,
+          input.paymentStatus,
+          input.referenceCode,
+          input.grossFareCents,
+          input.cancelTokenHash ?? null,
+          now,
+          now,
+        );
+
+      const inserted = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE booking_id = ?`)
+        .get(input.bookingId) as unknown as SettlementRow;
+      return rowToSettlement(inserted);
+    });
+  }
+
+  getBookingSettlement(driverId: string, bookingId: string): BookingSettlementRecord | undefined {
+    const row = this.db
+      .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+      .get(driverId, bookingId) as SettlementRow | undefined;
+    return row ? rowToSettlement(row) : undefined;
+  }
+
+  listBookingSettlements(driverId: string): BookingSettlementRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM booking_settlements
+         WHERE driver_id = ?
+         ORDER BY booked_at_iso DESC
+         LIMIT 50`,
+      )
+      .all(driverId) as unknown as SettlementRow[];
+    return rows.map(rowToSettlement);
+  }
+
+  recordPixPaymentPaid(input: {
+    driverId: string;
+    bookingId?: string;
+    referenceCode?: string;
+    endToEndId: string;
+    paidAmountCents: number;
+    paidAtIso?: string;
+  }): BookingSettlementRecord | null {
+    const now = normalizeIso(input.paidAtIso ?? new Date().toISOString());
+    return this.withImmediateTx(() => {
+      const row = input.bookingId
+        ? (this.db
+            .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+            .get(input.driverId, input.bookingId) as SettlementRow | undefined)
+        : input.referenceCode
+          ? (this.db
+              .prepare(
+                `SELECT * FROM booking_settlements WHERE driver_id = ? AND reference_code = ?`,
+              )
+              .get(input.driverId, input.referenceCode) as SettlementRow | undefined)
+          : undefined;
+
+      if (!row) return null;
+      // Reject mismatched amount or already cancelled/refunded bookings
+      if (row.gross_fare_cents !== input.paidAmountCents) return null;
+      if (row.ride_status === "CANCELLED") return null;
+
+      this.db
+        .prepare(
+          `UPDATE booking_settlements
+           SET payment_status = 'paid_pix_api',
+               e2eid = ?,
+               updated_at_iso = ?
+           WHERE booking_id = ?`,
+        )
+        .run(input.endToEndId, now, row.booking_id);
+
+      const updated = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE booking_id = ?`)
+        .get(row.booking_id) as unknown as SettlementRow;
+      return rowToSettlement(updated);
+    });
+  }
+
+  markBookingCompleted(
+    driverId: string,
+    bookingId: string,
+    completedAtIso: string = new Date().toISOString(),
+  ): MarkCompletedResult {
+    const now = normalizeIso(completedAtIso);
+    return this.withImmediateTx<MarkCompletedResult>(() => {
+      const slot = this.db
+        .prepare(`SELECT * FROM schedule_slots WHERE driver_id = ? AND booking_id = ?`)
+        .get(driverId, bookingId) as SlotRow | undefined;
+      if (!slot) {
+        return {
+          ok: false,
+          code: "BOOKING_NOT_FOUND",
+          reason: `Reserva '${bookingId}' não encontrada.`,
+        };
+      }
+
+      const existing = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+        .get(driverId, bookingId) as SettlementRow | undefined;
+
+      if (slot.status === "CANCELLED" || existing?.ride_status === "CANCELLED") {
+        return {
+          ok: false,
+          code: "ALREADY_CANCELLED",
+          reason: "Esta reserva já foi cancelada e não pode ser marcada como concluída.",
+        };
+      }
+      if (existing?.ride_status === "COMPLETED") {
+        return {
+          ok: false,
+          code: "ALREADY_COMPLETED",
+          reason: "Esta corrida já foi marcada como concluída.",
+        };
+      }
+
+      if (!existing) {
+        this.db
+          .prepare(
+            `INSERT INTO booking_settlements (
+              booking_id, driver_id, passenger_id, ride_status, payment_method, payment_status,
+              reference_code, gross_fare_cents, e2eid, refund_id, refunded_cents, refund_note,
+              cancelled_by, cancel_reason, cancelled_at_iso, completed_at_iso,
+              cancel_token_hash, booked_at_iso, updated_at_iso
+            ) VALUES (?, ?, ?, 'COMPLETED', 'pix_on_pickup', 'confirmed_direct_pix', ?, ?, NULL, NULL, 0, NULL, NULL, NULL, NULL, ?, NULL, ?, ?)`,
+          )
+          .run(
+            bookingId,
+            driverId,
+            slot.passenger_id,
+            bookingId,
+            slot.fare_cents,
+            now,
+            now,
+            now,
+          );
+      } else {
+        const nextPaymentStatus =
+          existing.payment_status === "paid_pix_api" ? "paid_pix_api" : "confirmed_direct_pix";
+        this.db
+          .prepare(
+            `UPDATE booking_settlements
+             SET ride_status = 'COMPLETED',
+                 payment_status = ?,
+                 completed_at_iso = ?,
+                 updated_at_iso = ?
+             WHERE booking_id = ?`,
+          )
+          .run(nextPaymentStatus, now, now, bookingId);
+      }
+
+      const updated = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE booking_id = ?`)
+        .get(bookingId) as unknown as SettlementRow;
+
+      this.db
+        .prepare(
+          `UPDATE booking_live_tracking
+           SET live_status = 'COMPLETED', updated_at_iso = ?
+           WHERE driver_id = ? AND booking_id = ?`,
+        )
+        .run(now, driverId, bookingId);
+
+      return { ok: true, settlement: rowToSettlement(updated) };
+    });
+  }
+
+  upsertBookingTracking(input: {
+    bookingId: string;
+    driverId: string;
+    liveStatus: LiveRideStatus;
+    pickupLat?: number;
+    pickupLng?: number;
+    pickupLabel?: string;
+    dropoffLat?: number;
+    dropoffLng?: number;
+    dropoffLabel?: string;
+    driverLat?: number;
+    driverLng?: number;
+    driverSpeedKmh?: number;
+    updatedAtIso?: string;
+  }): BookingLiveTrackingRecord {
+    const now = normalizeIso(input.updatedAtIso ?? new Date().toISOString());
+    return this.withImmediateTx(() => {
+      const existing = this.db
+        .prepare(`SELECT * FROM booking_live_tracking WHERE booking_id = ? AND driver_id = ?`)
+        .get(input.bookingId, input.driverId) as unknown as TrackingRow | undefined;
+
+      if (!existing) {
+        this.db
+          .prepare(
+            `INSERT INTO booking_live_tracking (
+              booking_id, driver_id, live_status,
+              pickup_lat, pickup_lng, pickup_label,
+              dropoff_lat, dropoff_lng, dropoff_label,
+              driver_lat, driver_lng, driver_speed_kmh, updated_at_iso
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            input.bookingId,
+            input.driverId,
+            input.liveStatus,
+            input.pickupLat ?? null,
+            input.pickupLng ?? null,
+            input.pickupLabel ?? null,
+            input.dropoffLat ?? null,
+            input.dropoffLng ?? null,
+            input.dropoffLabel ?? null,
+            input.driverLat ?? null,
+            input.driverLng ?? null,
+            input.driverSpeedKmh ?? null,
+            now,
+          );
+      } else {
+        this.db
+          .prepare(
+            `UPDATE booking_live_tracking
+             SET live_status = ?,
+                 pickup_lat = COALESCE(?, pickup_lat),
+                 pickup_lng = COALESCE(?, pickup_lng),
+                 pickup_label = COALESCE(?, pickup_label),
+                 dropoff_lat = COALESCE(?, dropoff_lat),
+                 dropoff_lng = COALESCE(?, dropoff_lng),
+                 dropoff_label = COALESCE(?, dropoff_label),
+                 driver_lat = COALESCE(?, driver_lat),
+                 driver_lng = COALESCE(?, driver_lng),
+                 driver_speed_kmh = COALESCE(?, driver_speed_kmh),
+                 updated_at_iso = ?
+             WHERE booking_id = ? AND driver_id = ?`,
+          )
+          .run(
+            input.liveStatus,
+            input.pickupLat ?? null,
+            input.pickupLng ?? null,
+            input.pickupLabel ?? null,
+            input.dropoffLat ?? null,
+            input.dropoffLng ?? null,
+            input.dropoffLabel ?? null,
+            input.driverLat ?? null,
+            input.driverLng ?? null,
+            input.driverSpeedKmh ?? null,
+            now,
+            input.bookingId,
+            input.driverId,
+          );
+      }
+
+      const saved = this.db
+        .prepare(`SELECT * FROM booking_live_tracking WHERE booking_id = ?`)
+        .get(input.bookingId) as unknown as TrackingRow;
+      return rowToTracking(saved);
+    });
+  }
+
+  getBookingTracking(driverId: string, bookingId: string): BookingLiveTrackingRecord | undefined {
+    const row = this.db
+      .prepare(`SELECT * FROM booking_live_tracking WHERE driver_id = ? AND booking_id = ?`)
+      .get(driverId, bookingId) as unknown as TrackingRow | undefined;
+    return row ? rowToTracking(row) : undefined;
+  }
+
+  listBookingTrackings(driverId: string): BookingLiveTrackingRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM booking_live_tracking
+         WHERE driver_id = ?
+         ORDER BY updated_at_iso DESC
+         LIMIT 50`,
+      )
+      .all(driverId) as unknown as TrackingRow[];
+    return rows.map(rowToTracking);
+  }
+
+  beginBookingCancellation(input: {
+    driverId: string;
+    bookingId: string;
+    actor: CancellationActor;
+    reason: string;
+    policy: CancellationPolicy;
+    cancelledAtIso?: string;
+  }): BeginCancellationResult {
+    const now = normalizeIso(input.cancelledAtIso ?? new Date().toISOString());
+    return this.withImmediateTx<BeginCancellationResult>(() => {
+      const slot = this.db
+        .prepare(`SELECT * FROM schedule_slots WHERE driver_id = ? AND booking_id = ?`)
+        .get(input.driverId, input.bookingId) as SlotRow | undefined;
+
+      if (!slot) {
+        return {
+          ok: false,
+          code: "BOOKING_NOT_FOUND",
+          reason: `Reserva '${input.bookingId}' não encontrada.`,
+        };
+      }
+
+      let settlement = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+        .get(input.driverId, input.bookingId) as SettlementRow | undefined;
+
+      if (!settlement) {
+        // Synthesize settlement record for legacy confirmed slots
+        this.db
+          .prepare(
+            `INSERT INTO booking_settlements (
+              booking_id, driver_id, passenger_id, ride_status, payment_method, payment_status,
+              reference_code, gross_fare_cents, e2eid, refund_id, refunded_cents, refund_note,
+              cancelled_by, cancel_reason, cancelled_at_iso, completed_at_iso,
+              cancel_token_hash, booked_at_iso, updated_at_iso
+            ) VALUES (?, ?, ?, ?, 'pix_on_pickup', 'pay_on_pickup', ?, ?, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?)`,
+          )
+          .run(
+            input.bookingId,
+            input.driverId,
+            slot.passenger_id,
+            slot.status === "CANCELLED" ? "CANCELLED" : "CONFIRMED",
+            input.bookingId,
+            slot.fare_cents,
+            now,
+            now,
+          );
+        settlement = this.db
+          .prepare(`SELECT * FROM booking_settlements WHERE booking_id = ?`)
+          .get(input.bookingId) as unknown as SettlementRow;
+      }
+
+      const effectiveRideStatus =
+        settlement.ride_status === "COMPLETED"
+          ? "COMPLETED"
+          : slot.status === "CANCELLED" || settlement.ride_status === "CANCELLED"
+            ? "CANCELLED"
+            : "CONFIRMED";
+
+      // Also block automatic passenger cancellation if driver already explicitly started the ride (IN_PROGRESS)!
+      const liveTrack = this.db
+        .prepare(`SELECT live_status FROM booking_live_tracking WHERE driver_id = ? AND booking_id = ?`)
+        .get(input.driverId, input.bookingId) as { live_status?: string } | undefined;
+
+      if (input.actor === "passenger" && liveTrack?.live_status === "IN_PROGRESS") {
+        return {
+          ok: false,
+          code: "RIDE_ALREADY_STARTED",
+          reason:
+            "Cancelamento e estorno bloqueados por segurança: o motorista já iniciou a corrida.",
+        };
+      }
+
+      const evaluation = calculateCancellationRefund({
+        actor: input.actor,
+        fareCents: settlement.gross_fare_cents,
+        bookedAtIso: settlement.booked_at_iso,
+        scheduledAtIso: slot.start_at_iso,
+        estimatedEndAtIso: slot.end_at_iso,
+        cancelledAtIso: now,
+        rideStatus: effectiveRideStatus,
+        policy: input.policy,
+      });
+
+      if (!evaluation.allowed) {
+        return {
+          ok: false,
+          code: evaluation.code,
+          reason: evaluation.reason,
+        };
+      }
+
+      // Free driver schedule slot atomically immediately
+      this.db
+        .prepare(
+          `UPDATE schedule_slots
+           SET status = 'CANCELLED', updated_at_iso = ?
+           WHERE driver_id = ? AND booking_id = ?`,
+        )
+        .run(now, input.driverId, input.bookingId);
+
+      const wasPaidViaPixApi =
+        settlement.payment_status === "paid_pix_api" && Boolean(settlement.e2eid);
+      const needsPixApiRefund = wasPaidViaPixApi && evaluation.refundCents > 0;
+      const refundId = needsPixApiRefund
+        ? `rf_${crypto.createHash("sha256").update(input.bookingId).digest("hex").slice(0, 20)}`
+        : null;
+      const nextPaymentStatus: PaymentSettlementStatus = needsPixApiRefund
+        ? "refunding"
+        : settlement.payment_status;
+
+      this.db
+        .prepare(
+          `UPDATE booking_settlements
+           SET ride_status = 'CANCELLED',
+               payment_status = ?,
+               refund_id = ?,
+               refunded_cents = ?,
+               refund_note = ?,
+               cancelled_by = ?,
+               cancel_reason = ?,
+               cancelled_at_iso = ?,
+               updated_at_iso = ?
+           WHERE booking_id = ?`,
+        )
+        .run(
+          nextPaymentStatus,
+          refundId,
+          needsPixApiRefund ? evaluation.refundCents : 0,
+          evaluation.explanation,
+          input.actor,
+          input.reason,
+          now,
+          now,
+          input.bookingId,
+        );
+
+      const updated = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE booking_id = ?`)
+        .get(input.bookingId) as unknown as SettlementRow;
+
+      this.db
+        .prepare(
+          `UPDATE booking_live_tracking
+           SET live_status = 'CANCELLED', updated_at_iso = ?
+           WHERE driver_id = ? AND booking_id = ?`,
+        )
+        .run(now, input.driverId, input.bookingId);
+
+      return {
+        ok: true,
+        needsPixApiRefund,
+        endToEndId: updated.e2eid ?? undefined,
+        refundId: refundId ?? undefined,
+        refundCents: needsPixApiRefund ? evaluation.refundCents : 0,
+        retainedCents: needsPixApiRefund ? evaluation.retainedCents : 0,
+        refundPercent: evaluation.refundPercent,
+        explanation: needsPixApiRefund
+          ? evaluation.explanation
+          : `Corrida cancelada (${input.actor === "driver" ? "motorista" : "passageiro"}). Nenhum valor antecipado foi cobrado — horário liberado na agenda.`,
+        settlement: rowToSettlement(updated),
+      };
+    });
+  }
+
+  completeBookingRefund(input: {
+    driverId: string;
+    bookingId: string;
+    status: "refunded" | "refund_pending";
+    refundId: string;
+    refundedCents: number;
+    note?: string;
+    nowIso?: string;
+  }): BookingSettlementRecord | null {
+    const now = normalizeIso(input.nowIso ?? new Date().toISOString());
+    return this.withImmediateTx(() => {
+      const existing = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+        .get(input.driverId, input.bookingId) as SettlementRow | undefined;
+      if (!existing) return null;
+      // SECURITY INVARIANT: never mark refund on a COMPLETED booking!
+      if (existing.ride_status === "COMPLETED") return null;
+
+      this.db
+        .prepare(
+          `UPDATE booking_settlements
+           SET payment_status = ?,
+               refund_id = ?,
+               refunded_cents = ?,
+               refund_note = COALESCE(?, refund_note),
+               updated_at_iso = ?
+           WHERE booking_id = ?`,
+        )
+        .run(
+          input.status,
+          input.refundId,
+          input.refundedCents,
+          input.note ?? null,
+          now,
+          input.bookingId,
+        );
+
+      const updated = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE booking_id = ?`)
+        .get(input.bookingId) as unknown as SettlementRow;
+      return rowToSettlement(updated);
     });
   }
 

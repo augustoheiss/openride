@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import type { DriverPixAccountConfig } from "@openride/mcp-driver-tools";
+import type { DriverPixAccountConfig, DriverPixApiConfig, PixApiProviderKind } from "@openride/mcp-driver-tools";
 
 export const SESSION_COOKIE_NAME = "openride_session" as const;
 
@@ -143,6 +143,15 @@ export class DriverAuthService {
         driver_id TEXT NOT NULL,
         created_at_iso TEXT NOT NULL,
         expires_at_iso TEXT NOT NULL,
+        FOREIGN KEY (driver_id) REFERENCES driver_accounts(driver_id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS driver_pix_api_configs (
+        driver_id TEXT PRIMARY KEY,
+        provider TEXT NOT NULL DEFAULT 'bcb_simulator',
+        api_base_url TEXT,
+        api_token TEXT,
+        updated_at_iso TEXT NOT NULL,
         FOREIGN KEY (driver_id) REFERENCES driver_accounts(driver_id) ON DELETE CASCADE
       );
 
@@ -319,6 +328,52 @@ export class DriverAuthService {
     this.db
       .prepare(`UPDATE driver_accounts SET pix_key = ? WHERE driver_id = ?`)
       .run(cleaned, driverId);
+  }
+
+  getPixApiConfig(driverId: string): DriverPixApiConfig | undefined {
+    const base = this.getPixConfig(driverId);
+    if (!base) return undefined;
+    const row = this.db
+      .prepare(
+        `SELECT provider, api_base_url, api_token FROM driver_pix_api_configs WHERE driver_id = ?`,
+      )
+      .get(driverId) as
+      | { provider: PixApiProviderKind; api_base_url: string | null; api_token: string | null }
+      | undefined;
+
+    if (!row) {
+      return { ...base, provider: "bcb_simulator" };
+    }
+    return {
+      ...base,
+      provider: row.provider,
+      apiBaseUrl: row.api_base_url ?? undefined,
+      apiToken: row.api_token ?? undefined,
+    };
+  }
+
+  updatePixApiConfig(
+    driverId: string,
+    input: { provider: PixApiProviderKind; apiBaseUrl?: string; apiToken?: string },
+  ): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO driver_pix_api_configs (driver_id, provider, api_base_url, api_token, updated_at_iso)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(driver_id) DO UPDATE SET
+           provider = excluded.provider,
+           api_base_url = excluded.api_base_url,
+           api_token = CASE WHEN excluded.api_token IS NOT NULL AND excluded.api_token != '' THEN excluded.api_token ELSE driver_pix_api_configs.api_token END,
+           updated_at_iso = excluded.updated_at_iso`,
+      )
+      .run(
+        driverId,
+        input.provider,
+        input.apiBaseUrl?.trim() || null,
+        input.apiToken?.trim() || null,
+        now,
+      );
   }
 
   close(): void {

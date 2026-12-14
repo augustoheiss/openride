@@ -56,12 +56,12 @@
       }
       nav a.active { background: #1d4ed8; border-color: #3b82f6; }
       nav button.danger { background: #7f1d1d; border-color: #f87171; }
-      main { max-width: 840px; margin: 0 auto; padding: 20px 16px 48px; display: grid; gap: 16px; }
+      main { max-width: 880px; margin: 0 auto; padding: 20px 16px 56px; display: grid; gap: 16px; }
       .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 18px; }
       h2 { margin: 0 0 12px; font-size: 1.05rem; }
-      .muted { color: var(--muted); font-size: 0.9rem; }
+      .muted { color: var(--muted); font-size: 0.88rem; }
       label { display: block; font-size: 0.85rem; color: var(--muted); margin: 8px 0 4px; }
-      input {
+      input, select {
         width: 100%;
         padding: 9px 12px;
         border-radius: 8px;
@@ -73,6 +73,7 @@
       @media (max-width: 560px) { .grid-2 { grid-template-columns: 1fr; } }
       .tag-ok { color: var(--green); font-weight: 700; }
       .tag-blk { color: var(--amber); font-weight: 700; }
+      .tag-err { color: var(--red); font-weight: 700; }
       .pill {
         display: inline-block;
         padding: 3px 10px;
@@ -85,7 +86,7 @@
       .pill.demo { background: #78350f; color: var(--amber); }
       button {
         margin-top: 12px;
-        padding: 10px 14px;
+        padding: 9px 14px;
         border-radius: 8px;
         border: 1px solid #3b82f6;
         background: #1d4ed8;
@@ -95,6 +96,8 @@
       }
       button.secondary { background: #172546; border-color: var(--border); color: var(--accent); }
       button.green { background: #047857; border-color: var(--green); }
+      button.danger { background: #7f1d1d; border-color: var(--red); }
+      button.small { margin-top: 0; padding: 5px 10px; font-size: 0.78rem; }
       .check-row {
         display: flex;
         align-items: center;
@@ -104,7 +107,17 @@
         color: var(--text);
       }
       .check-row input[type="checkbox"] { width: auto; }
-      .slot { padding: 8px 10px; border-bottom: 1px solid #1e2a4a; font-size: 0.88rem; }
+      .slot {
+        padding: 10px;
+        border-bottom: 1px solid #1e2a4a;
+        font-size: 0.88rem;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .slot-actions { display: flex; gap: 6px; flex-wrap: wrap; }
       .hidden { display: none; }
       .ok { color: var(--green); font-weight: 600; }
       .err { color: var(--red); font-weight: 600; }
@@ -147,7 +160,7 @@
       <section class="card" id="authCard">
         <h2>Entrar no Seu Painel Privado</h2>
         <p class="muted" style="margin-top:0;">
-          Suas informações e sua chave Pix ficam protegidas em sessão individual com cookie <code>HttpOnly; SameSite=Strict</code> (isolada de outros motoristas).
+          Suas informações e sua chave Pix ficam protegidas em sessão individual com cookie <code>HttpOnly; SameSite=Strict</code> (com proteção contra força bruta: bloqueio automático após 5 senhas incorretas).
         </p>
         <form id="loginForm">
           <label for="emailInput">E-mail</label>
@@ -179,24 +192,49 @@
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
           <h2 style="margin:0;">Central de Notificações Ao Vivo (SSE Privado)</h2>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" style="margin-top:0;padding:6px 10px;font-size:0.82rem;" onclick="enableBrowserNotifications()">Ativar Alertas no Navegador</button>
-            <button type="button" class="green" style="margin-top:0;padding:6px 10px;font-size:0.82rem;" onclick="sendAnonymousRoadPing()">Enviar Ping Anônimo no Mapa</button>
+            <button type="button" class="small" onclick="enableBrowserNotifications()">Ativar Alertas no Navegador</button>
+            <button type="button" class="green small" onclick="sendAnonymousRoadPing()">Enviar Ping Anônimo no Mapa</button>
           </div>
         </div>
         <div id="liveAlertsList" class="muted" style="margin-top:10px;max-height:220px;overflow:auto;">Aguardando eventos...</div>
       </section>
 
+      <section class="card hidden" id="peersCard">
+        <h2>Colegas de Confiança (Handoff Federado A2A)</h2>
+        <p class="muted" style="margin-top:0;">
+          Quando sua agenda estiver ocupada, seu agente A2A consulta automaticamente os colegas abaixo e devolve a melhor proposta ao cliente — sem editar nenhum arquivo técnico.
+        </p>
+        <div id="peersList" class="muted" style="margin-bottom:10px;">Nenhum colega cadastrado ainda.</div>
+
+        <div class="grid-2">
+          <div>
+            <label for="peerDirectorySelect">Escolher colega já cadastrado nesta rede</label>
+            <select id="peerDirectorySelect">
+              <option value="">-- Nenhum outro motorista disponível --</option>
+            </select>
+          </div>
+          <div>
+            <label for="peerCreditInput">Crédito de indicação combinado (R$)</label>
+            <input id="peerCreditInput" type="number" step="0.50" min="0" max="100" value="3.00" />
+          </div>
+        </div>
+        <label for="peerUrlInput">Ou informe a URL A2A pública de um colega federado (opcional · anti-SSRF)</label>
+        <input id="peerUrlInput" placeholder="https://agente-colega.example.com" />
+        <button type="button" class="green" onclick="addTrustedPeer()">Adicionar Colega de Handoff</button>
+        <div id="peerMsg" class="muted" style="margin-top:8px;"></div>
+      </section>
+
       <section class="card hidden" id="pixCard">
-        <h2>Chave Pix Privada (0% Taxa · Nunca Pública)</h2>
+        <h2>Chave Pix Privada &amp; Estorno Automático (0% Taxa Plataforma)</h2>
         <div id="pixStatus" class="muted" style="margin-bottom:8px;">Status: verificando...</div>
-        <label for="pixKeyInput">Atualizar Chave Pix (EVP aleatória, e-mail ou celular)</label>
+        <label for="pixKeyInput">Atualizar Chave Pix (EVP aleatória, e-mail ou celular — nunca pública)</label>
         <input id="pixKeyInput" maxlength="120" placeholder="Digite a nova chave Pix ou deixe vazio para remover" />
         <button type="button" class="green" onclick="savePixKey()">Salvar Chave Pix Privada</button>
         <div id="pixMsg" class="muted" style="margin-top:8px;"></div>
       </section>
 
       <section class="card hidden" id="policyCard">
-        <h2>Política Econômica (Salva Atomicamente em Disco)</h2>
+        <h2>Política Econômica, Pagamento &amp; Cancelamento</h2>
         <div class="grid-2">
           <div>
             <label for="pricePerKm">Preço por km (R$)</label>
@@ -214,15 +252,38 @@
             <label for="minNetPerKm">Lucro líquido mínimo/km (R$)</label>
             <input id="minNetPerKm" type="number" step="0.01" />
           </div>
+          <div>
+            <label for="paymentModeSelect">Modo de pagamento padrão</label>
+            <select id="paymentModeSelect">
+              <option value="pix_on_pickup">Pagar no Embarque via Pix Direto (R$ 0,00 taxa · sem estorno)</option>
+              <option value="pix_api_prepaid">Pré-Pago via API Pix (estorno automático BCB e2eid)</option>
+            </select>
+          </div>
+          <div>
+            <label for="freeCancelHours">Cancelamento grátis até (horas antes do embarque)</label>
+            <input id="freeCancelHours" type="number" step="0.5" min="0" max="72" value="1" />
+          </div>
+          <div>
+            <label for="lateRefundPercent">Reembolso em cancelamento tardio pelo passageiro (%)</label>
+            <input id="lateRefundPercent" type="number" step="1" min="0" max="100" value="80" />
+          </div>
+        </div>
+        <div class="muted" style="margin-top:8px;">
+          Segurança: corridas marcadas como <strong>Concluídas</strong> têm cancelamento e estorno bloqueados permanentemente.
         </div>
         <button type="button" onclick="savePolicy()">Salvar Política no Agente A2A</button>
         <div id="policyMsg" class="muted" style="margin-top:8px;"></div>
       </section>
 
       <section class="card hidden" id="scheduleCard">
-        <h2>Agenda Ativa (SQLite Persistente)</h2>
+        <h2>Agenda Ativa &amp; Controle de Corridas (SQLite Persistente)</h2>
         <div id="slotsList" class="muted"></div>
-        <h2 style="margin-top:16px;">Bloquear Horário Manual (Folga / Almoço)</h2>
+        <div id="bookingActionMsg" class="muted" style="margin-top:8px;"></div>
+
+        <h2 style="margin-top:18px;">Histórico de Liquidações / Estornos</h2>
+        <div id="settlementsList" class="muted">Nenhuma corrida registrada ainda.</div>
+
+        <h2 style="margin-top:18px;">Bloquear Horário Manual (Folga / Almoço)</h2>
         <div class="grid-2">
           <div>
             <label for="blkStart">Início (UTC ISO)</label>
@@ -247,6 +308,8 @@
       let legacyToken = sessionStorage.getItem("openride_admin_token") || "";
       let currentPolicy = null;
       let driverEvtSource = null;
+      let latestTrackingsByBooking = new Map();
+      const simProgressByBooking = new Map();
 
       if ("serviceWorker" in navigator) {
         navigator.serviceWorker.register("/sw.js").catch(() => {});
@@ -260,10 +323,28 @@
           .replace(/"/g, "&quot;");
       }
 
+      function formatCents(cents) {
+        return (Number(cents || 0) / 100).toFixed(2).replace(".", ",");
+      }
+
+      function formatPayStatus(st) {
+        const labels = {
+          pay_on_pickup: "Pagar no Embarque",
+          pending_direct_pix: "Pix Direto Pendente",
+          confirmed_direct_pix: "Pix Direto Confirmado",
+          paid_pix_api: "Pix Pago (API BCB e2eid)",
+          refunding: "Estornando Pix...",
+          refund_pending: "Estorno Pendente (Saldo/Erro)",
+          refunded: "Estorno Pix Concluído",
+        };
+        return labels[st] || st;
+      }
+
       function showLoggedOut(mode) {
         document.getElementById("authCard").classList.remove("hidden");
         document.getElementById("driverHeaderCard").classList.add("hidden");
         document.getElementById("alertsCard").classList.add("hidden");
+        document.getElementById("peersCard").classList.add("hidden");
         document.getElementById("pixCard").classList.add("hidden");
         document.getElementById("policyCard").classList.add("hidden");
         document.getElementById("scheduleCard").classList.add("hidden");
@@ -290,14 +371,16 @@
         document.getElementById("scheduleCard").classList.remove("hidden");
         document.getElementById("logoutBtn").classList.remove("hidden");
 
-        // Pix self-service card is available on sovereign Cookie accounts
         if (authMode === "cookie") {
+          document.getElementById("peersCard").classList.remove("hidden");
           document.getElementById("pixCard").classList.remove("hidden");
           const pixStatus = document.getElementById("pixStatus");
           pixStatus.innerHTML = data.hasPixKeyConfigured
             ? `Status: <span class="tag-ok">Chave Pix configurada</span> (protegida no SQLite privado)`
             : `Status: <span class="tag-blk">Não configurada</span> — cadastre abaixo para emitir Pix Copia e Cola automático.`;
+          loadPeers();
         } else {
+          document.getElementById("peersCard").classList.add("hidden");
           document.getElementById("pixCard").classList.add("hidden");
         }
 
@@ -324,24 +407,305 @@
         document.getElementById("minFare").value = (currentPolicy.minFareCents / 100).toFixed(2);
         document.getElementById("operatingCost").value = (currentPolicy.operatingCostPerKmCents / 100).toFixed(2);
         document.getElementById("minNetPerKm").value = (currentPolicy.minNetPerKmCents / 100).toFixed(2);
+        document.getElementById("paymentModeSelect").value =
+          currentPolicy.defaultPaymentMode || "pix_on_pickup";
+        document.getElementById("freeCancelHours").value = String(
+          currentPolicy.cancellationPolicy?.freeCancelMinHoursBeforePickup ?? 1,
+        );
+        document.getElementById("lateRefundPercent").value = String(
+          currentPolicy.cancellationPolicy?.latePassengerRefundPercent ?? 80,
+        );
+
+        const settlementsByBooking = new Map(
+          (data.settlements || []).map((st) => [st.bookingId, st]),
+        );
+        latestTrackingsByBooking = new Map(
+          (data.trackings || []).map((t) => [t.bookingId, t]),
+        );
 
         const list = document.getElementById("slotsList");
-        list.innerHTML =
-          data.activeSlots.length === 0
-            ? "Nenhuma reserva ou bloqueio ativo."
-            : data.activeSlots
-                .map((s) => {
-                  const isManual = String(s.passengerId || "").startsWith("manual:");
-                  const badge = isManual
-                    ? `<span class="tag-blk">BLOQUEIO MANUAL</span>`
-                    : `<span class="tag-ok">${escapeHtml(s.status)}</span>`;
-                  return `<div class="slot">${badge} · ${escapeHtml(s.startAtIso)} → ${escapeHtml(s.endAtIso)} · <code>${escapeHtml(s.bookingId || s.slotId)}</code> (${escapeHtml(s.passengerId)})</div>`;
-                })
-                .join("");
+        if (!data.activeSlots || data.activeSlots.length === 0) {
+          list.innerHTML = "Nenhuma reserva ou bloqueio ativo.";
+        } else {
+          list.innerHTML = data.activeSlots
+            .map((s) => {
+              const isManual = String(s.passengerId || "").startsWith("manual:");
+              const st = s.bookingId ? settlementsByBooking.get(s.bookingId) : undefined;
+              const trk = s.bookingId ? latestTrackingsByBooking.get(s.bookingId) : undefined;
+              const liveStatus =
+                trk?.liveStatus ||
+                (st?.rideStatus === "COMPLETED" ? "COMPLETED" : "CONFIRMED");
+              const isCompleted = liveStatus === "COMPLETED";
+              const isInProgress = liveStatus === "IN_PROGRESS";
+              const isEnRoute = liveStatus === "EN_ROUTE_PICKUP";
+
+              const statusBadgeMap = {
+                CONFIRMED: `<span class="tag-ok">CONFIRMADA</span>`,
+                EN_ROUTE_PICKUP: `<span class="tag-blk">A CAMINHO (EMBARQUE)</span>`,
+                IN_PROGRESS: `<span class="tag-ok" style="color:var(--accent);">EM ANDAMENTO (ROTA ATIVA)</span>`,
+                COMPLETED: `<span class="tag-ok">CONCLUÍDA</span>`,
+                CANCELLED: `<span class="tag-err">CANCELADA</span>`,
+              };
+              const badge = isManual
+                ? `<span class="tag-blk">BLOQUEIO MANUAL</span>`
+                : statusBadgeMap[liveStatus] || `<span class="tag-ok">${escapeHtml(s.status)}</span>`;
+
+              const payMeta = st ? ` · ${escapeHtml(formatPayStatus(st.paymentStatus))}` : "";
+              const routeMeta =
+                trk?.pickupLabel && trk?.dropoffLabel
+                  ? `<div class="muted" style="font-size:0.8rem;">Rota: ${escapeHtml(trk.pickupLabel)} → ${escapeHtml(trk.dropoffLabel)}</div>`
+                  : "";
+
+              let actionsHtml = "";
+              if (!isManual && s.bookingId && authMode === "cookie" && !isCompleted) {
+                const bid = escapeHtml(s.bookingId);
+                const btns = [];
+                if (liveStatus === "CONFIRMED") {
+                  btns.push(`<button type="button" class="secondary small" onclick="updateRideStatus('${bid}', 'EN_ROUTE_PICKUP')">A Caminho</button>`);
+                }
+                if (liveStatus === "CONFIRMED" || isEnRoute) {
+                  btns.push(`<button type="button" class="small" onclick="updateRideStatus('${bid}', 'IN_PROGRESS')">Iniciar Corrida</button>`);
+                }
+                if (isEnRoute || isInProgress) {
+                  btns.push(`<button type="button" class="secondary small" onclick="sendRealGps('${bid}')">Enviar GPS Real</button>`);
+                  btns.push(`<button type="button" class="secondary small" onclick="advanceOnRoute('${bid}')">Avançar na Rota</button>`);
+                }
+                btns.push(`<button type="button" class="green small" onclick="completeBooking('${bid}')">Concluir Corrida</button>`);
+                if (!isInProgress) {
+                  btns.push(`<button type="button" class="danger small" onclick="cancelDriverBooking('${bid}')">Cancelar (100% estorno)</button>`);
+                }
+                actionsHtml = `<div class="slot-actions">${btns.join("")}</div>`;
+              }
+
+              return `<div class="slot">
+                <div>${badge} · ${escapeHtml(s.startAtIso)} → ${escapeHtml(s.endAtIso)} · <code>${escapeHtml(s.bookingId || s.slotId)}</code> (${escapeHtml(s.passengerId)})${payMeta}${routeMeta}</div>
+                ${actionsHtml}
+              </div>`;
+            })
+            .join("");
+        }
+
+        const stList = document.getElementById("settlementsList");
+        if (!data.settlements || data.settlements.length === 0) {
+          stList.innerHTML = "Nenhuma corrida registrada ainda.";
+        } else {
+          stList.innerHTML = data.settlements
+            .map((st) => {
+              const rideTag =
+                st.rideStatus === "COMPLETED"
+                  ? `<span class="tag-ok">CONCLUÍDA</span>`
+                  : st.rideStatus === "CANCELLED"
+                    ? `<span class="tag-err">CANCELADA (${escapeHtml(st.cancelledBy || "-")})</span>`
+                    : `<span class="tag-blk">CONFIRMADA</span>`;
+              const retryBtn =
+                authMode === "cookie" && st.paymentStatus === "refund_pending"
+                  ? `<button type="button" class="secondary small" onclick="retryRefund('${escapeHtml(st.bookingId)}')">Reprocessar Estorno Pix</button>`
+                  : "";
+              const refundInfo =
+                st.refundedCents > 0
+                  ? ` · Estorno: R$ ${formatCents(st.refundedCents)}${st.refundId ? ` (${escapeHtml(st.refundId)})` : ""}`
+                  : "";
+              return `<div class="slot">
+                <div>${rideTag} · <code>${escapeHtml(st.bookingId)}</code> · R$ ${formatCents(st.grossFareCents)} · ${escapeHtml(formatPayStatus(st.paymentStatus))}${refundInfo}</div>
+                ${retryBtn}
+              </div>`;
+            })
+            .join("");
+        }
 
         if (!driverEvtSource) {
           connectLiveAlerts();
         }
+      }
+
+      async function loadPeers() {
+        if (authMode !== "cookie") return;
+        const res = await fetch("/api/me/peers", { credentials: "same-origin" });
+        if (!res.ok) return;
+        const data = await res.json();
+
+        const peersEl = document.getElementById("peersList");
+        if (!data.trustedPeers || data.trustedPeers.length === 0) {
+          peersEl.textContent = "Nenhum colega de handoff cadastrado ainda.";
+        } else {
+          peersEl.innerHTML = data.trustedPeers
+            .map(
+              (p) => `
+              <div class="slot">
+                <div><strong>${escapeHtml(p.displayName)}</strong> (<code>${escapeHtml(p.agentId)}</code>) · Crédito indicação: R$ ${formatCents(p.referralCreditCents)}</div>
+                <button type="button" class="danger small" onclick="removeTrustedPeer('${escapeHtml(p.agentId)}')">Remover</button>
+              </div>`,
+            )
+            .join("");
+        }
+
+        const sel = document.getElementById("peerDirectorySelect");
+        sel.innerHTML = "";
+        const candidates = data.availablePeers || [];
+        if (candidates.length === 0) {
+          sel.add(new Option("-- Nenhum outro motorista disponível nesta rede --", ""));
+        } else {
+          sel.add(new Option("-- Selecione um colega da rede --", ""));
+          for (const c of candidates) {
+            sel.add(
+              new Option(`${c.displayName} (${c.city}/${c.state} · ${c.vehicleClass})`, c.driverId),
+            );
+          }
+        }
+      }
+
+      async function addTrustedPeer() {
+        const msg = document.getElementById("peerMsg");
+        const driverId = document.getElementById("peerDirectorySelect").value.trim();
+        const url = document.getElementById("peerUrlInput").value.trim();
+        const creditCents = Math.round(Number(document.getElementById("peerCreditInput").value || 0) * 100);
+        msg.textContent = "Verificando AgentCard A2A do colega...";
+
+        const res = await fetch("/api/me/peers", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            driverId: driverId || undefined,
+            url: url || undefined,
+            referralCreditCents: creditCents,
+          }),
+        });
+        const data = await res.json();
+        if (res.ok) {
+          document.getElementById("peerUrlInput").value = "";
+          msg.innerHTML = `<span class="ok">Colega adicionado ao handoff federado!</span>`;
+          await loadPeers();
+        } else {
+          msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível adicionar colega.")}</span>`;
+        }
+      }
+
+      async function removeTrustedPeer(peerAgentId) {
+        const res = await fetch(`/api/me/peers/${encodeURIComponent(peerAgentId)}`, {
+          method: "DELETE",
+          credentials: "same-origin",
+        });
+        if (res.ok) {
+          document.getElementById("peerMsg").innerHTML = `<span class="ok">Colega removido do handoff.</span>`;
+          await loadPeers();
+        }
+      }
+
+      async function updateRideStatus(bookingId, status) {
+        const msg = document.getElementById("bookingActionMsg");
+        const res = await fetch(`/api/me/bookings/${encodeURIComponent(bookingId)}/status`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status }),
+        });
+        const data = await res.json();
+        msg.innerHTML = res.ok
+          ? `<span class="ok">Status atualizado para ${escapeHtml(status)} (passageiro notificado ao vivo na rota)!</span>`
+          : `<span class="err">${escapeHtml(data.error || "Falha ao atualizar status.")}</span>`;
+        await loadDashboard();
+      }
+
+      async function sendRealGps(bookingId) {
+        const msg = document.getElementById("bookingActionMsg");
+        if (!("geolocation" in navigator)) {
+          msg.innerHTML = `<span class="err">Navegador sem suporte a GPS. Use 'Avançar na Rota'.</span>`;
+          return;
+        }
+        msg.textContent = "Obtendo GPS do dispositivo...";
+        navigator.geolocation.getCurrentPosition(
+          async (pos) => {
+            const speedKmh = pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : 32;
+            const res = await fetch(`/api/me/bookings/${encodeURIComponent(bookingId)}/location`, {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                lat: pos.coords.latitude,
+                lng: pos.coords.longitude,
+                speedKmh,
+              }),
+            });
+            msg.innerHTML = res.ok
+              ? `<span class="ok">Posição GPS real enviada ao passageiro (${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)})!</span>`
+              : `<span class="err">Falha ao enviar GPS.</span>`;
+          },
+          () => {
+            msg.innerHTML = `<span class="err">Permissão de GPS negada. Você pode testar clicando em 'Avançar na Rota'.</span>`;
+          },
+          { enableHighAccuracy: true, timeout: 6000 },
+        );
+      }
+
+      async function advanceOnRoute(bookingId) {
+        const msg = document.getElementById("bookingActionMsg");
+        const trk = latestTrackingsByBooking.get(bookingId);
+        if (!trk || trk.pickupLat === undefined || trk.dropoffLat === undefined) {
+          msg.innerHTML = `<span class="err">Coordenadas da rota indisponíveis para esta corrida.</span>`;
+          return;
+        }
+        const prevStep = simProgressByBooking.get(bookingId) ?? 0;
+        const nextStep = Math.min(4, prevStep + 1);
+        simProgressByBooking.set(bookingId, nextStep);
+        const fraction = nextStep / 4; // 25%, 50%, 75%, 100%
+
+        const lat = trk.pickupLat + (trk.dropoffLat - trk.pickupLat) * fraction;
+        const lng = trk.pickupLng + (trk.dropoffLng - trk.pickupLng) * fraction;
+
+        const res = await fetch(`/api/me/bookings/${encodeURIComponent(bookingId)}/location`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ lat, lng, speedKmh: 42 }),
+        });
+        msg.innerHTML = res.ok
+          ? `<span class="ok">Carro avançou para ${Math.round(fraction * 100)}% da rota (visível ao vivo na tela do passageiro)!</span>`
+          : `<span class="err">Falha ao atualizar posição na rota.</span>`;
+        await loadDashboard();
+      }
+
+      async function completeBooking(bookingId) {
+        const msg = document.getElementById("bookingActionMsg");
+        const res = await fetch(`/api/me/bookings/${encodeURIComponent(bookingId)}/complete`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        const data = await res.json();
+        msg.innerHTML = res.ok
+          ? `<span class="ok">Corrida ${escapeHtml(bookingId)} marcada como CONCLUÍDA (estorno bloqueado por segurança).</span>`
+          : `<span class="err">${escapeHtml(data.error || "Falha ao concluir corrida.")}</span>`;
+        await loadDashboard();
+      }
+
+      async function cancelDriverBooking(bookingId) {
+        const msg = document.getElementById("bookingActionMsg");
+        const res = await fetch(`/api/me/bookings/${encodeURIComponent(bookingId)}/cancel`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reason: "driver_cancelled_from_panel" }),
+        });
+        const data = await res.json();
+        msg.innerHTML = res.ok
+          ? `<span class="ok">${escapeHtml(data.response?.explanation || "Corrida cancelada.")}</span>`
+          : `<span class="err">${escapeHtml(data.error || "Falha ao cancelar.")}</span>`;
+        await loadDashboard();
+      }
+
+      async function retryRefund(bookingId) {
+        const msg = document.getElementById("bookingActionMsg");
+        const res = await fetch(`/api/me/bookings/${encodeURIComponent(bookingId)}/retry-refund`, {
+          method: "POST",
+          credentials: "same-origin",
+        });
+        const data = await res.json();
+        msg.innerHTML = res.ok
+          ? `<span class="ok">Estorno Pix reprocessado com sucesso!</span>`
+          : `<span class="err">${escapeHtml(data.error || "Ainda não foi possível concluir o estorno.")}</span>`;
+        await loadDashboard();
       }
 
       function connectLiveAlerts() {
@@ -357,14 +721,14 @@
           const list = document.getElementById("liveAlertsList");
           const item = document.createElement("div");
           item.className = "slot";
-          item.innerHTML = `<span class="tag-ok">[${escapeHtml(ev.phase)}]</span> ${escapeHtml(ev.summary)}`;
+          item.innerHTML = `<div><span class="tag-ok">[${escapeHtml(ev.phase)}]</span> ${escapeHtml(ev.summary)}</div>`;
           if (list.textContent === "Aguardando eventos...") list.textContent = "";
           list.prepend(item);
 
-          if (ev.phase === "booking_confirmed") {
+          if (ev.phase === "booking_confirmed" || ev.phase === "rejected") {
             loadDashboard();
-            if ("Notification" in window && Notification.permission === "granted") {
-              new Notification("OpenRide — Nova Corrida Confirmada!", { body: ev.summary });
+            if (ev.phase === "booking_confirmed" && "Notification" in window && Notification.permission === "granted") {
+              new Notification("OpenRide — Atualização de Corrida!", { body: ev.summary });
             }
           }
         };
@@ -397,7 +761,7 @@
           const item = document.createElement("div");
           item.className = "slot";
           const city = currentPolicy?.serviceArea?.city || "sua região";
-          item.innerHTML = `<span class="tag-blk">[telemetria]</span> Ping anônimo enviado na região de ${escapeHtml(city)} (H3 res-9).`;
+          item.innerHTML = `<div><span class="tag-blk">[telemetria]</span> Ping anônimo enviado na região de ${escapeHtml(city)} (H3 res-9).</div>`;
           if (list.textContent === "Aguardando eventos...") list.textContent = "";
           list.prepend(item);
         }
@@ -503,6 +867,13 @@
           minFareCents: Math.round(Number(document.getElementById("minFare").value) * 100),
           operatingCostPerKmCents: Math.round(Number(document.getElementById("operatingCost").value) * 100),
           minNetPerKmCents: Math.round(Number(document.getElementById("minNetPerKm").value) * 100),
+          defaultPaymentMode: document.getElementById("paymentModeSelect").value,
+          cancellationPolicy: {
+            freeGraceMinutesAfterBooking: 5,
+            freeCancelMinHoursBeforePickup: Number(document.getElementById("freeCancelHours").value || 1),
+            latePassengerRefundPercent: Math.round(Number(document.getElementById("lateRefundPercent").value || 80)),
+            driverCancelRefundPercent: 100,
+          },
         };
         const endpoint =
           authMode === "cookie"
@@ -519,7 +890,7 @@
         });
         const data = await res.json();
         document.getElementById("policyMsg").innerHTML = res.ok
-          ? `<span class="ok">Política salva em disco e aplicada ao agente A2A!</span>`
+          ? `<span class="ok">Política econômica e de cancelamento salva em disco e aplicada ao agente A2A!</span>`
           : `<span class="err">${escapeHtml(data.error || "Erro ao salvar política.")}</span>`;
       }
 

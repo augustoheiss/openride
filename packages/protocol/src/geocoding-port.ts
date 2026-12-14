@@ -5,7 +5,13 @@ export interface GeocodedPlace {
   lng: number;
   city?: string;
   state?: string;
-  source: "nominatim-osm" | "photon-osm" | "local-fallback";
+  source:
+    | "nominatim-osm"
+    | "photon-osm"
+    | "local-fallback"
+    | "direct-coords"
+    | "maps-url"
+    | "viacep-osm";
 }
 
 export interface GeocodingPort {

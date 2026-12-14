@@ -1,0 +1,57 @@
+services:
+  openride:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      OPENRIDE_MODE: "real"
+      OPENRIDE_PILOT_PORT: "4100"
+      OPENRIDE_NETWORK_SECRET: "${OPENRIDE_NETWORK_SECRET:?Defina OPENRIDE_NETWORK_SECRET com >= 32 chars}"
+      OPENRIDE_PIX_WEBHOOK_SECRET: "${OPENRIDE_PIX_WEBHOOK_SECRET:?Defina OPENRIDE_PIX_WEBHOOK_SECRET com >= 32 chars}"
+      OPENRIDE_OSRM_BASE_URL: "${OPENRIDE_OSRM_BASE_URL:-}"
+    volumes:
+      - openride_data:/app/data
+    networks:
+      - openride_net
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - openride
+    environment:
+      OPENRIDE_DOMAIN: "${OPENRIDE_DOMAIN:?Defina OPENRIDE_DOMAIN (ex.: piloto.seudominio.com.br)}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - openride_net
+
+  backup:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      OPENRIDE_MODE: "real"
+      OPENRIDE_BACKUP_RETENTION_DAYS: "${OPENRIDE_BACKUP_RETENTION_DAYS:-14}"
+    volumes:
+      - openride_data:/app/data
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - "while true; do npx tsx scripts/backup-sqlite.ts --mode=real --data-dir=/app/data/pilot-real; sleep 86400; done"
+    networks:
+      - openride_net
+
+volumes:
+  openride_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  openride_net:

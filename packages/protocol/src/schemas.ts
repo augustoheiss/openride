@@ -75,6 +75,21 @@ export const HandoffPolicySchema = z.object({
 });
 export type HandoffPolicy = z.infer<typeof HandoffPolicySchema>;
 
+export const PaymentModeSchema = z.enum(["pix_on_pickup", "pix_api_prepaid"]);
+export type PaymentMode = z.infer<typeof PaymentModeSchema>;
+
+export const CancellationPolicySchema = z.object({
+  /** Free 100% cancellation window immediately after confirming booking */
+  freeGraceMinutesAfterBooking: z.number().int().min(0).max(60).default(5),
+  /** Minimum hours before scheduled pickup for 100% passenger refund */
+  freeCancelMinHoursBeforePickup: z.number().min(0).max(72).default(1),
+  /** Refund percentage when passenger cancels after the free advance window but before pickup */
+  latePassengerRefundPercent: z.number().int().min(0).max(100).default(80),
+  /** Refund percentage when the driver cancels before completion (always defaults to 100%) */
+  driverCancelRefundPercent: z.number().int().min(100).max(100).default(100),
+});
+export type CancellationPolicy = z.infer<typeof CancellationPolicySchema>;
+
 export const DriverPolicySchema = z.object({
   driverId: z.string().min(2).max(64),
   displayName: z.string().min(2).max(80),
@@ -98,6 +113,13 @@ export const DriverPolicySchema = z.object({
   trustedPeers: z.array(TrustedPeerSchema).default([]),
   handoff: HandoffPolicySchema,
   compliance: ComplianceDeclarationSchema,
+  defaultPaymentMode: PaymentModeSchema.default("pix_on_pickup"),
+  cancellationPolicy: CancellationPolicySchema.default({
+    freeGraceMinutesAfterBooking: 5,
+    freeCancelMinHoursBeforePickup: 1,
+    latePassengerRefundPercent: 80,
+    driverCancelRefundPercent: 100,
+  }),
 });
 export type DriverPolicy = z.infer<typeof DriverPolicySchema>;
 
@@ -138,7 +160,12 @@ export const RideCounterOfferSchema = z.object({
 });
 export type RideCounterOffer = z.infer<typeof RideCounterOfferSchema>;
 
-export const PaymentMethodSchema = z.enum(["pix_direct", "pix_scheduled"]);
+export const PaymentMethodSchema = z.enum([
+  "pix_direct",
+  "pix_scheduled",
+  "pix_on_pickup",
+  "pix_api_prepaid",
+]);
 export type PaymentMethod = z.infer<typeof PaymentMethodSchema>;
 
 export const RideConfirmCommandSchema = z.object({
@@ -160,6 +187,7 @@ export const RideCancelCommandSchema = z.object({
   kind: z.literal("openride.cancel_booking"),
   bookingId: z.string().min(3).max(128),
   passengerId: z.string().min(2).max(64),
+  actor: z.enum(["passenger", "driver"]).default("passenger"),
   reason: z.string().max(240).default("passenger_requested"),
 });
 export type RideCancelCommand = z.infer<typeof RideCancelCommandSchema>;
@@ -226,6 +254,9 @@ export const RejectionCodeSchema = z.enum([
   "MANDATE_INVALID",
   "MANDATE_AMOUNT_EXCEEDED",
   "MANDATE_REPLAYED",
+  "BOOKING_ALREADY_COMPLETED",
+  "RIDE_ALREADY_STARTED",
+  "RIDE_ALREADY_ENDED",
   "INVALID_ACTION",
 ]);
 export type RejectionCode = z.infer<typeof RejectionCodeSchema>;
@@ -241,16 +272,32 @@ export const RideRejectionSchema = z.object({
 });
 export type RideRejection = z.infer<typeof RideRejectionSchema>;
 
+export const PaymentSettlementStatusSchema = z.enum([
+  "pay_on_pickup",
+  "pending_direct_pix",
+  "confirmed_direct_pix",
+  "paid_pix_api",
+  "refunding",
+  "refund_pending",
+  "refunded",
+]);
+export type PaymentSettlementStatus = z.infer<typeof PaymentSettlementStatusSchema>;
+
 export const PaymentSettlementReceiptSchema = z.object({
   method: PaymentMethodSchema,
   referenceCode: z.string().min(4).max(128),
-  status: z.enum(["pending_direct_pix", "confirmed_direct_pix"]),
+  status: PaymentSettlementStatusSchema,
   grossFareCents: z.number().int().positive(),
   driverNetCents: z.number().int().positive(),
   platformFeeCents: z.number().int().min(0),
   referralCreditCents: z.number().int().min(0),
   /** Optional official BCB EMV BR Code ("Pix Copia e Cola") payload when driver Pix key is configured */
   pixPayload: z.string().min(20).max(512).optional(),
+  /** Official BCB endToEndId once Pix API payment is confirmed */
+  endToEndId: z.string().min(8).max(64).optional(),
+  refundId: z.string().min(4).max(64).optional(),
+  refundedAmountCents: z.number().int().min(0).optional(),
+  refundPolicySummary: z.string().max(400).optional(),
 });
 export type PaymentSettlementReceipt = z.infer<typeof PaymentSettlementReceiptSchema>;
 
@@ -284,9 +331,28 @@ export const RideBookingReceiptSchema = z.object({
 });
 export type RideBookingReceipt = z.infer<typeof RideBookingReceiptSchema>;
 
+export const RideCancellationReceiptSchema = z.object({
+  kind: z.literal("openride.cancellation_receipt"),
+  bookingId: z.string().min(3).max(128),
+  providerDriverId: z.string().min(2).max(64),
+  cancelledBy: z.enum(["passenger", "driver"]),
+  cancelledAtIso: z.string().datetime({ offset: true }),
+  reason: z.string().max(240),
+  paymentStatus: PaymentSettlementStatusSchema,
+  refundRequired: z.boolean(),
+  refundAmountCents: z.number().int().min(0),
+  retainedAmountCents: z.number().int().min(0),
+  refundPercent: z.number().int().min(0).max(100),
+  refundId: z.string().min(4).max(64).optional(),
+  endToEndId: z.string().min(8).max(64).optional(),
+  explanation: z.string().max(400),
+});
+export type RideCancellationReceipt = z.infer<typeof RideCancellationReceiptSchema>;
+
 export const OpenRideResponseSchema = z.discriminatedUnion("kind", [
   RideQuoteOfferSchema,
   RideRejectionSchema,
   RideBookingReceiptSchema,
+  RideCancellationReceiptSchema,
 ]);
 export type OpenRideResponse = z.infer<typeof OpenRideResponseSchema>;

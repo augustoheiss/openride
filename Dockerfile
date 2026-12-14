@@ -1,0 +1,35 @@
+# OpenRide v0.4 — Production Multi-Stage Dockerfile (Node >= 22.5 native node:sqlite)
+FROM node:22-bookworm-slim AS builder
+WORKDIR /app
+
+COPY package.json package-lock.json tsconfig.json ./
+COPY packages ./packages
+COPY apps ./apps
+COPY scripts ./scripts
+
+RUN npm ci
+RUN npm run build
+
+FROM node:22-bookworm-slim AS runner
+WORKDIR /app
+
+ENV NODE_ENV=production
+ENV OPENRIDE_MODE=real
+ENV OPENRIDE_PILOT_PORT=4100
+
+COPY --from=builder /app/package.json /app/package-lock.json ./
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/packages ./packages
+COPY --from=builder /app/apps ./apps
+COPY --from=builder /app/scripts ./scripts
+
+RUN mkdir -p /app/data && chown -R node:node /app/data
+USER node
+
+EXPOSE 4100
+VOLUME ["/app/data"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:4100/api/telemetry/snapshot').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+
+CMD ["npx", "tsx", "apps/pilot-gateway/src/server.ts", "--mode=real"]

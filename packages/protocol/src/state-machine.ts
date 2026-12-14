@@ -6,6 +6,7 @@ export type RideState =
   | "COUNTER_OFFERED"
   | "HELD"
   | "CONFIRMED"
+  | "COMPLETED"
   | "REJECTED"
   | "EXPIRED"
   | "CANCELLED";
@@ -26,7 +27,8 @@ export const ALLOWED_RIDE_TRANSITIONS: Readonly<Record<RideState, readonly RideS
   QUOTED: ["COUNTER_OFFERED", "HELD", "EXPIRED", "CANCELLED", "REJECTED"],
   COUNTER_OFFERED: ["QUOTED", "REJECTED", "EXPIRED", "CANCELLED"],
   HELD: ["CONFIRMED", "EXPIRED", "CANCELLED"],
-  CONFIRMED: ["CANCELLED"],
+  CONFIRMED: ["COMPLETED", "CANCELLED"],
+  COMPLETED: [],
   REJECTED: [],
   EXPIRED: [],
   CANCELLED: [],
@@ -72,6 +74,7 @@ export function mapRideStateToA2ATaskState(state: RideState): A2ATaskLifecycleSt
     case "QUOTED":
       return "TASK_STATE_INPUT_REQUIRED";
     case "CONFIRMED":
+    case "COMPLETED":
       return "TASK_STATE_COMPLETED";
     case "REJECTED":
       return "TASK_STATE_REJECTED";

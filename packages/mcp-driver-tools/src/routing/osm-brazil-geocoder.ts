@@ -3,6 +3,7 @@ import { normalizeZone, type GeocodedPlace, type GeocodingPort } from "@openride
 export interface OsmBrazilGeocoderOptions {
   nominatimBaseUrl?: string;
   photonBaseUrl?: string;
+  viaCepBaseUrl?: string;
   userAgent?: string;
   timeoutMs?: number;
   /** Minimum interval between live Nominatim requests to respect OSM 1 req/s policy (default 1100 ms) */
@@ -171,6 +172,173 @@ export function normalizeBrazilStateToUf(raw?: string): string | undefined {
   return BR_STATE_NAME_TO_UF[norm] ?? trimmed;
 }
 
+function isValidLatLng(lat: number, lng: number): boolean {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
+
+/**
+ * Parses direct latitude/longitude input such as:
+ * "-23.561414, -46.655881", "-23.561414 -46.655881", "geo:-23.561414,-46.655881"
+ */
+export function parseDirectCoordinates(raw: string): { lat: number; lng: number } | null {
+  const cleaned = raw
+    .trim()
+    .replace(/^geo:/i, "")
+    .replace(/^[(\[]\s*/, "")
+    .replace(/\s*[)\]]$/, "");
+  const m = /^(-?\d{1,2}\.\d{2,18})\s*[,;\s]\s*(-?\d{1,3}\.\d{2,18})$/.exec(cleaned);
+  if (!m) return null;
+  const lat = Number(m[1]);
+  const lng = Number(m[2]);
+  return isValidLatLng(lat, lng) ? { lat, lng } : null;
+}
+
+/**
+ * Extracts exact coordinates from Google Maps, OpenStreetMap, Apple Maps or Waze URLs:
+ * - Google Maps exact pin (!3dLAT!4dLNG — highest precision!)
+ * - Google Maps viewport (@LAT,LNG)
+ * - Query params (?q=LAT,LNG, ?query=LAT,LNG, ?ll=LAT,LNG, ?destination=LAT,LNG)
+ * - OpenStreetMap (#map=ZOOM/LAT/LNG)
+ */
+export function extractCoordinatesFromMapsUrl(
+  rawUrl: string,
+): { lat: number; lng: number; placeName?: string } | null {
+  const trimmed = rawUrl.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+
+  let placeName: string | undefined;
+  const placeMatch = /\/maps\/place\/([^/?#]+)/i.exec(trimmed);
+  if (placeMatch?.[1]) {
+    try {
+      const decoded = decodeURIComponent(placeMatch[1].replace(/\+/g, " ")).trim();
+      if (decoded.length >= 2 && !parseDirectCoordinates(decoded)) {
+        placeName = decoded.slice(0, 120);
+      }
+    } catch {
+      // ignore malformed URI component
+    }
+  }
+
+  // Priority 1: Google Maps exact place pin (!3dLAT!4dLNG)
+  const pinMatches = [...trimmed.matchAll(/!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/g)];
+  if (pinMatches.length > 0) {
+    const lastPin = pinMatches[pinMatches.length - 1]!;
+    const lat = Number(lastPin[1]);
+    const lng = Number(lastPin[2]);
+    if (isValidLatLng(lat, lng)) return { lat, lng, placeName };
+  }
+
+  // Priority 2: Query parameters (?q=lat,lng | ?query=lat,lng | ?ll=lat,lng | ?destination=lat,lng)
+  const qpMatch =
+    /[?&](?:q|query|ll|center|destination|sll)=(-?\d{1,2}\.\d+)(?:,|%2C|\s+)(-?\d{1,3}\.\d+)/i.exec(
+      trimmed,
+    );
+  if (qpMatch) {
+    const lat = Number(qpMatch[1]);
+    const lng = Number(qpMatch[2]);
+    if (isValidLatLng(lat, lng)) return { lat, lng, placeName };
+  }
+
+  // Priority 3: Google Maps @lat,lng
+  const atMatch = /@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/.exec(trimmed);
+  if (atMatch) {
+    const lat = Number(atMatch[1]);
+    const lng = Number(atMatch[2]);
+    if (isValidLatLng(lat, lng)) return { lat, lng, placeName };
+  }
+
+  // Priority 4: OpenStreetMap #map=zoom/lat/lng
+  const osmMatch = /#map=\d+\/(-?\d{1,2}\.\d+)\/(-?\d{1,3}\.\d+)/i.exec(trimmed);
+  if (osmMatch) {
+    const lat = Number(osmMatch[1]);
+    const lng = Number(osmMatch[2]);
+    if (isValidLatLng(lat, lng)) return { lat, lng, placeName };
+  }
+
+  return null;
+}
+
+/**
+ * Strict SSRF-safe allowlist for short Google Maps share links before following a redirect.
+ */
+export function isAllowedShortMapsUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
+    return (host === "maps.app.goo.gl" || host === "goo.gl") && parsed.pathname.length > 1;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Expands Brazilian street abbreviations and creates progressive relaxed queries
+ * so Nominatim/Photon reliably find full Brazilian postal addresses like
+ * "Av. Paulista, 1578 - Bela Vista, São Paulo - SP, 01310-200".
+ */
+export function expandBrazilianAddressVariants(rawQuery: string): {
+  cepDigits?: string;
+  streetNumber?: string;
+  variants: string[];
+} {
+  const cepMatch = /\b(\d{5})-?(\d{3})\b/.exec(rawQuery);
+  const cepDigits = cepMatch ? `${cepMatch[1]}${cepMatch[2]}` : undefined;
+
+  const expanded = rawQuery
+    .replace(/\bAv\.?\s+/gi, "Avenida ")
+    .replace(/\bR\.?\s+/gi, "Rua ")
+    .replace(/\bAl\.?\s+/gi, "Alameda ")
+    .replace(/\bEst\.?\s+/gi, "Estrada ")
+    .replace(/\bRod\.?\s+/gi, "Rodovia ")
+    .replace(/\bP[cç]\.?\s+/gi, "Praça ")
+    .replace(/\bTv\.?\s+/gi, "Travessa ")
+    .replace(/\s+-\s+/g, ", ")
+    .replace(/\b\d{5}-?\d{3}\b/g, " ")
+    .replace(/\s*,\s*,+/g, ", ")
+    .replace(/\s+/g, " ")
+    .replace(/^[,\s]+|[,\s]+$/g, "")
+    .trim();
+
+  const numMatch = /(?:,|\s)(?:n[º°.]?\s*)?(\d{1,5})(?:\b|,)/i.exec(expanded);
+  const streetNumber = numMatch?.[1];
+
+  const variants: string[] = [];
+  const pushUnique = (v: string) => {
+    const clean = v.replace(/\s*,\s*,+/g, ", ").replace(/\s+/g, " ").replace(/^[,\s]+|[,\s]+$/g, "");
+    if (clean.length >= 2 && !variants.includes(clean)) {
+      variants.push(clean);
+    }
+  };
+
+  pushUnique(expanded);
+
+  // Relaxed variant without house number & neighborhood (common OSM gap in Brazil)
+  const parts = expanded
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length >= 3) {
+    const streetOnly = parts[0]!.replace(/\s+\d{1,5}$/, "").trim();
+    const tail = parts.slice(-2); // usually [City, UF] or [Neighborhood, City]
+    const lastIsUf = /^[A-Za-z]{2}$/.test(tail[tail.length - 1] ?? "");
+    const cityUf = lastIsUf ? parts.slice(-2).join(", ") : parts[parts.length - 1]!;
+    if (streetNumber) {
+      pushUnique(`${streetOnly} ${streetNumber}, ${cityUf}`);
+    }
+    pushUnique(`${streetOnly}, ${cityUf}`);
+  }
+
+  return { cepDigits, streetNumber, variants };
+}
+
 interface NominatimItem {
   display_name?: string;
   lat?: string;
@@ -184,6 +352,7 @@ interface NominatimItem {
     suburb?: string;
     neighbourhood?: string;
     road?: string;
+    house_number?: string;
     state?: string;
   };
 }
@@ -194,6 +363,7 @@ interface PhotonResponse {
     properties?: {
       name?: string;
       street?: string;
+      housenumber?: string;
       city?: string;
       state?: string;
       countrycode?: string;
@@ -201,14 +371,26 @@ interface PhotonResponse {
   }>;
 }
 
+interface ViaCepResponse {
+  erro?: boolean;
+  cep?: string;
+  logradouro?: string;
+  bairro?: string;
+  localidade?: string;
+  uf?: string;
+}
+
 /**
- * 100% free, keyless OpenStreetMap Brazil geocoder implementing GeocodingPort.
- * Respects OSM Nominatim Usage Policy (custom User-Agent, <= 1 req/s throttle, 10-min TTL cache),
- * falls back to Photon (Komoot), and gracefully degrades to a local BR fallback dictionary offline.
+ * 100% free, keyless Brazil geocoder implementing GeocodingPort:
+ * 1. Direct lat,lng coordinates (instant, optionally enriched via OSM reverse geocode)
+ * 2. Google Maps / OpenStreetMap URLs (including safe allowlisted maps.app.goo.gl expansion)
+ * 3. Brazilian street/CEP addresses (abbreviations expanded + ViaCEP official lookup + Nominatim/Photon progressive relaxation)
+ * 4. Offline BR capital/airport fallback dictionary
  */
 export class OsmBrazilGeocoder implements GeocodingPort {
   private readonly nominatimBaseUrl: string;
   private readonly photonBaseUrl: string;
+  private readonly viaCepBaseUrl: string;
   private readonly userAgent: string;
   private readonly timeoutMs: number;
   private readonly minNominatimIntervalMs: number;
@@ -223,12 +405,21 @@ export class OsmBrazilGeocoder implements GeocodingPort {
       options.nominatimBaseUrl ?? "https://nominatim.openstreetmap.org"
     ).replace(/\/+$/, "");
     this.photonBaseUrl = (options.photonBaseUrl ?? "https://photon.komoot.io").replace(/\/+$/, "");
+    this.viaCepBaseUrl = (options.viaCepBaseUrl ?? "https://viacep.com.br").replace(/\/+$/, "");
     this.userAgent =
-      options.userAgent ?? "OpenRide-Protocol/0.3 (+https://github.com/augustoheiss/openride)";
+      options.userAgent ?? "OpenRide-Protocol/0.4 (+https://github.com/augustoheiss/openride)";
     this.timeoutMs = options.timeoutMs ?? 3500;
     this.minNominatimIntervalMs = options.minNominatimIntervalMs ?? 1100;
     this.offlineOnly = options.offlineOnly ?? false;
     this.fetchImpl = options.fetchImpl ?? fetch;
+  }
+
+  private async throttleNominatim(): Promise<void> {
+    const waitMs = this.minNominatimIntervalMs - (Date.now() - this.lastNominatimCallMs);
+    if (waitMs > 0) {
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+    this.lastNominatimCallMs = Date.now();
   }
 
   private searchLocalFallback(query: string, limit: number): GeocodedPlace[] {
@@ -263,12 +454,120 @@ export class OsmBrazilGeocoder implements GeocodingPort {
     }));
   }
 
-  private async queryNominatim(query: string, limit: number): Promise<GeocodedPlace[]> {
-    const waitMs = this.minNominatimIntervalMs - (Date.now() - this.lastNominatimCallMs);
-    if (waitMs > 0) {
-      await new Promise((r) => setTimeout(r, waitMs));
+  private async reverseGeocodeCoords(
+    lat: number,
+    lng: number,
+    source: "direct-coords" | "maps-url",
+    hintName?: string,
+  ): Promise<GeocodedPlace> {
+    const coordsLabel = `${lat.toFixed(6)}, ${lng.toFixed(6)}`;
+    const fallbackPlace: GeocodedPlace = {
+      label: hintName ? `${hintName} (${coordsLabel})` : `Ponto GPS (${coordsLabel})`,
+      zoneLabel: (hintName ?? `Ponto GPS (${lat.toFixed(4)}, ${lng.toFixed(4)})`).slice(0, 120),
+      lat,
+      lng,
+      source,
+    };
+
+    if (this.offlineOnly) {
+      return fallbackPlace;
     }
-    this.lastNominatimCallMs = Date.now();
+
+    try {
+      await this.throttleNominatim();
+      const params = new URLSearchParams({
+        format: "jsonv2",
+        lat: String(lat),
+        lon: String(lng),
+        addressdetails: "1",
+      });
+      const res = await this.fetchImpl(`${this.nominatimBaseUrl}/reverse?${params.toString()}`, {
+        method: "GET",
+        headers: {
+          "User-Agent": this.userAgent,
+          Accept: "application/json",
+          "Accept-Language": "pt-BR,pt;q=0.9",
+        },
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+      if (!res.ok) return fallbackPlace;
+
+      const it = (await res.json()) as NominatimItem;
+      const addr = it.address ?? {};
+      const city = addr.city ?? addr.town ?? addr.municipality ?? addr.village;
+      const state = normalizeBrazilStateToUf(addr.state);
+      const streetPart = addr.road
+        ? `${addr.road}${addr.house_number ? `, ${addr.house_number}` : ""}`
+        : undefined;
+      const primary = hintName || streetPart || it.name || addr.suburb || city;
+      const zoneLabel = primary
+        ? city && !primary.includes(city)
+          ? `${primary}, ${city}`
+          : primary
+        : fallbackPlace.zoneLabel;
+
+      return {
+        label: it.display_name ?? fallbackPlace.label,
+        zoneLabel: zoneLabel.slice(0, 120),
+        // Preserve the EXACT user-supplied coordinates!
+        lat,
+        lng,
+        city,
+        state,
+        source,
+      };
+    } catch {
+      return fallbackPlace;
+    }
+  }
+
+  private async expandShortMapsUrl(shortUrl: string): Promise<string | null> {
+    if (this.offlineOnly || !isAllowedShortMapsUrl(shortUrl)) return null;
+    try {
+      let current = shortUrl.trim();
+      for (let hop = 0; hop < 2; hop++) {
+        const res = await this.fetchImpl(current, {
+          method: "GET",
+          redirect: "manual",
+          headers: { "User-Agent": this.userAgent },
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+        const loc = res.headers.get("location");
+        if (!loc) return current;
+        const nextUrl = new URL(loc, current).toString();
+        if (extractCoordinatesFromMapsUrl(nextUrl)) {
+          return nextUrl;
+        }
+        if (!isAllowedShortMapsUrl(nextUrl)) {
+          return nextUrl;
+        }
+        current = nextUrl;
+      }
+      return current;
+    } catch {
+      return null;
+    }
+  }
+
+  private async lookupViaCep(cepDigits: string): Promise<ViaCepResponse | null> {
+    if (this.offlineOnly || !/^\d{8}$/.test(cepDigits)) return null;
+    try {
+      const res = await this.fetchImpl(`${this.viaCepBaseUrl}/ws/${cepDigits}/json/`, {
+        method: "GET",
+        headers: { "User-Agent": this.userAgent, Accept: "application/json" },
+        signal: AbortSignal.timeout(Math.min(this.timeoutMs, 2500)),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as ViaCepResponse;
+      if (data.erro || !data.localidade) return null;
+      return data;
+    } catch {
+      return null;
+    }
+  }
+
+  private async queryNominatim(query: string, limit: number): Promise<GeocodedPlace[]> {
+    await this.throttleNominatim();
 
     const params = new URLSearchParams({
       q: query,
@@ -356,28 +655,105 @@ export class OsmBrazilGeocoder implements GeocodingPort {
       });
   }
 
+  private async searchTextOnline(query: string, limit: number): Promise<GeocodedPlace[]> {
+    try {
+      const nom = await this.queryNominatim(query, limit);
+      if (nom.length > 0) return nom;
+    } catch {
+      // fall through to Photon
+    }
+
+    try {
+      return await this.queryPhoton(query, limit);
+    } catch {
+      return [];
+    }
+  }
+
   async search(query: string, limit = 5): Promise<GeocodedPlace[]> {
     const cleaned = query.trim();
     if (cleaned.length < 2) return [];
 
-    const cacheKey = `${normalizeZone(cleaned)}:${limit}`;
+    const cacheKey = `${cleaned.toLowerCase()}:${limit}`;
     const cached = this.cache.get(cacheKey);
     if (cached && cached.expiresAtMs > Date.now()) {
       return cached.places;
+    }
+
+    // 1. Direct Latitude/Longitude input (e.g. "-23.561414, -46.655881")
+    const directCoords = parseDirectCoordinates(cleaned);
+    if (directCoords) {
+      const place = await this.reverseGeocodeCoords(
+        directCoords.lat,
+        directCoords.lng,
+        "direct-coords",
+      );
+      const places = [place];
+      this.cache.set(cacheKey, { places, expiresAtMs: Date.now() + 10 * 60_000 });
+      return places;
+    }
+
+    // 2. Google Maps / OpenStreetMap URL (including safe allowlisted maps.app.goo.gl expansion)
+    if (/^https?:\/\//i.test(cleaned)) {
+      let fromUrl = extractCoordinatesFromMapsUrl(cleaned);
+      if (!fromUrl && isAllowedShortMapsUrl(cleaned)) {
+        const expandedUrl = await this.expandShortMapsUrl(cleaned);
+        if (expandedUrl) {
+          fromUrl = extractCoordinatesFromMapsUrl(expandedUrl);
+        }
+      }
+      if (fromUrl) {
+        const place = await this.reverseGeocodeCoords(
+          fromUrl.lat,
+          fromUrl.lng,
+          "maps-url",
+          fromUrl.placeName,
+        );
+        const places = [place];
+        this.cache.set(cacheKey, { places, expiresAtMs: Date.now() + 10 * 60_000 });
+        return places;
+      }
     }
 
     if (this.offlineOnly) {
       return this.searchLocalFallback(cleaned, limit);
     }
 
+    // 3. Progressive Brazilian address resolution (abbreviations + ViaCEP + Nominatim/Photon relaxation)
+    const { cepDigits, streetNumber, variants } = expandBrazilianAddressVariants(cleaned);
     let results: GeocodedPlace[] = [];
-    try {
-      results = await this.queryNominatim(cleaned, limit);
-    } catch {
-      try {
-        results = await this.queryPhoton(cleaned, limit);
-      } catch {
-        results = [];
+
+    for (const candidate of variants) {
+      results = await this.searchTextOnline(candidate, limit);
+      if (results.length > 0) break;
+    }
+
+    // 4. If text variants missed and a Brazilian CEP was supplied, resolve official Correios street via ViaCEP!
+    if (results.length === 0 && cepDigits) {
+      const via = await this.lookupViaCep(cepDigits);
+      if (via && via.localidade) {
+        const uf = via.uf ?? "";
+        const viaQueries = [
+          via.logradouro && streetNumber
+            ? `${via.logradouro} ${streetNumber}, ${via.localidade}, ${uf}`
+            : null,
+          via.logradouro ? `${via.logradouro}, ${via.localidade}, ${uf}` : null,
+          via.bairro ? `${via.bairro}, ${via.localidade}, ${uf}` : null,
+          `${via.localidade}, ${uf}`,
+        ].filter((q): q is string => Boolean(q));
+
+        for (const vq of viaQueries) {
+          const hits = await this.searchTextOnline(vq, limit);
+          if (hits.length > 0) {
+            results = hits.map((h) => ({
+              ...h,
+              city: h.city ?? via.localidade,
+              state: h.state ?? normalizeBrazilStateToUf(via.uf),
+              source: "viacep-osm" as const,
+            }));
+            break;
+          }
+        }
       }
     }
 

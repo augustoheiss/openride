@@ -21,6 +21,7 @@
     "sim:web": "tsx apps/simulator/src/web-server.ts",
     "pilot:start": "tsx apps/pilot-gateway/src/server.ts",
     "pilot:real": "tsx apps/pilot-gateway/src/server.ts --mode=real",
+    "backup:sqlite": "tsx scripts/backup-sqlite.ts",
     "interop:python": "tsx apps/simulator/src/interop-ts-python-runner.ts"
   },
   "devDependencies": {

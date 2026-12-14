@@ -34,7 +34,8 @@ export class BrCodePixPaymentAdapter implements PaymentPort {
   }): Promise<PaymentSettlementReceipt> {
     const config = this.resolvePixConfig(input.providerDriverId);
     if (!config) {
-      return this.fallback.prepareSettlement(input);
+      const sim = await this.fallback.prepareSettlement(input);
+      return input.method === "pix_on_pickup" ? { ...sim, status: "pay_on_pickup" } : sim;
     }
 
     const txid = sanitizePixTxid(input.bookingId);
@@ -50,7 +51,7 @@ export class BrCodePixPaymentAdapter implements PaymentPort {
     return {
       method: input.method,
       referenceCode: txid,
-      status: "pending_direct_pix",
+      status: input.method === "pix_on_pickup" ? "pay_on_pickup" : "pending_direct_pix",
       grossFareCents: input.grossFareCents,
       driverNetCents: input.grossFareCents,
       platformFeeCents: 0,

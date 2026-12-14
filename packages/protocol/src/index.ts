@@ -6,3 +6,4 @@ export * from "./auth.js";
 export * from "./pix-brcode.js";
 export * from "./ap2-mandate.js";
 export * from "./geocoding-port.js";
+export * from "./cancellation-policy.js";
