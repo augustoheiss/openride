@@ -64,6 +64,7 @@ npm run pilot:real
 #   -> Meu Painel Privado:     http://127.0.0.1:4100/meu-painel
 #   -> Revisor CNH/EAR (LGPD): http://127.0.0.1:4100/admin/verificacao
 #   -> Agendar Corrida:        http://127.0.0.1:4100/book
+#   -> Apoie o Projeto (Pix):  http://127.0.0.1:4100/apoiar  (quando OPENRIDE_SUPPORT_PIX_KEY estiver definido no .env)
 
 # 5B. Subir o Pilot Gateway em MODO DEMO (com 3 motoristas sintéticos Alfa/Beta/Gamma e frota simulada para testes)
 npm run pilot:start
@@ -76,6 +77,11 @@ python -m venv .venv
 .venv/Scripts/python -m pip install -r interop/python-passenger/requirements.txt   # Linux/macOS: .venv/bin/python
 npm run interop:python
 ```
+
+## Apoie o OpenRide (100% Voluntário)
+O OpenRide cobra **`R$ 0,00` de taxa de plataforma** — 100% do valor de cada corrida pertence ao motorista. Se você é motorista, passageiro ou entusiasta e quiser contribuir voluntariamente para bancar servidores, domínio, mapas e novos recursos conforme a rede cresce:
+- **Chave Pix (e-mail):** `augustoheiss@gmail.com` *(contribuição voluntária — nunca utilize este Pix para pagar corridas)*
+- Na aplicação web, a página **`/apoiar`** gera automaticamente **QR Code local (SVG offline)** e **Pix Copia e Cola EMV (valor livre ou valores sugeridos)** a partir da variável de ambiente `OPENRIDE_SUPPORT_PIX_KEY` no arquivo `.env` (permitindo que qualquer cooperativa auto-hospedada configure seu próprio fundo de manutenção sem editar código).
 
 ## Governança, LGPD & Aviso Legal
 - Consulte [docs/RFC-0001-OPENRIDE-MOBILITY-EXTENSION.md](./docs/RFC-0001-OPENRIDE-MOBILITY-EXTENSION.md), [docs/PROTOCOL.md](./docs/PROTOCOL.md), [SECURITY.md](./SECURITY.md) e [DISCLAIMER.md](./DISCLAIMER.md).

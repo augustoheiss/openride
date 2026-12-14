@@ -171,9 +171,10 @@ export async function startDriverAgentServer(
       if (validated.driverId !== policy.driverId) {
         throw new Error(`Cannot change driverId from '${policy.driverId}' to '${validated.driverId}'`);
       }
-      // Validate public AgentCard PII invariants before mutating live policy
-      buildDriverAgentCard(validated, boundUrl);
+      // Validate public AgentCard PII invariants before mutating live policy & AgentCard
+      const nextCard = buildDriverAgentCard(validated, boundUrl);
       Object.assign(policy, validated);
+      Object.assign(agentCard, nextCard);
       return policy;
     },
     async close() {

@@ -116,8 +116,8 @@ export function parseNaturalRideIntent(
   const dropoffLm = found[1]!;
 
   const refDate = new Date(referenceNowIso);
-  // Default: next day at 08:15 BRT (11:15 UTC) if no explicit date/time given
-  const baseDate = new Date(refDate.getTime());
+  // Shift to BRT (UTC-3) before computing "today" / "tomorrow" so 21:00-23:59 BRT never jumps +1 day
+  const baseDate = new Date(refDate.getTime() - 3 * 3_600_000);
   if (normalized.includes("amanha")) {
     baseDate.setUTCDate(baseDate.getUTCDate() + 1);
   } else if (!normalized.includes("hoje")) {
@@ -176,7 +176,8 @@ function extractScheduledTimeAndPax(
   referenceNowIso: string,
 ): { scheduledAtIso: string; passengersCount: number; cleanedPlaceText: string } {
   const refDate = new Date(referenceNowIso);
-  const baseDate = new Date(refDate.getTime());
+  // Shift to BRT (UTC-3) before computing "today" / "tomorrow" so 21:00-23:59 BRT never jumps +1 day
+  const baseDate = new Date(refDate.getTime() - 3 * 3_600_000);
   if (normalized.includes("amanha")) {
     baseDate.setUTCDate(baseDate.getUTCDate() + 1);
   } else if (!normalized.includes("hoje")) {

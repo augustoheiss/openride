@@ -172,6 +172,7 @@ export interface ScheduleLedgerPort {
   holdSlot(cmd: HoldSlotCommand, nowIso?: string): HoldSlotResult;
   confirmSlot(cmd: ConfirmSlotCommand, nowIso?: string): ConfirmSlotResult;
   blockSlot(cmd: BlockSlotCommand, nowIso?: string): ConfirmSlotResult;
+  removeManualBlock(driverId: string, slotId: string): boolean;
   releaseHold(driverId: string, quoteId: string): boolean;
   cancelBooking(driverId: string, bookingId: string, passengerId: string): boolean;
   upsertBookingSettlement(input: UpsertBookingSettlementInput): BookingSettlementRecord;
@@ -225,6 +226,7 @@ export interface ScheduleLedgerPort {
   getBookingTracking(driverId: string, bookingId: string): BookingLiveTrackingRecord | undefined;
   listBookingTrackings(driverId: string): BookingLiveTrackingRecord[];
   tryMarkWebhookProcessed(messageId: string, nowIso?: string): boolean;
+  isMandateReplayed(mandateId: string, idempotencyKey: string): boolean;
   tryConsumeMandate(mandateId: string, idempotencyKey: string, nowIso?: string): ConsumeMandateResult;
   close(): void;
 }

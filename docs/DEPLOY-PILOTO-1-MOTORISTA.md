@@ -13,6 +13,7 @@ Este guia documenta como publicar o **OpenRide v0.4 (`OPENRIDE_MODE=real`)** com
 - [x] **Cancelamento & Estorno Seguro**: padrão `Pagar no Embarque` (`R$ 0,00` taxa, zero custódia) + suporte a devolução automática via API Pix BCB (`PUT /v2/pix/{e2eid}/devolucao/{id}`) na conta do próprio motorista, com **bloqueio absoluto de cancelamento e estorno após a corrida iniciada/concluída**.
 - [x] **Gate de Verificação CNH + EAR & Cofre LGPD (`v0.5`)**: em `OPENRIDE_MODE=real`, novos motoristas nascem bloqueados (`PENDING_DOCUMENTS`) até enviar a **CNH Digital (CDT)** e ter o **EAR** aprovado em `/admin/verificacao` (conferido gratuitamente via app oficial **Vio/SERPRO**). Os arquivos ficam cifrados em AES-256-GCM e são **apagados automaticamente do disco** após a decisão, com suspensão automática caso a CNH vença e suporte a código de convite (`OPENRIDE_INVITE_CODE`).
 - [x] **Backup diário atômico SQLite (`npm run backup:sqlite`)** usando `VACUUM INTO` + `PRAGMA integrity_check`.
+- [x] **Canal de Apoio Voluntário (`/apoiar`)**: opcional via `OPENRIDE_SUPPORT_PIX_KEY` no `.env` (gera QR Code SVG local + Pix Copia e Cola EMV para valor livre ou sugerido, totalmente isolado do pagamento das corridas).
 
 ---
 
@@ -32,6 +33,8 @@ Este guia documenta como publicar o **OpenRide v0.4 (`OPENRIDE_MODE=real`)** com
    OPENRIDE_DOMAIN=piloto.seudominio.com.br
    OPENRIDE_NETWORK_SECRET=$(openssl rand -hex 32)
    OPENRIDE_PIX_WEBHOOK_SECRET=$(openssl rand -hex 32)
+   OPENRIDE_REVIEWER_PASSWORD=$(openssl rand -base64 24)
+   OPENRIDE_KYC_VAULT_KEY=$(openssl rand -hex 32)
    OPENRIDE_BACKUP_RETENTION_DAYS=14
    ```
 3. Suba o stack completo (OpenRide + Caddy HTTPS + Backup diário `VACUUM INTO`):

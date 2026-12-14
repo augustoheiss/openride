@@ -619,6 +619,20 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
     );
   }
 
+  removeManualBlock(driverId: string, slotId: string): boolean {
+    const now = new Date().toISOString();
+    return this.withImmediateTx(() => {
+      const res = this.db
+        .prepare(
+          `UPDATE schedule_slots
+           SET status = 'CANCELLED', updated_at_iso = ?
+           WHERE driver_id = ? AND slot_id = ? AND passenger_id LIKE 'manual:%' AND status = 'CONFIRMED'`,
+        )
+        .run(now, driverId, slotId);
+      return Number(res.changes) > 0;
+    });
+  }
+
   tryMarkWebhookProcessed(
     messageId: string,
     nowIso: string = new Date().toISOString(),
@@ -633,6 +647,13 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         .run(messageId, now);
       return Number(res.changes) > 0;
     });
+  }
+
+  isMandateReplayed(mandateId: string, idempotencyKey: string): boolean {
+    const existing = this.db
+      .prepare(`SELECT idempotency_key FROM consumed_mandates WHERE mandate_id = ?`)
+      .get(mandateId) as { idempotency_key: string } | undefined;
+    return Boolean(existing && existing.idempotency_key !== idempotencyKey);
   }
 
   tryConsumeMandate(

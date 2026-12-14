@@ -1,180 +1,150 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="pt-BR" data-theme="dark" data-resolved-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>OpenRide — Cadastrar Motorista Soberano</title>
+    <title>OpenRide — Cadastrar Motorista Soberano (0% Taxa)</title>
     <link rel="manifest" href="/manifest.webmanifest" />
-    <meta name="theme-color" content="#0b1020" />
+    <meta name="theme-color" content="#070b14" />
     <link
       rel="icon"
       type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1020'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%2338bdf8' stroke-width='6'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%2334d399'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23070b14'/%3E%3Cpath d='M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z' fill='%230e1525' stroke='%2310b981' stroke-width='3.5'/%3E%3Cpath d='M23 39C23 28 41 36 41 25' fill='none' stroke='%2338bdf8' stroke-width='3.5' stroke-linecap='round'/%3E%3Ccircle cx='23' cy='39' r='4' fill='%2310b981'/%3E%3Ccircle cx='41' cy='25' r='4' fill='%23f59e0b'/%3E%3C/svg%3E"
     />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("openride_theme") || "dark";
+          var r =
+            t === "system"
+              ? window.matchMedia("(prefers-color-scheme: light)").matches
+                ? "light"
+                : "dark"
+              : t;
+          document.documentElement.setAttribute("data-theme", t);
+          document.documentElement.setAttribute("data-resolved-theme", r);
+        } catch (e) {}
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+    />
+    <link rel="stylesheet" href="/assets/openride-ui.css" />
+    <script src="/assets/openride-ui.js"></script>
     <style>
-      :root {
-        --bg: #0b1020;
-        --panel: #121a30;
-        --border: #243154;
-        --text: #e6ecf8;
-        --muted: #93a4c8;
-        --accent: #38bdf8;
-        --green: #34d399;
-        --amber: #fbbf24;
-        --red: #f87171;
+      .signup-steps {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 8px;
+        margin-top: 12px;
       }
-      * { box-sizing: border-box; }
-      body {
-        margin: 0;
-        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-        background: var(--bg);
-        color: var(--text);
-        line-height: 1.5;
+      @media (max-width: 600px) {
+        .signup-steps {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
       }
-      header {
-        padding: 14px 20px;
-        border-bottom: 1px solid var(--border);
+      .signup-step-pill {
+        padding: 8px 10px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--bg-subtle);
+        font-size: 0.78rem;
+        font-weight: 700;
+        color: var(--text-soft);
+      }
+      .signup-step-pill span {
+        display: block;
+        font-family: var(--font-mono);
+        font-size: 0.7rem;
+        color: var(--green);
+      }
+      .margin-preview {
+        margin-top: 12px;
+        padding: 12px 14px;
+        border-radius: 12px;
+        background: var(--green-soft);
+        border: 1px solid var(--border-accent);
         display: flex;
         justify-content: space-between;
         align-items: center;
         flex-wrap: wrap;
-        gap: 10px;
-      }
-      header h1 { margin: 0; font-size: 1.1rem; }
-      nav { display: flex; gap: 8px; flex-wrap: wrap; }
-      nav a {
-        color: var(--text);
-        text-decoration: none;
-        background: #172546;
-        border: 1px solid var(--border);
-        padding: 6px 12px;
-        border-radius: 999px;
-        font-size: 0.84rem;
-        font-weight: 600;
-      }
-      nav a.active { background: #1d4ed8; border-color: #3b82f6; }
-      main {
-        max-width: 720px;
-        margin: 0 auto;
-        padding: 20px 16px 56px;
-        display: grid;
-        gap: 16px;
-      }
-      .card {
-        background: var(--panel);
-        border: 1px solid var(--border);
-        border-radius: 14px;
-        padding: 18px;
-      }
-      h2 { margin: 0 0 8px; font-size: 1.05rem; }
-      .muted { color: var(--muted); font-size: 0.88rem; }
-      label { display: block; font-size: 0.85rem; color: var(--muted); margin: 10px 0 4px; }
-      input, select {
-        width: 100%;
-        padding: 10px 12px;
-        border-radius: 8px;
-        border: 1px solid var(--border);
-        background: #080c17;
-        color: var(--text);
-        font-size: 0.94rem;
-      }
-      .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-      .grid-3 { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 10px; }
-      @media (max-width: 600px) {
-        .grid-2, .grid-3 { grid-template-columns: 1fr; }
-      }
-      .search-row { display: flex; gap: 8px; }
-      .search-row input { flex: 1; }
-      button {
-        padding: 10px 14px;
-        border-radius: 9px;
-        border: 1px solid #3b82f6;
-        background: #1d4ed8;
-        color: #fff;
-        font-weight: 700;
-        font-size: 0.92rem;
-        cursor: pointer;
-      }
-      button.secondary {
-        background: #172546;
-        border-color: var(--border);
-        color: var(--accent);
-        white-space: nowrap;
-      }
-      button.green {
-        width: 100%;
-        margin-top: 14px;
-        padding: 12px 16px;
-        background: #047857;
-        border-color: var(--green);
-      }
-      .suggestions {
-        margin-top: 6px;
-        display: grid;
-        gap: 6px;
-      }
-      .suggest-item {
-        width: 100%;
-        text-align: left;
-        background: #0d1529;
-        border: 1px solid var(--border);
-        color: var(--text);
-        padding: 8px 10px;
-        border-radius: 8px;
-        font-weight: 500;
-        font-size: 0.86rem;
-        cursor: pointer;
-      }
-      .suggest-item:hover { border-color: var(--accent); background: #142240; }
-      .check-row {
-        display: flex;
-        align-items: center;
         gap: 8px;
-        margin-top: 10px;
-        font-size: 0.9rem;
-        color: var(--text);
+        font-size: 0.88rem;
       }
-      .check-row input[type="checkbox"] { width: auto; }
-      .pill {
-        display: inline-block;
-        padding: 3px 10px;
-        border-radius: 999px;
-        font-size: 0.78rem;
-        font-weight: 700;
-        background: #064e3b;
-        color: var(--green);
-      }
-      .ok { color: var(--green); font-weight: 600; }
-      .err { color: var(--red); font-weight: 600; }
-      .hidden { display: none; }
     </style>
   </head>
   <body>
-    <header>
-      <h1>OpenRide — Cadastro de Motorista Soberano</h1>
-      <nav>
-        <a href="/map">Mapa Vivo</a>
-        <a href="/book">Agendar Corrida</a>
-        <a href="/cadastro" class="active">Cadastrar Motorista</a>
-        <a href="/meu-painel">Meu Painel</a>
-      </nav>
+    <header class="or-header">
+      <div class="or-header-inner">
+        <a href="/" class="or-brand" aria-label="OpenRide Página Inicial">
+          <svg class="or-brand-logo" viewBox="0 0 64 64" aria-hidden="true">
+            <rect width="64" height="64" rx="16" fill="#0e1525" stroke="rgba(148,163,184,0.28)" stroke-width="2" />
+            <path d="M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z" fill="#070b14" stroke="#10b981" stroke-width="3.2" />
+            <path d="M23 39C23 28 41 36 41 25" fill="none" stroke="#38bdf8" stroke-width="3.2" stroke-linecap="round" />
+            <circle cx="23" cy="39" r="3.8" fill="#10b981" />
+            <circle cx="41" cy="25" r="3.8" fill="#f59e0b" />
+          </svg>
+          <span class="or-brand-text">
+            <span class="or-brand-name">OpenRide</span>
+            <span class="or-brand-sub">Cadastro de Motorista</span>
+          </span>
+        </a>
+
+        <div class="or-header-right">
+          <nav class="or-nav" id="orMainNav" aria-label="Navegação principal">
+            <a href="/">Início</a>
+            <a href="/book">Agendar Corrida</a>
+            <a href="/map">Mapa Vivo</a>
+            <a href="/cadastro" class="highlight active">Sou Motorista</a>
+            <a href="/meu-painel">Meu Painel</a>
+            <a href="/apoiar" id="navSupportLink" class="hidden support-nav">♥ Apoiar</a>
+          </nav>
+
+          <div class="theme-toggle" role="radiogroup" aria-label="Tema da interface">
+            <button type="button" class="theme-toggle-option" data-theme="light" role="radio" aria-checked="false">☀ Claro</button>
+            <button type="button" class="theme-toggle-option active" data-theme="dark" role="radio" aria-checked="true">🌙 Escuro</button>
+            <button type="button" class="theme-toggle-option" data-theme="system" role="radio" aria-checked="false">Auto</button>
+          </div>
+
+          <button type="button" class="or-menu-btn" aria-label="Abrir menu" aria-expanded="false" aria-controls="orMainNav">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <line x1="3" y1="6" x2="21" y2="6" />
+              <line x1="3" y1="12" x2="21" y2="12" />
+              <line x1="3" y1="18" x2="21" y2="18" />
+            </svg>
+          </button>
+        </div>
+      </div>
     </header>
 
-    <main>
-      <section class="card">
+    <main class="or-main or-main--narrow">
+      <section class="card card--trust">
         <span class="pill">0% Taxa de Plataforma · Sessão Privada (Cookie HttpOnly)</span>
-        <h2 style="margin-top:10px;">Crie seu Agente A2A Particular</h2>
+        <h2 style="margin-top:10px;font-size:1.3rem;">Crie seu Agente A2A Particular</h2>
         <p class="muted" style="margin:0;">
           Cada motorista tem login próprio, senha com hash <code>scrypt</code>, sessão isolada no seu navegador (Cookie <code>HttpOnly; SameSite=Strict</code>) e política de preços sob seu controle total. Nenhuma chave de API paga é necessária.
         </p>
-        <p class="muted" style="margin:8px 0 0;padding-top:8px;border-top:1px dashed var(--border);">
-          <strong>Aviso transparente:</strong> o OpenRide é uma ferramenta aberta de agendamento direto (taxa <strong>R$ 0,00</strong>). Por padrão, corridas usam o modo <strong>Pagar no Embarque</strong> (zero custódia e sem estorno), podendo ativar estorno automático via sua própria API Pix no painel. O transporte é combinado diretamente entre motorista particular e passageiro.
-        </p>
+
+        <div class="signup-steps" aria-label="Etapas do cadastro">
+          <div class="signup-step-pill"><span>ETAPA 01</span>Conta Privada</div>
+          <div class="signup-step-pill"><span>ETAPA 02</span>Região Base</div>
+          <div class="signup-step-pill"><span>ETAPA 03</span>Suas Tarifas</div>
+          <div class="signup-step-pill"><span>ETAPA 04</span>Pix &amp; CNH EAR</div>
+        </div>
+
+        <div class="notice-box" style="margin-top:14px;">
+          <strong style="color:var(--text);">Aviso transparente:</strong> o OpenRide é uma ferramenta aberta de agendamento direto (taxa <strong>R$ 0,00</strong>). Por padrão, corridas usam o modo <strong>Pagar no Embarque</strong> (zero custódia e sem estorno), podendo ativar estorno automático via sua própria API Pix no painel. O transporte é combinado diretamente entre motorista particular e passageiro.
+        </div>
       </section>
 
-      <form class="card" id="registerForm">
-        <div id="kycInfoBanner" class="hidden" style="margin-bottom:14px;padding:10px 12px;border-radius:10px;border:1px solid #38bdf8;background:#0d1833;font-size:0.86rem;">
-          <strong>Verificação Obrigatória de CNH + EAR:</strong> após criar sua conta, você enviará o PDF oficial da <strong>CNH Digital (CDT)</strong> no seu painel. Seu perfil só fica visível para passageiros após a confirmação do <strong>EAR</strong> — e o arquivo da CNH é apagado do disco logo após a verificação (LGPD).
+      <form class="card card--elevated" id="registerForm">
+        <div id="kycInfoBanner" class="hidden" style="margin-bottom:14px;padding:12px 14px;border-radius:12px;border:1px solid var(--accent);background:var(--accent-soft);font-size:0.86rem;">
+          <strong>🛡️ Verificação Obrigatória de CNH + EAR:</strong> após criar sua conta, você enviará o PDF oficial da <strong>CNH Digital (CDT)</strong> no seu painel. Seu perfil só fica visível para passageiros após a confirmação do <strong>EAR</strong> — e o arquivo da CNH é apagado do disco logo após a verificação (LGPD).
         </div>
 
         <div id="inviteCodeWrap" class="hidden" style="margin-bottom:12px;">
@@ -197,12 +167,12 @@
           </div>
         </div>
 
-        <h2 style="margin-top:18px;">2. Cidade / Região Base (Endereço, CEP, lat/lng ou link Google Maps)</h2>
+        <h2 style="margin-top:22px;">2. Cidade / Região Base (Endereço, CEP, lat/lng ou link Google Maps)</h2>
         <label for="baseQuery">Digite sua cidade, endereço, CEP, lat/lng ou cole um link do Google Maps</label>
         <div class="search-row">
-          <input id="baseQuery" placeholder="Ex.: Avenida Paulista, São Paulo, SP · ou -23.5614, -46.6559 · ou link Google Maps" />
-          <button type="button" class="secondary" id="searchBaseBtn">Buscar</button>
-          <button type="button" class="secondary" id="openBaseMapsBtn" title="Abrir busca no Google Maps">Maps ↗</button>
+          <input id="baseQuery" placeholder="Ex.: Avenida Paulista, São Paulo, SP · ou -23.5614, -46.6559" />
+          <button type="button" class="secondary inline-btn" id="searchBaseBtn">Buscar</button>
+          <button type="button" class="secondary inline-btn" id="openBaseMapsBtn" title="Abrir busca no Google Maps">Maps ↗</button>
         </div>
         <div id="baseSuggestions" class="suggestions"></div>
         <div id="baseResolved" class="muted" style="margin-top:6px;"></div>
@@ -230,7 +200,7 @@
         <input id="baseLat" type="hidden" />
         <input id="baseLng" type="hidden" />
 
-        <h2 style="margin-top:18px;">3. Suas Regras Econômicas (100% para você)</h2>
+        <h2 style="margin-top:22px;">3. Suas Regras Econômicas (100% para você)</h2>
         <div class="grid-2">
           <div>
             <label for="pricePerKm">Preço por km (R$)</label>
@@ -250,10 +220,15 @@
           </div>
         </div>
 
-        <h2 style="margin-top:18px;">4. Recebimento Pix Direto (Privado · Opcional)</h2>
+        <div class="margin-preview" id="netMarginPreview">
+          <span><strong>Margem líquida estimada por km:</strong> <span class="tabular" id="marginPerKmVal" style="color:var(--green);font-weight:800;">R$ 2,40/km</span></span>
+          <span class="pill" style="font-size:0.72rem;">Taxa plataforma: R$ 0,00</span>
+        </div>
+
+        <h2 style="margin-top:22px;">4. Recebimento Pix Direto (Privado · Opcional)</h2>
         <label for="pixKey">Chave Pix (opcional — NUNCA exibida no diretório nem no AgentCard)</label>
         <input id="pixKey" maxlength="120" placeholder="Chave aleatória EVP, e-mail ou telefone (pode configurar depois)" />
-        <div class="muted" style="margin-top:4px;">
+        <div class="muted" style="margin-top:4px;font-size:0.82rem;">
           Usada somente para gerar o código <strong>Pix Copia e Cola</strong> oficial do Banco Central quando uma corrida for confirmada.
         </div>
 
@@ -270,7 +245,7 @@
           <span>Manter conectado neste dispositivo por 30 dias (Cookie HttpOnly)</span>
         </label>
 
-        <button type="submit" class="green" id="submitBtn">Criar Minha Conta &amp; Ativar Agente A2A</button>
+        <button type="submit" class="green" id="submitBtn">Criar Minha Conta &amp; Ativar Agente A2A →</button>
         <div id="formMsg" class="muted" style="margin-top:10px;"></div>
       </form>
     </main>
@@ -282,6 +257,17 @@
 
       let basePlace = null;
       let searchTimer = null;
+
+      function updateMarginPreview() {
+        const price = Number(document.getElementById("pricePerKm").value || 0);
+        const cost = Number(document.getElementById("operatingCost").value || 0);
+        const net = Math.max(0, price - cost);
+        document.getElementById("marginPerKmVal").textContent =
+          `R$ ${net.toFixed(2).replace(".", ",")}/km`;
+      }
+      document.getElementById("pricePerKm").addEventListener("input", updateMarginPreview);
+      document.getElementById("operatingCost").addEventListener("input", updateMarginPreview);
+      updateMarginPreview();
 
       function setResolvedPlace(place) {
         basePlace = place;
@@ -370,7 +356,6 @@
           let city = document.getElementById("city").value.trim();
           let state = document.getElementById("state").value.trim().toUpperCase();
 
-          // If user typed city/query without clicking a suggestion, auto-geocode cleanly!
           if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
             const query = document.getElementById("baseQuery").value.trim() || `${city} ${state}`.trim();
             const found = await searchBasePlaces(query);
@@ -424,6 +409,7 @@
             data.verificationStatus === "PENDING_DOCUMENTS"
               ? `Conta criada (${data.driver.driverId})! Redirecionando ao seu painel para enviar a CNH Digital com EAR...`
               : `Conta criada! Agente ${data.driver.driverId} publicado no Diretório Federado A2A. Redirecionando para o seu painel...`;
+          if (window.openrideToast) window.openrideToast("Conta de motorista criada com sucesso!", "success");
           setTimeout(() => {
             window.location.href = "/meu-painel";
           }, 500);

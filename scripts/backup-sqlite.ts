@@ -12,6 +12,7 @@ export interface BackupSqliteOptions {
 export interface BackupSqliteResult {
   snapshotDir: string;
   backedUpFiles: Array<{ source: string; target: string; integrityOk: boolean }>;
+  backedUpPolicies: string[];
   prunedDirectories: string[];
 }
 
@@ -85,6 +86,27 @@ export function backupSqliteDatabases(options: BackupSqliteOptions): BackupSqlit
     }
   }
 
+  // Copy driver policies/*.json atomically into snapshot (NEVER copies kyc-vault/ per LGPD!)
+  const backedUpPolicies: string[] = [];
+  const policiesDir = path.join(options.dataDir, "policies");
+  if (fs.existsSync(policiesDir)) {
+    const policyFiles = fs
+      .readdirSync(policiesDir, { withFileTypes: true })
+      .filter((e) => e.isFile() && e.name.endsWith(".json") && !e.name.endsWith(".tmp"));
+    if (policyFiles.length > 0) {
+      const targetPoliciesDir = path.join(snapshotDir, "policies");
+      fs.mkdirSync(targetPoliciesDir, { recursive: true });
+      for (const entry of policyFiles) {
+        const src = path.join(policiesDir, entry.name);
+        const dst = path.join(targetPoliciesDir, entry.name);
+        const tmp = `${dst}.tmp`;
+        fs.copyFileSync(src, tmp);
+        fs.renameSync(tmp, dst);
+        backedUpPolicies.push(dst);
+      }
+    }
+  }
+
   // Prune old daily snapshot folders beyond retentionDays
   const prunedDirectories: string[] = [];
   const cutoffMs = now.getTime() - retentionDays * 24 * 3_600_000;
@@ -100,7 +122,7 @@ export function backupSqliteDatabases(options: BackupSqliteOptions): BackupSqlit
     }
   }
 
-  return { snapshotDir, backedUpFiles, prunedDirectories };
+  return { snapshotDir, backedUpFiles, backedUpPolicies, prunedDirectories };
 }
 
 const isDirectEntry =
@@ -118,7 +140,7 @@ if (isDirectEntry) {
 
   const result = backupSqliteDatabases({ dataDir, retentionDays });
   console.log(
-    `[OpenRide Backup] ${result.backedUpFiles.length} banco(s) SQLite salvos atomicamente em ${result.snapshotDir} (PRAGMA integrity_check=ok).`,
+    `[OpenRide Backup] ${result.backedUpFiles.length} banco(s) SQLite e ${result.backedUpPolicies.length} política(s) salvos atomicamente em ${result.snapshotDir} (PRAGMA integrity_check=ok).`,
   );
   if (result.prunedDirectories.length > 0) {
     console.log(`[OpenRide Backup] ${result.prunedDirectories.length} pasta(s) antiga(s) removida(s).`);

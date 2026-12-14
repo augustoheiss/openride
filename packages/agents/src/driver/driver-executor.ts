@@ -20,6 +20,7 @@ import {
   type RejectionCode,
   type RideBookingReceipt,
   type RideCancelCommand,
+  type RideCancellationReceipt,
   type RideConfirmCommand,
   type RideCounterOffer,
   type RideHandoffRequest,
@@ -60,10 +61,25 @@ export interface DriverAgentExecutorOptions {
 }
 
 export class DriverAgentExecutor implements AgentExecutor {
+  private static readonly MAX_RECEIPTS_CACHE = 1000;
   private readonly quotes = new Map<string, StoredQuote>();
   private readonly receiptsByIdempotency = new Map<string, RideBookingReceipt>();
 
   constructor(private readonly opts: DriverAgentExecutorOptions) {}
+
+  private pruneExpiredQuotesAndReceipts(nowMs: number = Date.now()): void {
+    const expiredCutoffMs = nowMs - 5 * 60_000;
+    for (const [quoteId, stored] of this.quotes.entries()) {
+      if (Date.parse(stored.offer.expiresAtIso) < expiredCutoffMs) {
+        this.quotes.delete(quoteId);
+      }
+    }
+    while (this.receiptsByIdempotency.size > DriverAgentExecutor.MAX_RECEIPTS_CACHE) {
+      const oldestKey = this.receiptsByIdempotency.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.receiptsByIdempotency.delete(oldestKey);
+    }
+  }
 
   private trace(
     phase: AgentTraceEvent["phase"],
@@ -332,6 +348,7 @@ export class DriverAgentExecutor implements AgentExecutor {
       },
     };
 
+    this.pruneExpiredQuotesAndReceipts();
     this.quotes.set(quoteId, {
       offer,
       request,
@@ -477,7 +494,7 @@ export class DriverAgentExecutor implements AgentExecutor {
     eventBus: ExecutionEventBus,
   ): Promise<void> {
     const stored = this.quotes.get(counter.quoteId);
-    if (!stored) {
+    if (!stored || counter.passengerId !== stored.request.passengerId) {
       this.publishRejection(ctx, eventBus, {
         kind: "openride.rejection",
         requestId: counter.quoteId,
@@ -591,15 +608,29 @@ export class DriverAgentExecutor implements AgentExecutor {
     ctx: RequestContext,
     eventBus: ExecutionEventBus,
   ): Promise<void> {
-    // Fast-path idempotency replay
+    this.pruneExpiredQuotesAndReceipts();
+
+    // Fast-path idempotency replay (bound strictly to the original passengerId)
     const existingReceipt = this.receiptsByIdempotency.get(cmd.idempotencyKey);
     if (existingReceipt) {
+      if (existingReceipt.passengerId !== cmd.passengerId) {
+        this.publishRejection(ctx, eventBus, {
+          kind: "openride.rejection",
+          requestId: cmd.quoteId,
+          providerDriverId: this.opts.policy.driverId,
+          code: "INVALID_ACTION",
+          reason: `Idempotency key '${cmd.idempotencyKey}' already belongs to another passenger.`,
+          attemptedHandoffPeers: [],
+          llmTokensUsed: 0,
+        });
+        return;
+      }
       this.publishReceipt(ctx, eventBus, existingReceipt);
       return;
     }
 
     const stored = this.quotes.get(cmd.quoteId);
-    if (!stored) {
+    if (!stored || cmd.passengerId !== stored.request.passengerId) {
       this.publishRejection(ctx, eventBus, {
         kind: "openride.rejection",
         requestId: cmd.quoteId,
@@ -638,7 +669,7 @@ export class DriverAgentExecutor implements AgentExecutor {
       return;
     }
 
-    // Optional AP2 Cryptographic Payment Mandate Verification (Ed25519 JWS + Anti-Replay)
+    // Optional AP2 Cryptographic Payment Mandate Verification (Ed25519 JWS; consumed only after holdSlot succeeds!)
     let mandateVerification: MandateVerificationSummary | undefined;
     if (cmd.paymentMandateJws) {
       if (!cmd.passengerPublicKeyJwk) {
@@ -666,23 +697,6 @@ export class DriverAgentExecutor implements AgentExecutor {
           },
         );
 
-        const consumed = this.opts.ledger.tryConsumeMandate(
-          verified.mandateId,
-          cmd.idempotencyKey,
-        );
-        if (!consumed.ok) {
-          this.publishRejection(ctx, eventBus, {
-            kind: "openride.rejection",
-            requestId: stored.request.requestId,
-            providerDriverId: this.opts.policy.driverId,
-            code: consumed.code,
-            reason: consumed.reason,
-            attemptedHandoffPeers: [],
-            llmTokensUsed: 0,
-          });
-          return;
-        }
-
         mandateVerification = {
           verified: true,
           protocol: verified.protocol,
@@ -690,6 +704,21 @@ export class DriverAgentExecutor implements AgentExecutor {
           mandateHash: verified.mandateHash,
           maxAmountCents: verified.maxAmountCents,
         };
+
+        // Read-only replay check before holdSlot so replaying a consumed mandate on the same quote returns MANDATE_REPLAYED,
+        // while keeping atomic consumption strictly AFTER holdSlot succeeds so SLOT_CONFLICT never burns a fresh mandate.
+        if (this.opts.ledger.isMandateReplayed(mandateVerification.mandateId, cmd.idempotencyKey)) {
+          this.publishRejection(ctx, eventBus, {
+            kind: "openride.rejection",
+            requestId: stored.request.requestId,
+            providerDriverId: this.opts.policy.driverId,
+            code: "MANDATE_REPLAYED",
+            reason: `AP2 mandate '${mandateVerification.mandateId}' was already consumed under another booking`,
+            attemptedHandoffPeers: [],
+            llmTokensUsed: 0,
+          });
+          return;
+        }
       } catch (err) {
         const code: RejectionCode =
           err instanceof MandateVerificationError ? err.code : "MANDATE_INVALID";
@@ -727,6 +756,27 @@ export class DriverAgentExecutor implements AgentExecutor {
         llmTokensUsed: 0,
       });
       return;
+    }
+
+    // Consume AP2 mandate atomically only AFTER holdSlot succeeded so SLOT_CONFLICT never burns a valid mandate
+    if (mandateVerification) {
+      const consumed = this.opts.ledger.tryConsumeMandate(
+        mandateVerification.mandateId,
+        cmd.idempotencyKey,
+      );
+      if (!consumed.ok) {
+        await this.opts.mcpToolkit.releaseHold(cmd.quoteId);
+        this.publishRejection(ctx, eventBus, {
+          kind: "openride.rejection",
+          requestId: stored.request.requestId,
+          providerDriverId: this.opts.policy.driverId,
+          code: consumed.code,
+          reason: consumed.reason,
+          attemptedHandoffPeers: [],
+          llmTokensUsed: 0,
+        });
+        return;
+      }
     }
 
     const bookingId = `bk_${this.opts.policy.driverId}_${crypto.randomUUID().slice(0, 8)}`;
@@ -844,10 +894,77 @@ export class DriverAgentExecutor implements AgentExecutor {
     ctx: RequestContext,
     eventBus: ExecutionEventBus,
   ): Promise<void> {
-    const cancelled = this.opts.ledger.cancelBooking(
-      this.opts.policy.driverId,
-      cmd.bookingId,
-      cmd.passengerId,
+    const slot = this.opts.ledger.getBookingById(this.opts.policy.driverId, cmd.bookingId);
+    if (!slot || (cmd.actor === "passenger" && slot.passengerId !== cmd.passengerId)) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: cmd.bookingId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "INVALID_ACTION",
+        reason: `Booking '${cmd.bookingId}' not found for passenger '${cmd.passengerId}'.`,
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
+    const began = this.opts.ledger.beginBookingCancellation({
+      driverId: this.opts.policy.driverId,
+      bookingId: cmd.bookingId,
+      actor: cmd.actor,
+      reason: cmd.reason,
+      policy: this.opts.policy.cancellationPolicy,
+    });
+
+    if (!began.ok) {
+      const code: RejectionCode =
+        began.code === "BOOKING_ALREADY_COMPLETED" ||
+        began.code === "RIDE_ALREADY_STARTED" ||
+        began.code === "RIDE_ALREADY_ENDED"
+          ? began.code
+          : "INVALID_ACTION";
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: cmd.bookingId,
+        providerDriverId: this.opts.policy.driverId,
+        code,
+        reason: began.reason,
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
+    const receipt: RideCancellationReceipt = {
+      kind: "openride.cancellation_receipt",
+      bookingId: cmd.bookingId,
+      providerDriverId: this.opts.policy.driverId,
+      cancelledBy: cmd.actor,
+      cancelledAtIso: began.settlement.cancelledAtIso ?? new Date().toISOString(),
+      reason: cmd.reason,
+      paymentStatus: began.settlement.paymentStatus,
+      refundRequired: began.needsPixApiRefund,
+      refundAmountCents: began.refundCents,
+      retainedAmountCents: began.retainedCents,
+      refundPercent: began.refundPercent,
+      refundId: began.refundId,
+      endToEndId: began.endToEndId,
+      explanation: began.explanation,
+    };
+
+    eventBus.publish(
+      AgentEvent.artifactUpdate({
+        taskId: ctx.taskId,
+        contextId: ctx.contextId,
+        artifact: createOpenRideArtifact(
+          "openride-cancellation-receipt",
+          `Cancelled booking ${receipt.bookingId}`,
+          receipt,
+        ),
+        append: false,
+        lastChunk: true,
+        metadata: undefined,
+      }),
     );
 
     eventBus.publish(
@@ -855,13 +972,11 @@ export class DriverAgentExecutor implements AgentExecutor {
         taskId: ctx.taskId,
         contextId: ctx.contextId,
         status: {
-          state: cancelled ? TaskState.TASK_STATE_CANCELED : TaskState.TASK_STATE_REJECTED,
+          state: TaskState.TASK_STATE_CANCELED,
           message: createOpenRideMessage({
             role: Role.ROLE_AGENT,
-            data: { cancelled, bookingId: cmd.bookingId, reason: cmd.reason },
-            textSummary: cancelled
-              ? `Booking ${cmd.bookingId} cancelled.`
-              : `Booking ${cmd.bookingId} not found for passenger ${cmd.passengerId}.`,
+            data: receipt,
+            textSummary: receipt.explanation,
             contextId: ctx.contextId,
             taskId: ctx.taskId,
           }),

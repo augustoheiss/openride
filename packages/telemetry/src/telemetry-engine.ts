@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { cellToBoundary, gridDisk, latLngToCell } from "h3-js";
+import { cellToBoundary, cellToLatLng, gridDisk, latLngToCell } from "h3-js";
 import { GeoPointSchema, VehicleClassSchema, type GeoPoint } from "@openride/protocol";
 import { z } from "zod";
 import {
@@ -12,6 +12,16 @@ import {
 import { matchPointToCorridor } from "./geometry.js";
 
 export const H3_DEFAULT_RESOLUTION = 9;
+
+export function snapToH3Center(
+  lat: number,
+  lng: number,
+  resolution: number = H3_DEFAULT_RESOLUTION,
+): { lat: number; lng: number; h3Cell: string } {
+  const h3Cell = latLngToCell(lat, lng, resolution);
+  const [centerLat, centerLng] = cellToLatLng(h3Cell);
+  return { lat: centerLat, lng: centerLng, h3Cell };
+}
 
 export const VehiclePingSchema = GeoPointSchema.extend({
   /** Rotating anonymous session ID — never CPF, plate, or permanent civil identity */
@@ -94,6 +104,8 @@ export interface TelemetryEngineOptions {
   /** Deduplication window per (corridor, ephemeralId) so stopped cars aren't double-counted (default 10 min) */
   passDedupWindowMs?: number;
   h3Resolution?: number;
+  /** Cap on simultaneous active vehicle pings retained in RAM (default 2000) */
+  maxActivePings?: number;
 }
 
 function getBrtDayKey(nowMs: number): string {
@@ -117,6 +129,7 @@ export class TelemetryEngine {
   private readonly pingTtlMs: number;
   private readonly passDedupWindowMs: number;
   private readonly h3Resolution: number;
+  private readonly maxActivePings: number;
   private readonly activePings = new Map<string, ActivePingRecord>();
 
   constructor(options: TelemetryEngineOptions = {}) {
@@ -136,6 +149,7 @@ export class TelemetryEngine {
     this.pingTtlMs = options.pingTtlMs ?? 60_000;
     this.passDedupWindowMs = options.passDedupWindowMs ?? 10 * 60_000;
     this.h3Resolution = options.h3Resolution ?? H3_DEFAULT_RESOLUTION;
+    this.maxActivePings = options.maxActivePings ?? 2000;
 
     this.initSchema();
   }
@@ -181,6 +195,9 @@ export class TelemetryEngine {
   ingestPing(rawPing: unknown, nowMs: number = Date.now()): ActiveVehicleView {
     const ping = VehiclePingSchema.parse(rawPing);
     this.pruneExpired(nowMs);
+    if (!this.activePings.has(ping.ephemeralId) && this.activePings.size >= this.maxActivePings) {
+      throw new Error(`Telemetry active ping capacity exceeded (${this.maxActivePings})`);
+    }
 
     const h3Cell = latLngToCell(ping.lat, ping.lng, this.h3Resolution);
     const match = matchPointToCorridor(
@@ -473,6 +490,10 @@ export class TelemetryEngine {
       corridor,
       directionLabel: match?.directionLabel ?? null,
     };
+  }
+
+  removeVehicle(ephemeralId: string): boolean {
+    return this.activePings.delete(ephemeralId);
   }
 
   getCorridors(): readonly CorridorDefinition[] {

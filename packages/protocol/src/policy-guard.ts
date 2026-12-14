@@ -130,6 +130,60 @@ export interface PolicyEvaluationResult {
   violations: Array<{ code: RejectionCode; reason: string }>;
 }
 
+const SHORT_WEEKDAY_TO_INDEX: Readonly<Record<string, number>> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
+
+const ISO_EXPLICIT_OFFSET_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?([+-]\d{2}:\d{2})$/;
+
+function resolveDayAndHour(
+  scheduledAtIso: string,
+  date: Date,
+  timezone?: string,
+): { day: number; hour: number } {
+  if (timezone) {
+    try {
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: timezone,
+        weekday: "short",
+        hour: "2-digit",
+        hourCycle: "h23",
+      }).formatToParts(date);
+      const weekdayStr = parts.find((p) => p.type === "weekday")?.value;
+      const hourStr = parts.find((p) => p.type === "hour")?.value;
+      const day = weekdayStr ? SHORT_WEEKDAY_TO_INDEX[weekdayStr] : undefined;
+      const hour = hourStr !== undefined ? Number(hourStr) : Number.NaN;
+      if (day !== undefined && Number.isFinite(hour)) {
+        return { day, hour: hour === 24 ? 0 : hour };
+      }
+    } catch {
+      // Invalid IANA timezone string: fall through to explicit offset / UTC
+    }
+  }
+
+  const offsetMatch = ISO_EXPLICIT_OFFSET_RE.exec(scheduledAtIso.trim());
+  if (offsetMatch) {
+    const offset = offsetMatch[6]!;
+    if (offset !== "+00:00" && offset !== "-00:00") {
+      const year = Number(offsetMatch[1]);
+      const month = Number(offsetMatch[2]);
+      const dayOfMonth = Number(offsetMatch[3]);
+      const localHour = Number(offsetMatch[4]);
+      const day = new Date(Date.UTC(year, month - 1, dayOfMonth)).getUTCDay();
+      return { day, hour: localHour };
+    }
+  }
+
+  return { day: date.getUTCDay(), hour: date.getUTCHours() };
+}
+
 export function isWithinWorkingHours(scheduledAtIso: string, policy: DriverPolicy): boolean {
   if (policy.workingHours.length === 0) {
     return true;
@@ -138,8 +192,7 @@ export function isWithinWorkingHours(scheduledAtIso: string, policy: DriverPolic
   if (Number.isNaN(date.getTime())) {
     return false;
   }
-  const day = date.getUTCDay();
-  const hour = date.getUTCHours();
+  const { day, hour } = resolveDayAndHour(scheduledAtIso, date, policy.timezone);
   return policy.workingHours.some(
     (w) => w.dayOfWeek === day && hour >= w.startHour && hour < w.endHour,
   );

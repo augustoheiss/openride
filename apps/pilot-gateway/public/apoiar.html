@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="pt-BR" data-theme="dark" data-resolved-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#070b14" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>OpenRide — Apoie o Projeto (Pix Voluntário)</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23070b14'/%3E%3Cpath d='M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z' fill='%230e1525' stroke='%2310b981' stroke-width='3.5'/%3E%3Cpath d='M23 39C23 28 41 36 41 25' fill='none' stroke='%2338bdf8' stroke-width='3.5' stroke-linecap='round'/%3E%3Ccircle cx='23' cy='39' r='4' fill='%2310b981'/%3E%3Ccircle cx='41' cy='25' r='4' fill='%23f59e0b'/%3E%3C/svg%3E"
+    />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("openride_theme") || "dark";
+          var r =
+            t === "system"
+              ? window.matchMedia("(prefers-color-scheme: light)").matches
+                ? "light"
+                : "dark"
+              : t;
+          document.documentElement.setAttribute("data-theme", t);
+          document.documentElement.setAttribute("data-resolved-theme", r);
+        } catch (e) {}
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+    />
+    <link rel="stylesheet" href="/assets/openride-ui.css" />
+    <script src="/assets/openride-ui.js"></script>
+    <style>
+      .amount-grid {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 12px 0;
+      }
+      .custom-row {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        align-items: center;
+        margin-top: 8px;
+      }
+      .custom-row input[type="number"] {
+        width: 170px;
+      }
+      .custom-row button {
+        width: auto;
+        margin-top: 0;
+      }
+      .pix-layout {
+        display: grid;
+        grid-template-columns: 260px minmax(0, 1fr);
+        gap: 18px;
+        align-items: start;
+        margin-top: 14px;
+      }
+      @media (max-width: 680px) {
+        .pix-layout {
+          grid-template-columns: 1fr;
+        }
+      }
+      .field-label {
+        display: block;
+        font-size: 0.8rem;
+        color: var(--muted);
+        margin: 0 0 5px;
+        font-weight: 600;
+      }
+      .copy-row {
+        display: flex;
+        gap: 8px;
+        align-items: stretch;
+        flex-wrap: wrap;
+      }
+      .copy-row button {
+        width: auto;
+        margin-top: 0;
+      }
+      ul.impact-list {
+        margin: 10px 0 0;
+        padding-left: 18px;
+        color: var(--muted);
+        font-size: 0.88rem;
+      }
+      ul.impact-list li {
+        margin-bottom: 5px;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="or-header">
+      <div class="or-header-inner">
+        <a href="/" class="or-brand" aria-label="OpenRide Página Inicial">
+          <svg class="or-brand-logo" viewBox="0 0 64 64" aria-hidden="true">
+            <rect width="64" height="64" rx="16" fill="#0e1525" stroke="rgba(148,163,184,0.28)" stroke-width="2" />
+            <path d="M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z" fill="#070b14" stroke="#10b981" stroke-width="3.2" />
+            <path d="M23 39C23 28 41 36 41 25" fill="none" stroke="#38bdf8" stroke-width="3.2" stroke-linecap="round" />
+            <circle cx="23" cy="39" r="3.8" fill="#10b981" />
+            <circle cx="41" cy="25" r="3.8" fill="#f59e0b" />
+          </svg>
+          <span class="or-brand-text">
+            <span class="or-brand-name">OpenRide</span>
+            <span class="or-brand-sub">Apoie o Projeto</span>
+          </span>
+        </a>
+
+        <div class="or-header-right">
+          <nav class="or-nav" id="orMainNav" aria-label="Navegação principal">
+            <a href="/">Início</a>
+            <a href="/book">Agendar Corrida</a>
+            <a href="/map">Mapa Vivo</a>
+            <a href="/cadastro" class="highlight">Sou Motorista</a>
+            <a href="/meu-painel">Meu Painel</a>
+            <a href="/apoiar" class="active support-nav">♥ Apoiar</a>
+          </nav>
+
+          <div class="theme-toggle" role="radiogroup" aria-label="Tema da interface">
+            <button type="button" class="theme-toggle-option" data-theme="light" role="radio" aria-checked="false">☀ Claro</button>
+            <button type="button" class="theme-toggle-option active" data-theme="dark" role="radio" aria-checked="true">🌙 Escuro</button>
+            <button type="button" class="theme-toggle-option" data-theme="system" role="radio" aria-checked="false">Auto</button>
+          </div>
+
+          <button type="button" class="or-menu-btn" aria-label="Abrir menu" aria-expanded="false" aria-controls="orMainNav">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <line x1="3" y1="6" x2="21" y2="6" />
+              <line x1="3" y1="12" x2="21" y2="12" />
+              <line x1="3" y1="18" x2="21" y2="18" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="or-main or-main--narrow">
+      <section class="card card--trust">
+        <span class="pill">Taxa de Plataforma nas Corridas: R$ 0,00 · Código Aberto</span>
+        <h2 style="margin-top:10px;font-size:1.25rem;">Ajude a manter e expandir o OpenRide para mais motoristas e passageiros</h2>
+        <p class="muted" style="margin:0;">
+          O OpenRide não cobra comissão de 25% a 40% sobre viagens — <strong>100% do valor da corrida vai direto para o motorista</strong>.
+          À medida que novos motoristas e clientes entram na rede, existem custos reais de infraestrutura e evolução técnica. Se o aplicativo está sendo útil para você, qualquer contribuição voluntária ajuda a manter o projeto vivo e crescendo:
+        </p>
+        <ul class="impact-list">
+          <li>Servidor em nuvem, domínio com HTTPS automático e backups diários seguros;</li>
+          <li>Servidores próprios de mapas e rotas (OSRM/Valhalla) para suportar mais carros simultâneos;</li>
+          <li>Novos recursos de segurança, handoff entre motoristas e integrações abertas A2A.</li>
+        </ul>
+        <div class="notice-voluntary">
+          <strong>100% voluntário — nunca obrigatório:</strong> contribuir não é necessário para dirigir nem para agendar corridas.
+          <strong>Atenção:</strong> NÃO use este Pix para pagar corridas — o pagamento de qualquer viagem deve ser feito diretamente ao motorista que realizou o transporte.
+        </div>
+      </section>
+
+      <section class="card hidden" id="disabledCard">
+        <h2>Canal de apoio não configurado nesta instância</h2>
+        <p class="muted" style="margin:0;">
+          O operador desta instância do OpenRide ainda não definiu <code>OPENRIDE_SUPPORT_PIX_KEY</code> no arquivo <code>.env</code>.
+        </p>
+      </section>
+
+      <section class="card card--elevated hidden" id="pixSupportCard">
+        <h2>Contribuir via Pix (Chave, QR Code ou Copia e Cola)</h2>
+        <div class="muted" id="recipientMeta">Carregando dados do Pix...</div>
+
+        <div class="amount-grid" id="amountChips">
+          <button type="button" class="chip selected" data-cents="">Valor livre</button>
+          <button type="button" class="chip" data-cents="500">R$ 5</button>
+          <button type="button" class="chip" data-cents="1000">R$ 10</button>
+          <button type="button" class="chip" data-cents="2000">R$ 20</button>
+          <button type="button" class="chip" data-cents="5000">R$ 50</button>
+        </div>
+
+        <div class="custom-row">
+          <label for="customAmountInput" class="muted" style="margin:0;font-size:0.84rem;">Outro valor (R$):</label>
+          <input id="customAmountInput" type="number" min="1" max="100000" step="1" placeholder="Ex.: 15" />
+          <button type="button" class="secondary" onclick="applyCustomAmount()">Atualizar QR Code</button>
+        </div>
+        <div id="amountMsg" style="margin-top:8px;"></div>
+
+        <div class="pix-layout">
+          <div class="qr-box">
+            <img id="qrImg" alt="QR Code Pix de Apoio Voluntário OpenRide" />
+            <div class="qr-caption" id="qrCaption">Escaneie no app do seu banco · Valor livre</div>
+          </div>
+
+          <div style="display:grid;gap:14px;">
+            <div>
+              <span class="field-label">Chave Pix (e-mail / chave do projeto)</span>
+              <div class="copy-row">
+                <div class="mono-box" id="pixKeyText">--</div>
+                <button type="button" class="green" onclick="copyText('pixKeyText', 'Chave Pix copiada!')">Copiar Chave Pix</button>
+              </div>
+            </div>
+
+            <div>
+              <span class="field-label">Pix Copia e Cola oficial (padrão Banco Central EMV / CRC16)</span>
+              <textarea class="mono-box" id="pixBrCodeText" readonly></textarea>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;">
+                <button type="button" onclick="copyText('pixBrCodeText', 'Pix Copia e Cola copiado!')">Copiar Pix Copia e Cola</button>
+                <span id="copyFeedback" class="status-ok"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/sw.js").catch(() => {});
+      }
+
+      async function loadSupportPix(amountCents) {
+        const msg = document.getElementById("amountMsg");
+        msg.className = "muted";
+        msg.textContent = "Gerando QR Code e Copia e Cola localmente...";
+
+        const query = amountCents ? `?amountCents=${encodeURIComponent(String(amountCents))}` : "";
+        const res = await fetch(`/api/public/support-pix${query}`, { cache: "no-store" });
+        const data = await res.json();
+
+        if (!res.ok) {
+          msg.className = "status-err";
+          msg.textContent = data.error || "Não foi possível gerar o Pix para esse valor.";
+          return;
+        }
+
+        if (!data.enabled) {
+          document.getElementById("disabledCard").classList.remove("hidden");
+          document.getElementById("pixSupportCard").classList.add("hidden");
+          return;
+        }
+
+        document.getElementById("disabledCard").classList.add("hidden");
+        document.getElementById("pixSupportCard").classList.remove("hidden");
+
+        document.getElementById("recipientMeta").textContent =
+          `Recebedor: ${data.recipientName} (${data.city}) · ${data.description}`;
+        document.getElementById("pixKeyText").textContent = data.pixKey;
+        document.getElementById("pixBrCodeText").value = data.pixBrCode;
+        document.getElementById("qrImg").src = data.qrSvgDataUri;
+        document.getElementById("qrCaption").textContent = data.amountBrl
+          ? `Escaneie no app do seu banco · ${data.amountBrl}`
+          : "Escaneie no app do seu banco · Valor livre";
+
+        msg.className = "status-ok";
+        msg.textContent = data.amountBrl
+          ? `QR Code e Copia e Cola prontos para ${data.amountBrl} (contribuição voluntária).`
+          : "QR Code e Copia e Cola prontos para valor livre — digite o valor que desejar no seu banco.";
+      }
+
+      document.querySelectorAll("#amountChips button.chip").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll("#amountChips button.chip").forEach((b) => b.classList.remove("selected"));
+          btn.classList.add("selected");
+          document.getElementById("customAmountInput").value = "";
+          const raw = btn.getAttribute("data-cents");
+          loadSupportPix(raw ? Number(raw) : undefined);
+        });
+      });
+
+      function applyCustomAmount() {
+        const input = document.getElementById("customAmountInput");
+        const val = Number(String(input.value).replace(",", "."));
+        const msg = document.getElementById("amountMsg");
+        if (!Number.isFinite(val) || val < 1 || val > 100000) {
+          msg.className = "status-err";
+          msg.textContent = "Informe um valor entre R$ 1,00 e R$ 100.000,00 (ou selecione Valor livre).";
+          return;
+        }
+        document.querySelectorAll("#amountChips button.chip").forEach((b) => b.classList.remove("selected"));
+        loadSupportPix(Math.round(val * 100));
+      }
+
+      async function copyText(elementId, successText) {
+        const el = document.getElementById(elementId);
+        const text = el.tagName === "TEXTAREA" || el.tagName === "INPUT" ? el.value : el.textContent;
+        const feedback = document.getElementById("copyFeedback");
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+          } else {
+            const tmp = document.createElement("textarea");
+            tmp.value = text;
+            document.body.appendChild(tmp);
+            tmp.select();
+            document.execCommand("copy");
+            document.body.removeChild(tmp);
+          }
+          feedback.className = "status-ok";
+          feedback.textContent = successText;
+          if (window.openrideToast) window.openrideToast(successText, "success");
+        } catch {
+          feedback.className = "status-err";
+          feedback.textContent = "Não foi possível copiar automaticamente — selecione e copie manualmente.";
+        }
+      }
+
+      loadSupportPix(undefined);
+    </script>
+  </body>
+</html>

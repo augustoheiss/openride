@@ -47,6 +47,35 @@ describe("Pix EMV BR Code (BCB Standard) & BrCodePixPaymentAdapter", () => {
     expect(verifyPixBrCodeCrc(tampered)).toBe(false);
   });
 
+  it("supports BCB open-value static Pix (omitting Tag 54) and clamps Tag 26 description <= 99 bytes", () => {
+    const openValuePayload = generatePixBrCode({
+      pixKey: "apoio@openride.dev",
+      merchantName: "OpenRide Projeto",
+      merchantCity: "São Paulo",
+      txid: "OPENRIDEAPOIO",
+      description: "Apoio voluntario para infraestrutura da comunidade OpenRide",
+    });
+
+    expect(openValuePayload.startsWith("000201")).toBe(true);
+    expect(openValuePayload).toContain("0118apoio@openride.dev");
+    expect(openValuePayload).not.toContain("530398654");
+    expect(openValuePayload).toContain("53039865802BR");
+    expect(openValuePayload).toContain("5916OPENRIDE PROJETO");
+    expect(openValuePayload).toContain("6009SAO PAULO");
+    expect(verifyPixBrCodeCrc(openValuePayload)).toBe(true);
+
+    // Long 36-char EVP key + long description must never overflow Tag 26 (> 99 bytes)
+    const longEvpPayload = generatePixBrCode({
+      pixKey: "00000000-0000-4000-8000-000000000099",
+      merchantName: "Cooperativa Teste",
+      merchantCity: "Sao Paulo",
+      amountCents: 1000,
+      description: "Descricao muito longa que ultrapassaria 99 bytes sem corte automatico",
+    });
+    expect(verifyPixBrCodeCrc(longEvpPayload)).toBe(true);
+    expect(longEvpPayload).toContain("540510.00");
+  });
+
   it("produces zero-commission direct Pix BR Code receipt via BrCodePixPaymentAdapter", async () => {
     const adapter = new BrCodePixPaymentAdapter((driverId) =>
       driverId === "driver-beta"

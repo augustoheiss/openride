@@ -1,0 +1,530 @@
+<!doctype html>
+<html lang="pt-BR" data-theme="dark" data-resolved-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OpenRide — Mobilidade Direta 0% Taxa · Segura Hoje, Nativa para Agentes Amanhã</title>
+    <meta
+      name="description"
+      content="Agendamento direto com motoristas verificados (CNH + EAR), preço fechado antes de embarcar, Pix direto 0% taxa e acompanhamento ao vivo — construído no protocolo aberto A2A + MCP."
+    />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="#070b14" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23070b14'/%3E%3Cpath d='M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z' fill='%230e1525' stroke='%2310b981' stroke-width='3.5'/%3E%3Cpath d='M23 39C23 28 41 36 41 25' fill='none' stroke='%2338bdf8' stroke-width='3.5' stroke-linecap='round'/%3E%3Ccircle cx='23' cy='39' r='4' fill='%2310b981'/%3E%3Ccircle cx='41' cy='25' r='4' fill='%23f59e0b'/%3E%3C/svg%3E"
+    />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("openride_theme") || "dark";
+          var r =
+            t === "system"
+              ? window.matchMedia("(prefers-color-scheme: light)").matches
+                ? "light"
+                : "dark"
+              : t;
+          document.documentElement.setAttribute("data-theme", t);
+          document.documentElement.setAttribute("data-resolved-theme", r);
+        } catch (e) {}
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+    />
+    <link rel="stylesheet" href="/assets/openride-ui.css" />
+    <script src="/assets/openride-ui.js"></script>
+  </head>
+  <body>
+    <header class="or-header">
+      <div class="or-header-inner">
+        <a href="/" class="or-brand" aria-label="OpenRide Página Inicial">
+          <svg class="or-brand-logo" viewBox="0 0 64 64" aria-hidden="true">
+            <rect width="64" height="64" rx="16" fill="#0e1525" stroke="rgba(148,163,184,0.28)" stroke-width="2" />
+            <path d="M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z" fill="#070b14" stroke="#10b981" stroke-width="3.2" />
+            <path d="M23 39C23 28 41 36 41 25" fill="none" stroke="#38bdf8" stroke-width="3.2" stroke-linecap="round" />
+            <circle cx="23" cy="39" r="3.8" fill="#10b981" />
+            <circle cx="41" cy="25" r="3.8" fill="#f59e0b" />
+          </svg>
+          <span class="or-brand-text">
+            <span class="or-brand-name">OpenRide</span>
+            <span class="or-brand-sub">Protocolo A2A · 0% Taxa</span>
+          </span>
+        </a>
+
+        <div class="or-header-right">
+          <nav class="or-nav" id="orMainNav" aria-label="Navegação principal">
+            <a href="/" class="active">Início</a>
+            <a href="/book">Agendar Corrida</a>
+            <a href="/map">Mapa Vivo</a>
+            <a href="/cadastro" class="highlight">Sou Motorista</a>
+            <a href="/meu-painel">Meu Painel</a>
+            <a href="/apoiar" id="navSupportLink" class="hidden support-nav">♥ Apoiar</a>
+          </nav>
+
+          <div class="theme-toggle" role="radiogroup" aria-label="Tema da interface">
+            <button type="button" class="theme-toggle-option" data-theme="light" role="radio" aria-checked="false" title="Tema claro">☀ Claro</button>
+            <button type="button" class="theme-toggle-option active" data-theme="dark" role="radio" aria-checked="true" title="Tema escuro">🌙 Escuro</button>
+            <button type="button" class="theme-toggle-option" data-theme="system" role="radio" aria-checked="false" title="Seguir sistema">Auto</button>
+          </div>
+
+          <button type="button" class="or-menu-btn" aria-label="Abrir menu" aria-expanded="false" aria-controls="orMainNav">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <line x1="3" y1="6" x2="21" y2="6" />
+              <line x1="3" y1="12" x2="21" y2="12" />
+              <line x1="3" y1="18" x2="21" y2="18" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="or-main">
+      <!-- HERO: Clareza imediata + ação prática + cartão Escudo de Viagem -->
+      <section class="or-hero">
+        <div class="or-hero-grid">
+          <div>
+            <div class="pill" id="heroModePill">
+              <span class="live-dot" aria-hidden="true"></span>
+              <span id="heroModeText">Rede OpenRide · Carregando status ao vivo...</span>
+            </div>
+
+            <h1 class="or-hero-title">
+              Viaje com motorista de confiança.
+              <span class="em-green">Taxa zero.</span>
+              Segurança em tempo real.
+            </h1>
+
+            <p class="or-hero-sub">
+              Agendamento direto com motoristas verificados (<strong>CNH + EAR</strong>), preço fechado antes de sair,
+              <strong>Pix direto no embarque</strong> e acompanhamento ao vivo da rota — construído no protocolo aberto
+              <strong>A2A + MCP</strong> para rodar hoje como app e amanhã integrado nativamente a agentes de IA.
+            </p>
+
+            <div class="or-hero-widget">
+              <div class="or-tabs" role="tablist" aria-label="Escolha seu perfil">
+                <button type="button" class="or-tab-btn active" id="tabPassengerBtn" role="tab" aria-selected="true" onclick="switchHeroTab('passenger')">
+                  Sou Passageiro
+                </button>
+                <button type="button" class="or-tab-btn" id="tabDriverBtn" role="tab" aria-selected="false" onclick="switchHeroTab('driver')">
+                  Sou Motorista (Simular Ganho)
+                </button>
+              </div>
+
+              <!-- Aba Passageiro -->
+              <form id="heroQuickForm" onsubmit="submitQuickRide(event)">
+                <div class="grid-2">
+                  <div>
+                    <label for="heroPickup" style="margin-top:4px;">De onde você sai?</label>
+                    <input id="heroPickup" placeholder="Ex.: Av. Paulista, 1578, São Paulo" autocomplete="off" />
+                  </div>
+                  <div>
+                    <label for="heroDropoff" style="margin-top:4px;">Para onde você vai?</label>
+                    <input id="heroDropoff" placeholder="Ex.: Aeroporto de Congonhas" autocomplete="off" />
+                  </div>
+                </div>
+                <div class="or-hero-actions">
+                  <button type="submit" class="green">Cotar minha viagem agora →</button>
+                  <a href="/map" class="btn secondary">Explorar Mapa Vivo H3</a>
+                </div>
+                <div class="muted" style="margin-top:10px;font-size:0.8rem;">
+                  ✓ Zero cobrança antecipada por padrão (Pagar no Embarque) · ✓ Sem surpresas de tarifa dinâmica oculta
+                </div>
+              </form>
+
+              <!-- Aba Motorista -->
+              <div id="heroDriverPane" class="hidden">
+                <div class="grid-2">
+                  <div>
+                    <label for="calcRidesPerDay" style="margin-top:4px;">Corridas particulares / dia: <strong id="calcRidesOut" class="tabular">8</strong></label>
+                    <input id="calcRidesPerDay" type="range" min="2" max="25" step="1" value="8" oninput="updateEarningsCalc()" />
+                  </div>
+                  <div>
+                    <label for="calcAvgFare" style="margin-top:4px;">Valor médio da corrida: <strong id="calcFareOut" class="tabular">R$ 35</strong></label>
+                    <input id="calcAvgFare" type="range" min="15" max="150" step="5" value="35" oninput="updateEarningsCalc()" />
+                  </div>
+                </div>
+                <div class="or-calc-result">
+                  <div>
+                    <div class="muted" style="font-size:0.76rem;">Você deixa de perder por mês (vs ~30% em apps)</div>
+                    <div class="or-calc-num" id="calcMonthlyExtra">+ R$ 2.184</div>
+                  </div>
+                  <div>
+                    <div class="muted" style="font-size:0.76rem;">Economia direta em 12 meses no seu bolso</div>
+                    <div class="or-calc-num" id="calcYearlyExtra">+ R$ 26.208</div>
+                  </div>
+                </div>
+                <div class="or-hero-actions">
+                  <a href="/cadastro" class="btn green">Criar meu Agente Motorista (0% Taxa) →</a>
+                  <a href="/meu-painel" class="btn secondary">Acessar Meu Painel</a>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Cartão Escudo de Viagem -->
+          <aside class="or-shield-card" aria-label="Prévia de segurança durante a viagem">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="pill">🛡️ Escudo de Viagem Ativo</span>
+              <span class="muted tabular" id="shieldTelemetryMeta" style="font-size:0.8rem;">-- veículos ativos · -- livres</span>
+            </div>
+
+            <div class="or-shield-route">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+                <div>
+                  <div style="font-size:0.76rem;color:var(--muted);font-weight:600;">CÓDIGO DE EMBARQUE</div>
+                  <div class="mono" style="font-size:1.15rem;font-weight:800;color:var(--green);">#A7F2</div>
+                </div>
+                <div style="text-align:right;">
+                  <div style="font-size:0.76rem;color:var(--muted);font-weight:600;">MOTORISTA VERIFICADO</div>
+                  <div style="font-size:0.9rem;font-weight:700;">CNH + EAR · Seguro APP</div>
+                </div>
+              </div>
+
+              <!-- Mini diagrama SVG da rota segura -->
+              <svg viewBox="0 0 360 88" width="100%" height="88" role="img" aria-label="Ilustração de rota monitorada do ponto A ao ponto B">
+                <rect x="0" y="0" width="360" height="88" rx="12" fill="rgba(16,185,129,0.06)" stroke="rgba(148,163,184,0.18)" />
+                <path d="M 38 62 C 110 62, 130 26, 200 26 C 260 26, 275 56, 322 44" fill="none" stroke="rgba(56,189,248,0.35)" stroke-width="6" stroke-linecap="round" />
+                <path d="M 38 62 C 110 62, 130 26, 200 26" fill="none" stroke="#10b981" stroke-width="5" stroke-linecap="round" />
+                <circle cx="38" cy="62" r="10" fill="#10b981" stroke="#ffffff" stroke-width="2.5" />
+                <text x="38" y="66" text-anchor="middle" font-size="11" font-weight="800" fill="#070b14">A</text>
+                <rect x="176" y="13" width="48" height="26" rx="13" fill="#0284c7" stroke="#7dd3fc" stroke-width="2" />
+                <path d="M188 29l2-5.5a2 2 0 0 1 1.9-1.3h16.2a2 2 0 0 1 1.9 1.3l2 5.5v3.2a1 1 0 0 1-1 1h-1.2a1 1 0 0 1-1-1v-.7h-17.6v.7a1 1 0 0 1-1 1H189a1 1 0 0 1-1-1V29zm3.4-1.5h17.2l-1.3-3.5h-14.6l-1.3 3.5z" fill="#ffffff" />
+                <circle cx="322" cy="44" r="10" fill="#f59e0b" stroke="#ffffff" stroke-width="2.5" />
+                <text x="322" y="48" text-anchor="middle" font-size="11" font-weight="800" fill="#070b14">B</text>
+              </svg>
+            </div>
+
+            <div class="or-shield-meta">
+              <div class="or-shield-stat">
+                <strong>R$ 0,00</strong>
+                <span>Taxa de plataforma</span>
+              </div>
+              <div class="or-shield-stat">
+                <strong>Ed25519</strong>
+                <span>Recibo AP2 assinado</span>
+              </div>
+              <div class="or-shield-stat">
+                <strong>60s TTL</strong>
+                <span>GPS só em RAM</span>
+              </div>
+            </div>
+
+            <div class="trust-badges-row" style="margin-top:0;">
+              <span class="trust-badge">✓ Rastreio ao vivo</span>
+              <span class="trust-badge">✓ Alerta WhatsApp</span>
+              <span class="trust-badge">✓ SOS 190/192</span>
+              <span class="trust-badge">✓ Pix no embarque</span>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- FAIXA DE PROVAS CONCRETAS -->
+      <section class="or-proof-grid" aria-label="Garantias estruturais do protocolo">
+        <div class="or-proof-card">
+          <div class="or-proof-val">R$ 0,00</div>
+          <h3>Taxa de intermediação</h3>
+          <p class="muted" style="margin:0;">100% do valor combinado vai direto para a conta Pix do motorista, via BR Code oficial do Banco Central.</p>
+        </div>
+        <div class="or-proof-card">
+          <div class="or-proof-val">CNH + EAR</div>
+          <h3>Cofre LGPD com expurgo</h3>
+          <p class="muted" style="margin:0;">Validação via CNH Digital (CDT / App Vio SERPRO) criptografada em AES-256-GCM e apagada do disco após aprovação.</p>
+        </div>
+        <div class="or-proof-card">
+          <div class="or-proof-val">0 tokens</div>
+          <h3>Preço previsível sem IA solta</h3>
+          <p class="muted" style="margin:0;">O fluxo padrão roda 100% determinístico com aritmética em centavos inteiros e PolicyGuard soberano.</p>
+        </div>
+        <div class="or-proof-card">
+          <div class="or-proof-val">Handoff A2A</div>
+          <h3>Sem ficar na mão</h3>
+          <p class="muted" style="margin:0;">Se o seu motorista estiver em outra viagem, o agente dele consulta colegas confiáveis verificados em paralelo.</p>
+        </div>
+      </section>
+
+      <!-- JORNADA DE SEGURANÇA DO CLIENTE -->
+      <section>
+        <div class="section-head">
+          <div>
+            <div class="section-eyebrow">Confiança do início ao desembarque</div>
+            <h2 class="section-title">Segurança que o cliente vê e sente em cada etapa</h2>
+          </div>
+          <a href="/book" class="cta-link">Simular agendamento →</a>
+        </div>
+
+        <div class="or-journey-grid">
+          <article class="or-step-card">
+            <span class="or-step-num">01 · ANTES DE EMBARCAR</span>
+            <h3>Identidade e CNH conferidas</h3>
+            <p class="muted" style="margin:0;">
+              No Modo Real, nenhum motorista entra no catálogo sem CNH válida com observação <strong>EAR</strong> (Exerce Atividade Remunerada) e verificação de validade automática.
+            </p>
+          </article>
+
+          <article class="or-step-card">
+            <span class="or-step-num">02 · NA CONFIRMAÇÃO</span>
+            <h3>Valor fechado + Recibo AP2</h3>
+            <p class="muted" style="margin:0;">
+              Você vê o trajeto completo no mapa antes de confirmar. Cada reserva gera um mandato criptográfico <strong>AP2 Ed25519</strong> auditável e Código de Embarque de 4 dígitos.
+            </p>
+          </article>
+
+          <article class="or-step-card">
+            <span class="or-step-num">03 · DURANTE A VIAGEM</span>
+            <h3>Central de Segurança ao vivo</h3>
+            <p class="muted" style="margin:0;">
+              Acompanhe o carro em tempo real no mapa, ative seu GPS privado no celular, compartilhe o status no WhatsApp com quem confia e acesse 190/192/180 em 1 toque.
+            </p>
+          </article>
+
+          <article class="or-step-card">
+            <span class="or-step-num">04 · PRIVACIDADE REAL</span>
+            <h3>GPS efêmero sem rastreamento</h3>
+            <p class="muted" style="margin:0;">
+              Posições ao vivo ficam apenas em RAM com expiração de 60 segundos — sem venda de histórico de deslocamento e com isolamento estrito por sessão.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <!-- HOJE APLICATIVO · AMANHÃ AGENTES -->
+      <section class="card card--elevated">
+        <div class="section-head" style="margin-bottom:16px;">
+          <div>
+            <div class="section-eyebrow">Arquitetura evolutiva</div>
+            <h2 class="section-title">Prático hoje no navegador. Pronto amanhã para o seu Agente Pessoal.</h2>
+          </div>
+          <span class="pill">A2A v1.0 + MCP</span>
+        </div>
+
+        <div class="or-flow-diagram" aria-label="Fluxo do protocolo OpenRide entre aplicativo, agentes e pagamento direto">
+          <svg viewBox="0 0 880 120" width="100%" height="120" style="min-width:640px;">
+            <rect x="8" y="20" width="190" height="78" rx="14" fill="rgba(56,189,248,0.1)" stroke="#38bdf8" stroke-width="1.5" />
+            <text x="103" y="48" text-anchor="middle" font-size="13" font-weight="800" fill="currentColor">Passageiro ou Agente IA</text>
+            <text x="103" y="68" text-anchor="middle" font-size="11" fill="#94a3b8">Web PWA · WhatsApp · A2A</text>
+            <text x="103" y="84" text-anchor="middle" font-size="10" fill="#38bdf8">Pedido natural ou estruturado</text>
+
+            <path d="M 204 59 L 244 59" stroke="#38bdf8" stroke-width="2" stroke-dasharray="4 3" />
+            <polygon points="244,54 254,59 244,64" fill="#38bdf8" />
+
+            <rect x="256" y="20" width="200" height="78" rx="14" fill="rgba(16,185,129,0.12)" stroke="#10b981" stroke-width="1.5" />
+            <text x="356" y="48" text-anchor="middle" font-size="13" font-weight="800" fill="currentColor">DriverAgent Soberano</text>
+            <text x="356" y="68" text-anchor="middle" font-size="11" fill="#94a3b8">PolicyGuard + Handoff DAG</text>
+            <text x="356" y="84" text-anchor="middle" font-size="10" fill="#10b981">Regras e agenda do motorista</text>
+
+            <path d="M 462 59 L 502 59" stroke="#10b981" stroke-width="2" stroke-dasharray="4 3" />
+            <polygon points="502,54 512,59 502,64" fill="#10b981" />
+
+            <rect x="514" y="20" width="180" height="78" rx="14" fill="rgba(245,158,11,0.1)" stroke="#f59e0b" stroke-width="1.5" />
+            <text x="604" y="48" text-anchor="middle" font-size="13" font-weight="800" fill="currentColor">Ferramentas MCP</text>
+            <text x="604" y="68" text-anchor="middle" font-size="11" fill="#94a3b8">OSRM · H3 · SQLite WAL</text>
+            <text x="604" y="84" text-anchor="middle" font-size="10" fill="#f59e0b">Anti-double-booking</text>
+
+            <path d="M 700 59 L 732 59" stroke="#10b981" stroke-width="2" />
+            <polygon points="732,54 742,59 732,64" fill="#10b981" />
+
+            <rect x="744" y="20" width="128" height="78" rx="14" fill="rgba(16,185,129,0.16)" stroke="#10b981" stroke-width="1.5" />
+            <text x="808" y="48" text-anchor="middle" font-size="13" font-weight="800" fill="currentColor">Pix Direto</text>
+            <text x="808" y="68" text-anchor="middle" font-size="11" fill="#94a3b8">EMV BCB Oficial</text>
+            <text x="808" y="84" text-anchor="middle" font-size="10" fill="#10b981">Taxa R$ 0,00</text>
+          </svg>
+        </div>
+
+        <div class="or-bento-grid" style="margin-top:14px;">
+          <div class="xray-box" style="padding:14px;">
+            <h3>1. Hoje: PWA sem fricção</h3>
+            <p class="muted" style="margin:0;">Passageiros agendam em segundos pelo navegador ou WhatsApp; motoristas gerenciam preços, colegas e GPS ao vivo no painel.</p>
+          </div>
+          <div class="xray-box" style="padding:14px;">
+            <h3>2. Amanhã: Integração via Agentes</h3>
+            <p class="muted" style="margin:0;">Cada motorista expõe um <code>/.well-known/agent-card.json</code> padrão A2A v1.0 para negociar horários com o assistente pessoal do cliente.</p>
+          </div>
+          <div class="xray-box" style="padding:14px;">
+            <h3>3. Código Aberto &amp; Auditável</h3>
+            <p class="muted" style="margin:0;">Licença Apache-2.0, sem lock-in de intermediário e com busca geoespacial gratuita (OpenStreetMap + OSRM + Uber H3).</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- MOTORISTAS NA REDE AGORA -->
+      <section>
+        <div class="section-head">
+          <div>
+            <div class="section-eyebrow">Rede verificada ao vivo</div>
+            <h2 class="section-title">Motoristas disponíveis nesta instância</h2>
+          </div>
+          <a href="/map" class="cta-link" style="background:var(--accent-strong);border-color:var(--accent);">Abrir Mapa Vivo →</a>
+        </div>
+        <div id="homeDriversGrid" class="or-drivers-grid">
+          <div class="card muted">Consultando motoristas ativos no Diretório Federado A2A...</div>
+        </div>
+      </section>
+
+      <!-- CTA FINAL -->
+      <section class="card card--trust" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:16px;">
+        <div>
+          <h2 style="margin:0 0 4px;">Pronto para rodar ou agendar sem pagar 30% de taxa?</h2>
+          <p class="muted" style="margin:0;">Comece agora como passageiro ou ative seu próprio agente de motorista em menos de 2 minutos.</p>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+          <a href="/book" class="btn green" style="width:auto;margin-top:0;">Agendar Corrida</a>
+          <a href="/cadastro" class="btn secondary" style="width:auto;margin-top:0;">Cadastrar como Motorista</a>
+        </div>
+      </section>
+    </main>
+
+    <footer class="or-footer">
+      <div class="or-footer-inner">
+        <div style="max-width:520px;">
+          <strong style="color:var(--text);">OpenRide Protocol</strong> · Licença Apache-2.0
+          <p style="margin:6px 0 0;">
+            Software aberto de agendamento direto e interoperabilidade A2A + MCP (taxa de plataforma R$ 0,00). O transporte, o valor combinado e o pagamento Pix acontecem diretamente entre passageiro e motorista particular habilitado.
+          </p>
+        </div>
+        <div class="or-footer-links">
+          <a href="/book">Agendar Corrida</a>
+          <a href="/map">Mapa Vivo</a>
+          <a href="/cadastro">Cadastrar Motorista</a>
+          <a href="/meu-painel">Meu Painel</a>
+          <a href="/admin/verificacao">Revisor CNH/EAR</a>
+          <a href="/apoiar" id="footerSupportLink" class="hidden">♥ Apoiar Projeto</a>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/sw.js").catch(() => {});
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function switchHeroTab(tab) {
+        const isPax = tab === "passenger";
+        document.getElementById("tabPassengerBtn").classList.toggle("active", isPax);
+        document.getElementById("tabDriverBtn").classList.toggle("active", !isPax);
+        document.getElementById("tabPassengerBtn").setAttribute("aria-selected", isPax ? "true" : "false");
+        document.getElementById("tabDriverBtn").setAttribute("aria-selected", !isPax ? "true" : "false");
+        document.getElementById("heroQuickForm").classList.toggle("hidden", !isPax);
+        document.getElementById("heroDriverPane").classList.toggle("hidden", isPax);
+      }
+
+      function submitQuickRide(e) {
+        e.preventDefault();
+        const pickup = document.getElementById("heroPickup").value.trim();
+        const dropoff = document.getElementById("heroDropoff").value.trim();
+        const qs = new URLSearchParams();
+        if (pickup) qs.set("pickup", pickup);
+        if (dropoff) qs.set("dropoff", dropoff);
+        const query = qs.toString();
+        window.location.href = query ? `/book?${query}` : "/book";
+      }
+
+      function formatIntBrl(num) {
+        return Math.round(num).toLocaleString("pt-BR");
+      }
+
+      function updateEarningsCalc() {
+        const rides = Number(document.getElementById("calcRidesPerDay").value || 8);
+        const avgFare = Number(document.getElementById("calcAvgFare").value || 35);
+        document.getElementById("calcRidesOut").textContent = String(rides);
+        document.getElementById("calcFareOut").textContent = `R$ ${avgFare}`;
+        // 26 working days/month, comparing 30% platform take vs 0% OpenRide
+        const monthlyExtra = rides * avgFare * 26 * 0.3;
+        const yearlyExtra = monthlyExtra * 12;
+        document.getElementById("calcMonthlyExtra").textContent = `+ R$ ${formatIntBrl(monthlyExtra)}`;
+        document.getElementById("calcYearlyExtra").textContent = `+ R$ ${formatIntBrl(yearlyExtra)}`;
+      }
+
+      async function loadHomeLive() {
+        try {
+          const [cfgRes, snapRes, drvRes] = await Promise.all([
+            fetch("/api/public/config"),
+            fetch("/api/telemetry/snapshot"),
+            fetch("/api/public/drivers"),
+          ]);
+          const cfg = await cfgRes.json();
+          const snap = await snapRes.json();
+          const drvData = await drvRes.json();
+
+          if (cfg.supportPixEnabled) {
+            document.getElementById("footerSupportLink").classList.remove("hidden");
+          }
+
+          const pill = document.getElementById("heroModePill");
+          const pillText = document.getElementById("heroModeText");
+          if (cfg.mode === "real") {
+            pill.className = "pill";
+            pillText.textContent = "MODO REAL ATIVO · CNH + EAR Obrigatória · Taxa R$ 0,00";
+          } else {
+            pill.className = "pill demo";
+            pillText.textContent = "AMBIENTE DEMO INTERATIVO · Taxa Plataforma R$ 0,00";
+          }
+
+          const active = snap?.totals?.activeVehicles ?? 0;
+          const avail = snap?.totals?.availableVehicles ?? 0;
+          document.getElementById("shieldTelemetryMeta").textContent =
+            `${active} ativo(s) agora · ${avail} livre(s)`;
+
+          const grid = document.getElementById("homeDriversGrid");
+          const drivers = drvData.drivers || [];
+          if (drivers.length === 0) {
+            grid.innerHTML = `
+              <div class="card card--trust" style="grid-column:1 / -1;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;">
+                <div>
+                  <h3 style="margin:0 0 4px;">Instância limpa (Modo Real · 0 motoristas fictícios)</h3>
+                  <p class="muted" style="margin:0;">Seja o primeiro motorista verificado desta rede e comece a receber agendamentos com 0% de comissão.</p>
+                </div>
+                <a href="/cadastro" class="cta-link" style="min-height:42px;padding:8px 16px;">Cadastrar Motorista Real →</a>
+              </div>`;
+            return;
+          }
+
+          grid.innerHTML = drivers
+            .map((d) => {
+              const verified = d.compliance?.verificationLevel === "kyc_verified";
+              const badgeHtml = verified
+                ? `<span class="pill">✓ CNH + EAR Verificada</span>`
+                : `<span class="pill demo">${d.compliance?.hasEarDeclaration ? "EAR Declarado" : "Em validação"}</span>`;
+              return `
+                <article class="or-driver-card">
+                  <div>
+                    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:8px;">
+                      <strong style="font-size:1.02rem;">${escapeHtml(d.displayName)}</strong>
+                      ${badgeHtml}
+                    </div>
+                    <div class="muted" style="font-size:0.85rem;">
+                      ${escapeHtml(d.serviceArea?.city || "-")}/${escapeHtml(d.serviceArea?.state || "-")} · Classe ${escapeHtml(d.vehicleClass)}
+                    </div>
+                    <div class="muted" style="font-size:0.82rem;margin-top:4px;">
+                      Handoff federado: <strong>${d.supportsHandoff ? "Ativo (rede confiável)" : "Direto"}</strong>
+                    </div>
+                  </div>
+                  <a href="/book/${encodeURIComponent(d.driverId)}" class="btn green" style="margin-top:4px;">Agendar com ${escapeHtml(d.displayName)} →</a>
+                </article>`;
+            })
+            .join("");
+        } catch {
+          // Graceful fallback if offline
+        }
+      }
+
+      updateEarningsCalc();
+      loadHomeLive();
+    </script>
+  </body>
+</html>

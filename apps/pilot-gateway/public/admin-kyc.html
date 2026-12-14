@@ -1,146 +1,122 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="pt-BR" data-theme="dark" data-resolved-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>OpenRide — Painel de Verificação CNH + EAR (LGPD)</title>
     <link rel="manifest" href="/manifest.webmanifest" />
-    <meta name="theme-color" content="#0b1020" />
+    <meta name="theme-color" content="#070b14" />
     <link
       rel="icon"
       type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1020'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%2338bdf8' stroke-width='6'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%2334d399'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23070b14'/%3E%3Cpath d='M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z' fill='%230e1525' stroke='%2310b981' stroke-width='3.5'/%3E%3Cpath d='M23 39C23 28 41 36 41 25' fill='none' stroke='%2338bdf8' stroke-width='3.5' stroke-linecap='round'/%3E%3Ccircle cx='23' cy='39' r='4' fill='%2310b981'/%3E%3Ccircle cx='41' cy='25' r='4' fill='%23f59e0b'/%3E%3C/svg%3E"
     />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("openride_theme") || "dark";
+          var r =
+            t === "system"
+              ? window.matchMedia("(prefers-color-scheme: light)").matches
+                ? "light"
+                : "dark"
+              : t;
+          document.documentElement.setAttribute("data-theme", t);
+          document.documentElement.setAttribute("data-resolved-theme", r);
+        } catch (e) {}
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+    />
+    <link rel="stylesheet" href="/assets/openride-ui.css" />
+    <script src="/assets/openride-ui.js"></script>
     <style>
-      :root {
-        --bg: #0b1020;
-        --panel: #121a30;
-        --border: #243154;
-        --text: #e6ecf8;
-        --muted: #93a4c8;
-        --accent: #38bdf8;
-        --green: #34d399;
-        --amber: #fbbf24;
-        --red: #f87171;
-      }
-      * { box-sizing: border-box; }
-      body {
-        margin: 0;
-        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-        background: var(--bg);
-        color: var(--text);
-        line-height: 1.5;
-      }
-      header {
-        padding: 14px 20px;
-        border-bottom: 1px solid var(--border);
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 10px;
-      }
-      header h1 { margin: 0; font-size: 1.1rem; }
-      nav { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-      nav a, nav button {
-        margin: 0;
-        color: var(--text);
-        text-decoration: none;
-        background: #172546;
-        border: 1px solid var(--border);
-        padding: 6px 12px;
-        border-radius: 999px;
-        font-size: 0.84rem;
-        font-weight: 600;
-        cursor: pointer;
-      }
-      nav a.active { background: #1d4ed8; border-color: #3b82f6; }
-      nav button.danger { background: #7f1d1d; border-color: var(--red); }
-      main { max-width: 920px; margin: 0 auto; padding: 20px 16px 56px; display: grid; gap: 16px; }
-      .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 18px; }
-      h2 { margin: 0 0 10px; font-size: 1.05rem; }
-      .muted { color: var(--muted); font-size: 0.88rem; }
-      label { display: block; font-size: 0.84rem; color: var(--muted); margin: 8px 0 4px; }
-      input, select {
-        width: 100%;
-        padding: 9px 12px;
-        border-radius: 8px;
-        border: 1px solid var(--border);
-        background: #080c17;
-        color: var(--text);
-      }
-      .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-      @media (max-width: 600px) { .grid-2 { grid-template-columns: 1fr; } }
-      button {
-        margin-top: 10px;
-        padding: 9px 14px;
-        border-radius: 8px;
-        border: 1px solid #3b82f6;
-        background: #1d4ed8;
-        color: #fff;
-        font-weight: 700;
-        cursor: pointer;
-      }
-      button.green { background: #047857; border-color: var(--green); }
-      button.danger { background: #7f1d1d; border-color: var(--red); }
-      button.secondary { background: #172546; border-color: var(--border); color: var(--accent); }
-      .pill {
-        display: inline-block;
-        padding: 3px 9px;
-        border-radius: 999px;
-        font-size: 0.74rem;
-        font-weight: 700;
-      }
-      .pill.UNDER_REVIEW { background: #1e3a8a; color: var(--accent); }
-      .pill.PENDING_DOCUMENTS { background: #78350f; color: var(--amber); }
-      .pill.APPROVED { background: #064e3b; color: var(--green); }
-      .pill.REJECTED, .pill.SUSPENDED { background: #7f1d1d; color: #fecaca; }
-      .check-row {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        margin-top: 8px;
-        font-size: 0.88rem;
-      }
-      .check-row input[type="checkbox"] { width: auto; }
       .driver-box {
         border: 1px solid var(--border);
-        border-radius: 12px;
-        padding: 14px;
-        margin-bottom: 12px;
-        background: #0c1326;
+        border-radius: 14px;
+        padding: 16px;
+        margin-bottom: 14px;
+        background: var(--bg-subtle);
       }
       .doc-link {
-        display: inline-block;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
         margin: 4px 8px 4px 0;
-        padding: 5px 10px;
-        border-radius: 8px;
-        background: #172546;
+        padding: 6px 12px;
+        border-radius: 9px;
+        background: var(--accent-soft);
         border: 1px solid var(--accent);
         color: var(--accent);
         text-decoration: none;
         font-size: 0.82rem;
-        font-weight: 600;
+        font-weight: 700;
       }
-      .hidden { display: none; }
-      .ok { color: var(--green); font-weight: 600; }
-      .err { color: var(--red); font-weight: 600; }
+      .action-row {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin-top: 12px;
+      }
+      .action-row button {
+        width: auto;
+        margin-top: 0;
+      }
     </style>
   </head>
   <body>
-    <header>
-      <h1>OpenRide — Revisor de CNH + EAR (Cofre LGPD)</h1>
-      <nav>
-        <a href="/map">Mapa Vivo</a>
-        <a href="/cadastro">Cadastro</a>
-        <a href="/meu-painel">Painel Motorista</a>
-        <a href="/admin/verificacao" class="active">Revisor CNH/EAR</a>
-        <button id="logoutBtn" type="button" class="danger hidden" onclick="reviewerLogout()">Sair</button>
-      </nav>
+    <header class="or-header">
+      <div class="or-header-inner">
+        <a href="/" class="or-brand" aria-label="OpenRide Página Inicial">
+          <svg class="or-brand-logo" viewBox="0 0 64 64" aria-hidden="true">
+            <rect width="64" height="64" rx="16" fill="#0e1525" stroke="rgba(148,163,184,0.28)" stroke-width="2" />
+            <path d="M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z" fill="#070b14" stroke="#10b981" stroke-width="3.2" />
+            <path d="M23 39C23 28 41 36 41 25" fill="none" stroke="#38bdf8" stroke-width="3.2" stroke-linecap="round" />
+            <circle cx="23" cy="39" r="3.8" fill="#10b981" />
+            <circle cx="41" cy="25" r="3.8" fill="#f59e0b" />
+          </svg>
+          <span class="or-brand-text">
+            <span class="or-brand-name">OpenRide</span>
+            <span class="or-brand-sub">Revisor CNH + EAR (Cofre LGPD)</span>
+          </span>
+        </a>
+
+        <div class="or-header-right">
+          <nav class="or-nav" id="orMainNav" aria-label="Navegação principal">
+            <a href="/">Início</a>
+            <a href="/map">Mapa Vivo</a>
+            <a href="/cadastro">Cadastro</a>
+            <a href="/meu-painel">Painel Motorista</a>
+            <a href="/admin/verificacao" class="active">Revisor CNH/EAR</a>
+            <button id="logoutBtn" type="button" class="danger hidden" onclick="reviewerLogout()">Sair</button>
+          </nav>
+
+          <div class="theme-toggle" role="radiogroup" aria-label="Tema da interface">
+            <button type="button" class="theme-toggle-option" data-theme="light" role="radio" aria-checked="false">☀ Claro</button>
+            <button type="button" class="theme-toggle-option active" data-theme="dark" role="radio" aria-checked="true">🌙 Escuro</button>
+            <button type="button" class="theme-toggle-option" data-theme="system" role="radio" aria-checked="false">Auto</button>
+          </div>
+
+          <button type="button" class="or-menu-btn" aria-label="Abrir menu" aria-expanded="false" aria-controls="orMainNav">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <line x1="3" y1="6" x2="21" y2="6" />
+              <line x1="3" y1="12" x2="21" y2="12" />
+              <line x1="3" y1="18" x2="21" y2="18" />
+            </svg>
+          </button>
+        </div>
+      </div>
     </header>
 
-    <main>
-      <section class="card" id="loginCard">
+    <main class="or-main or-main--wide">
+      <section class="card card--elevated" id="loginCard">
+        <span class="pill" style="margin-bottom:8px;">Cofre Criptografado AES-256-GCM · LGPD</span>
         <h2>Acesso Restrito do Revisor / Operador</h2>
         <p class="muted" style="margin-top:0;">
           Sessão isolada em cookie <code>HttpOnly</code> próprio (<code>openride_reviewer_session</code>), com proteção contra força bruta (<code>HTTP 429</code>).
@@ -148,13 +124,13 @@
         <form id="reviewerLoginForm">
           <label for="revPassword">Senha de Revisor (<code>OPENRIDE_REVIEWER_PASSWORD</code>)</label>
           <input id="revPassword" type="password" required autocomplete="current-password" placeholder="Digite a senha do revisor" />
-          <button type="submit">Entrar no Painel de Verificação</button>
+          <button type="submit" class="green">Entrar no Painel de Verificação →</button>
         </form>
         <div id="loginMsg" class="muted" style="margin-top:8px;"></div>
       </section>
 
-      <section class="card hidden" id="guideCard">
-        <h2>Protocolo Gratuito &amp; Oficial de Validação (CDT + App Vio / SERPRO)</h2>
+      <section class="card card--trust hidden" id="guideCard">
+        <h2>🛡️ Protocolo Gratuito &amp; Oficial de Validação (CDT + App Vio / SERPRO)</h2>
         <p class="muted" style="margin:0;">
           1. Clique no documento da <strong>CNH Digital (CDT)</strong> abaixo (descriptografado em memória apenas nesta sessão).<br />
           2. Escaneie o <strong>QR Code oficial</strong> com o aplicativo gratuito <strong>Vio (SERPRO)</strong> no seu celular para confirmar autenticidade, categoria, data de validade e a observação <strong>EAR (Exerce Atividade Remunerada)</strong>.<br />
@@ -163,9 +139,9 @@
       </section>
 
       <section class="card hidden" id="queueCard">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
           <h2 style="margin:0;">Fila de Motoristas &amp; Status CNH + EAR</h2>
-          <button type="button" class="secondary" style="margin-top:0;padding:6px 12px;font-size:0.82rem;" onclick="loadQueue()">Atualizar Fila</button>
+          <button type="button" class="secondary small" onclick="loadQueue()">Atualizar Fila</button>
         </div>
         <div id="queueMsg" class="muted" style="margin-bottom:10px;"></div>
         <div id="queueList" class="muted">Carregando...</div>
@@ -272,7 +248,7 @@
                 <label for="note-${safeId}">Observação / motivo (obrigatório para rejeitar ou suspender)</label>
                 <input id="note-${safeId}" placeholder="Ex.: CNH Digital conferida via app Vio SERPRO, EAR ativo." />
 
-                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                <div class="action-row">
                   <button type="button" class="green" onclick="submitDecision('${safeId}', 'APPROVED')">Aprovar &amp; Apagar CNH do Disco (LGPD)</button>
                   <button type="button" class="danger" onclick="submitDecision('${safeId}', 'REJECTED')">Rejeitar</button>
                   <button type="button" class="secondary" onclick="submitDecision('${safeId}', 'SUSPENDED')">Suspender</button>
@@ -317,6 +293,7 @@
         }
         msg.className = "ok";
         msg.textContent = `Decisão '${decision}' aplicada para ${driverId}! ${data.purgedDocumentsCount} documento(s) apagados do disco (LGPD).`;
+        if (window.openrideToast) window.openrideToast(`Decisão '${decision}' registrada!`, "success");
         await loadQueue();
       }
 

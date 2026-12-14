@@ -71,6 +71,41 @@ function hashSessionToken(rawToken: string): string {
   return crypto.createHash("sha256").update(rawToken).digest("hex");
 }
 
+function deriveTokenKey32(secret: string): Buffer {
+  if (/^[0-9a-f]{64}$/i.test(secret.trim())) {
+    return Buffer.from(secret.trim(), "hex");
+  }
+  return crypto.scryptSync(secret, "openride-pix-token-v1", 32);
+}
+
+const ENC_TOKEN_PREFIX = "enc:v1:";
+
+function encryptSecretToken(plain: string, key: Buffer): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(plain, "utf-8"), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `${ENC_TOKEN_PREFIX}${iv.toString("hex")}:${authTag.toString("hex")}:${encrypted.toString("hex")}`;
+}
+
+function decryptSecretToken(stored: string, key: Buffer): string | undefined {
+  if (!stored.startsWith(ENC_TOKEN_PREFIX)) {
+    return stored;
+  }
+  try {
+    const parts = stored.slice(ENC_TOKEN_PREFIX.length).split(":");
+    if (parts.length !== 3) return undefined;
+    const iv = Buffer.from(parts[0]!, "hex");
+    const authTag = Buffer.from(parts[1]!, "hex");
+    const ciphertext = Buffer.from(parts[2]!, "hex");
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(authTag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf-8");
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Generates a strict filesystem-safe driverId slug immune to path traversal.
  */
@@ -94,7 +129,13 @@ export function parseCookieHeader(header: string | undefined): Record<string, st
     if (eqIdx === -1) continue;
     const key = part.slice(0, eqIdx).trim();
     const val = part.slice(eqIdx + 1).trim();
-    if (key) result[key] = decodeURIComponent(val);
+    if (key) {
+      try {
+        result[key] = decodeURIComponent(val);
+      } catch {
+        result[key] = val;
+      }
+    }
   }
   return result;
 }
@@ -206,16 +247,21 @@ function rowToDocMeta(row: VerificationDocRow): KycDocumentMetadata {
 
 export class DriverAuthService {
   private readonly db: DatabaseSync;
+  private readonly tokenEncryptionKey?: Buffer;
 
-  constructor(dbPath = ":memory:") {
+  constructor(dbPath = ":memory:", tokenEncryptionSecret?: string) {
     if (dbPath !== ":memory:") {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
+    this.tokenEncryptionKey = tokenEncryptionSecret
+      ? deriveTokenKey32(tokenEncryptionSecret)
+      : undefined;
     this.db = new DatabaseSync(dbPath);
     if (dbPath !== ":memory:") {
       this.db.exec("PRAGMA journal_mode = WAL;");
     }
     this.db.exec("PRAGMA busy_timeout = 5000;");
+    this.db.exec("PRAGMA foreign_keys = ON;");
     this.initSchema();
   }
 
@@ -345,7 +391,10 @@ export class DriverAuthService {
         }
       | undefined;
 
-    if (!row) return null;
+    if (!row) {
+      crypto.scryptSync(password, "00000000000000000000000000000000", 64);
+      return null;
+    }
     if (!verifyPassword(password, row.password_salt, row.password_hash)) {
       return null;
     }
@@ -473,11 +522,18 @@ export class DriverAuthService {
     if (!row) {
       return { ...base, provider: "bcb_simulator" };
     }
+    const decryptedToken = row.api_token
+      ? this.tokenEncryptionKey
+        ? decryptSecretToken(row.api_token, this.tokenEncryptionKey)
+        : row.api_token.startsWith(ENC_TOKEN_PREFIX)
+          ? undefined
+          : row.api_token
+      : undefined;
     return {
       ...base,
       provider: row.provider,
       apiBaseUrl: row.api_base_url ?? undefined,
-      apiToken: row.api_token ?? undefined,
+      apiToken: decryptedToken,
     };
   }
 
@@ -486,6 +542,11 @@ export class DriverAuthService {
     input: { provider: PixApiProviderKind; apiBaseUrl?: string; apiToken?: string },
   ): void {
     const now = new Date().toISOString();
+    const rawToken = input.apiToken?.trim() || null;
+    const storedToken =
+      rawToken && this.tokenEncryptionKey
+        ? encryptSecretToken(rawToken, this.tokenEncryptionKey)
+        : rawToken;
     this.db
       .prepare(
         `INSERT INTO driver_pix_api_configs (driver_id, provider, api_base_url, api_token, updated_at_iso)
@@ -500,7 +561,7 @@ export class DriverAuthService {
         driverId,
         input.provider,
         input.apiBaseUrl?.trim() || null,
-        input.apiToken?.trim() || null,
+        storedToken,
         now,
       );
   }

@@ -1,5 +1,6 @@
 services:
   openride:
+    image: openride-app:local
     build:
       context: ..
       dockerfile: Dockerfile
@@ -7,6 +8,8 @@ services:
     environment:
       OPENRIDE_MODE: "real"
       OPENRIDE_REQUIRE_KYC: "true"
+      OPENRIDE_HOST: "0.0.0.0"
+      OPENRIDE_TRUST_PROXY: "1"
       OPENRIDE_PILOT_PORT: "4100"
       OPENRIDE_NETWORK_SECRET: "${OPENRIDE_NETWORK_SECRET:?Defina OPENRIDE_NETWORK_SECRET com >= 32 chars}"
       OPENRIDE_PIX_WEBHOOK_SECRET: "${OPENRIDE_PIX_WEBHOOK_SECRET:?Defina OPENRIDE_PIX_WEBHOOK_SECRET com >= 32 chars}"
@@ -14,6 +17,10 @@ services:
       OPENRIDE_KYC_VAULT_KEY: "${OPENRIDE_KYC_VAULT_KEY:?Defina OPENRIDE_KYC_VAULT_KEY com >= 32 chars}"
       OPENRIDE_INVITE_CODE: "${OPENRIDE_INVITE_CODE:-}"
       OPENRIDE_OSRM_BASE_URL: "${OPENRIDE_OSRM_BASE_URL:-}"
+      OPENRIDE_SUPPORT_PIX_KEY: "${OPENRIDE_SUPPORT_PIX_KEY:-}"
+      OPENRIDE_SUPPORT_RECIPIENT_NAME: "${OPENRIDE_SUPPORT_RECIPIENT_NAME:-OPENRIDE PROJETO}"
+      OPENRIDE_SUPPORT_CITY: "${OPENRIDE_SUPPORT_CITY:-SAO PAULO}"
+      OPENRIDE_SUPPORT_DESCRIPTION: "${OPENRIDE_SUPPORT_DESCRIPTION:-Apoio voluntario OpenRide}"
     volumes:
       - openride_data:/app/data
     networks:
@@ -37,9 +44,9 @@ services:
       - openride_net
 
   backup:
-    build:
-      context: ..
-      dockerfile: Dockerfile
+    image: openride-app:local
+    depends_on:
+      - openride
     restart: unless-stopped
     environment:
       OPENRIDE_MODE: "real"
@@ -48,7 +55,7 @@ services:
       - openride_data:/app/data
     entrypoint: ["/bin/sh", "-c"]
     command:
-      - "while true; do npx tsx scripts/backup-sqlite.ts --mode=real --data-dir=/app/data/pilot-real; sleep 86400; done"
+      - "while true; do ./node_modules/.bin/tsx scripts/backup-sqlite.ts --mode=real --data-dir=/app/data/pilot-real; sleep 86400; done"
     networks:
       - openride_net
 

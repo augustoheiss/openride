@@ -184,14 +184,18 @@ describe("Onda 5 — Gate CNH + EAR, Cofre AES-256-GCM, Expurgo LGPD, Convite Fe
     expect(revSetCookie).toContain("SameSite=Strict");
     const reviewerCookie = cookiePair(revSetCookie);
 
-    // Reviewer can inspect decrypted PDF in memory (with Cache-Control: no-store & CSP sandbox)
+    // Reviewer can inspect decrypted PDF in memory (with Cache-Control: no-store & PDF-compatible CSP)
     const docPreview = await fetch(
       `${gw.url}/api/admin/verifications/${driverId}/docs/${upJson.doc.docId}`,
       { headers: { Cookie: reviewerCookie } },
     );
     expect(docPreview.status).toBe(200);
     expect(docPreview.headers.get("cache-control")).toContain("no-store");
-    expect(docPreview.headers.get("content-security-policy")).toBe("sandbox");
+    const docCsp = docPreview.headers.get("content-security-policy") ?? "";
+    expect(docCsp).toContain("default-src 'none'");
+    expect(docCsp).toContain("object-src 'self'");
+    expect(docCsp).toContain("frame-ancestors 'none'");
+    expect(docCsp).not.toBe("sandbox");
     expect(await docPreview.text()).toContain(secretMarker);
 
     // 9. Reviewer CANNOT approve without EAR confirmed (422) or with expired CNH date (422)

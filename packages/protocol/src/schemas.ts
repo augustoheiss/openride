@@ -108,6 +108,8 @@ export const DriverPolicySchema = z.object({
   holdTtlSeconds: z.number().int().min(1).max(900).default(180),
   maxActiveHoldsPerPassenger: z.number().int().min(1).max(5).default(1),
   avoidZones: z.array(z.string().min(2)).default([]),
+  /** Optional IANA timezone for evaluating workingHours (e.g. "America/Sao_Paulo"). Unset preserves ISO offset / UTC. */
+  timezone: z.string().min(3).max(64).optional(),
   /** Empty array means 24/7 availability */
   workingHours: z.array(WorkingWindowSchema).default([]),
   trustedPeers: z.array(TrustedPeerSchema).default([]),

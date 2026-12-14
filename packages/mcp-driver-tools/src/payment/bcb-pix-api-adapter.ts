@@ -99,6 +99,7 @@ export class BcbPixApiPaymentAdapter implements PaymentPort {
   readonly simulator: InMemoryBcbPixSimulator;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
+  private readonly allowSimulatorFallback: boolean;
 
   constructor(
     private readonly resolvePixConfig: (driverId: string) => DriverPixAccountConfig | undefined,
@@ -107,12 +108,14 @@ export class BcbPixApiPaymentAdapter implements PaymentPort {
       simulator?: InMemoryBcbPixSimulator;
       fetchImpl?: typeof fetch;
       timeoutMs?: number;
+      allowSimulatorFallback?: boolean;
     } = {},
   ) {
     this.brCodeAdapter = new BrCodePixPaymentAdapter(resolvePixConfig);
     this.simulator = options.simulator ?? new InMemoryBcbPixSimulator();
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = options.timeoutMs ?? 6000;
+    this.allowSimulatorFallback = options.allowSimulatorFallback ?? true;
   }
 
   async prepareSettlement(input: {
@@ -194,6 +197,15 @@ export class BcbPixApiPaymentAdapter implements PaymentPort {
           reason: err instanceof Error ? err.message : String(err),
         };
       }
+    }
+
+    if (!this.allowSimulatorFallback) {
+      return {
+        ok: false,
+        code: "PROVIDER_NOT_CONFIGURED",
+        reason:
+          "API Pix bancária externa não configurada pelo motorista — estorno automático indisponível em modo real (marcado como pendente para devolução manual ou após configurar API Pix).",
+      };
     }
 
     // Default local BCB Pix simulator (for tests and local pilot validation without external bank credentials)

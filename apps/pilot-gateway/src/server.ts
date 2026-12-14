@@ -44,9 +44,9 @@ import {
 import {
   FederatedDirectoryService,
   SsrfBlockedError,
-  assertSafeAgentUrl,
+  assertSafeAgentUrlWithDns,
 } from "@openride/directory";
-import { FleetTelemetrySimulator, TelemetryEngine } from "@openride/telemetry";
+import { FleetTelemetrySimulator, TelemetryEngine, snapToH3Center } from "@openride/telemetry";
 import {
   DriverAuthService,
   DriverRegisterInputSchema,
@@ -59,6 +59,15 @@ import {
 import { DEFAULT_LANDMARKS, parseNaturalRideIntentAsync } from "./intent-parser.js";
 import { EncryptedKycVault, KycDocumentValidationError } from "./kyc-vault.js";
 import { SlidingWindowRateLimiter } from "./rate-limiter.js";
+import {
+  MAX_SUPPORT_AMOUNT_CENTS,
+  MIN_SUPPORT_AMOUNT_CENTS,
+  buildSupportPixPayload,
+  loadLocalDotEnvIfPresent,
+  renderPixQrSvgDataUri,
+  resolveSupportPixConfigFromEnv,
+  type SupportPixConfig,
+} from "./support-pix.js";
 import { createWhatsAppWebhookRouter } from "./whatsapp-webhook.js";
 
 const require = createRequire(import.meta.url);
@@ -95,11 +104,24 @@ export interface PilotGatewayOptions {
   startFleetSimulator?: boolean;
   loginRateLimitMax?: number;
   loginRateLimitWindowMs?: number;
+  /** Optional voluntary community support Pix configuration (pass null to explicitly disable) */
+  supportPix?: SupportPixConfig | null;
+  /** Optional clock provider (used for cancellation/completion evaluation without trusting client timestamps) */
+  now?: () => Date;
+  /** Allow in-memory BCB Pix refund simulator fallback when external bank API is absent (defaults to mode !== "real") */
+  allowPixSimulatorFallback?: boolean;
+  /** Fail-fast if production real-mode secrets are missing, short, or equal to dev placeholders */
+  strictProductionSecrets?: boolean;
+  /** Periodic heartbeat refresh interval for keeping local drivers alive in the federated directory (default 180_000 ms) */
+  directoryRefreshIntervalMs?: number;
+  /** Express trust proxy setting (true/number when running behind Caddy reverse proxy) */
+  trustProxy?: boolean | number;
 }
 
 export interface RunningPilotGateway {
   mode: PilotGatewayMode;
   requireKyc: boolean;
+  supportPixEnabled: boolean;
   url: string;
   port: number;
   adminToken?: string;
@@ -116,6 +138,85 @@ export interface RunningPilotGateway {
   traces: AgentTraceEvent[];
   server: Server;
   close(): Promise<void>;
+}
+
+const FORBIDDEN_SECRET_SUBSTRINGS = [
+  "change-me",
+  "dev-only",
+  "openride-reviewer-dev-password",
+  "openride-pilot-network-secret",
+  "openride-pix-webhook-dev-secret",
+] as const;
+
+function isWeakOrPlaceholderSecret(value: string | undefined, minLength: number): boolean {
+  if (!value) return true;
+  const trimmed = value.trim();
+  if (trimmed.length < minLength) return true;
+  const lower = trimmed.toLowerCase();
+  return FORBIDDEN_SECRET_SUBSTRINGS.some((bad) => lower.includes(bad));
+}
+
+export function validateRealModeSecrets(cfg: {
+  networkSecret?: string;
+  pixWebhookSecret?: string;
+  reviewerPassword?: string;
+  kycVaultKey?: string;
+}): void {
+  const issues: string[] = [];
+  if (isWeakOrPlaceholderSecret(cfg.networkSecret, 32)) {
+    issues.push("OPENRIDE_NETWORK_SECRET (>= 32 chars, sem placeholder)");
+  }
+  if (isWeakOrPlaceholderSecret(cfg.pixWebhookSecret, 32)) {
+    issues.push("OPENRIDE_PIX_WEBHOOK_SECRET (>= 32 chars, sem placeholder)");
+  }
+  if (isWeakOrPlaceholderSecret(cfg.reviewerPassword, 12)) {
+    issues.push("OPENRIDE_REVIEWER_PASSWORD (>= 12 chars, sem placeholder)");
+  }
+  if (isWeakOrPlaceholderSecret(cfg.kycVaultKey, 32)) {
+    issues.push("OPENRIDE_KYC_VAULT_KEY (>= 32 chars ou 64 hex, sem placeholder)");
+  }
+  if (issues.length > 0) {
+    throw new Error(
+      `[OpenRide Security] Configuração insegura para modo real/produção. Corrija: ${issues.join("; ")}.`,
+    );
+  }
+}
+
+const EDITABLE_POLICY_KEYS = [
+  "displayName",
+  "vehicleClass",
+  "serviceArea",
+  "baseLocation",
+  "baseFareCents",
+  "pricePerKmCents",
+  "pricePerMinCents",
+  "minFareCents",
+  "operatingCostPerKmCents",
+  "minNetPerKmCents",
+  "extraWaitPerMinCents",
+  "maxDeadheadKm",
+  "quoteTtlSeconds",
+  "holdTtlSeconds",
+  "avoidZones",
+  "workingHours",
+  "handoff",
+  "defaultPaymentMode",
+  "cancellationPolicy",
+  "timezone",
+] as const;
+
+function pickEditablePolicyFields(rawBody: unknown): Record<string, unknown> {
+  if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+    return {};
+  }
+  const source = rawBody as Record<string, unknown>;
+  const picked: Record<string, unknown> = {};
+  for (const key of EDITABLE_POLICY_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(source, key) && source[key] !== undefined) {
+      picked[key] = source[key];
+    }
+  }
+  return picked;
 }
 
 function timingSafeEqualString(a: string, b: string): boolean {
@@ -143,8 +244,13 @@ export async function startPilotGateway(
     options.reviewerPassword ??
     process.env.OPENRIDE_REVIEWER_PASSWORD ??
     "openride-reviewer-dev-password";
+  const supportPixConfig =
+    options.supportPix === null
+      ? undefined
+      : (options.supportPix ?? resolveSupportPixConfigFromEnv());
 
-  const host = options.host ?? "127.0.0.1";
+  const host = options.host ?? process.env.OPENRIDE_HOST ?? "127.0.0.1";
+  const nowFn = options.now ?? (() => new Date());
   const requestedPort = options.port ?? Number(process.env.OPENRIDE_PILOT_PORT || 4100);
   const dataDir =
     options.dataDir ??
@@ -163,15 +269,28 @@ export async function startPilotGateway(
     options.pixWebhookSecret ??
     process.env.OPENRIDE_PIX_WEBHOOK_SECRET ??
     "openride-pix-webhook-dev-secret-min-32-chars";
+  const kycVaultKey = options.kycVaultKey ?? process.env.OPENRIDE_KYC_VAULT_KEY ?? networkSecret;
+  const allowPixSimulatorFallback = options.allowPixSimulatorFallback ?? (mode !== "real");
+  const trustProxy =
+    options.trustProxy ??
+    (process.env.OPENRIDE_TRUST_PROXY === "true" || process.env.OPENRIDE_TRUST_PROXY === "1"
+      ? 1
+      : false);
+
+  if (options.strictProductionSecrets) {
+    validateRealModeSecrets({
+      networkSecret,
+      pixWebhookSecret,
+      reviewerPassword,
+      kycVaultKey,
+    });
+  }
 
   fs.mkdirSync(path.join(dataDir, "db"), { recursive: true });
   fs.mkdirSync(path.join(dataDir, "policies"), { recursive: true });
 
-  const auth = new DriverAuthService(path.join(dataDir, "db", "auth.sqlite"));
-  const kycVault = new EncryptedKycVault(
-    path.join(dataDir, "kyc-vault"),
-    options.kycVaultKey ?? process.env.OPENRIDE_KYC_VAULT_KEY ?? networkSecret,
-  );
+  const auth = new DriverAuthService(path.join(dataDir, "db", "auth.sqlite"), kycVaultKey);
+  const kycVault = new EncryptedKycVault(path.join(dataDir, "kyc-vault"), kycVaultKey);
   // LGPD housekeeping: purge any abandoned KYC documents older than 7 days on startup
   kycVault.purgeExpiredFiles();
 
@@ -184,6 +303,7 @@ export async function startPilotGateway(
     options.loginRateLimitWindowMs ?? 15 * 60_000,
   );
   const registerRateLimiter = new SlidingWindowRateLimiter(10, 15 * 60_000);
+  const telemetryPingRateLimiter = new SlidingWindowRateLimiter(60, 60_000);
   const geocoder: GeocodingPort = options.geocoder ?? new OsmBrazilGeocoder();
   const routingPort = new OsrmRoutingAdapter({
     baseUrl: options.osrmBaseUrl ?? process.env.OPENRIDE_OSRM_BASE_URL,
@@ -212,6 +332,7 @@ export async function startPilotGateway(
   const paymentAdapter = new BcbPixApiPaymentAdapter(
     (driverId) => auth.getPixConfig(driverId) ?? demoPixMap.get(driverId),
     (driverId) => auth.getPixApiConfig(driverId),
+    { allowSimulatorFallback: allowPixSimulatorFallback },
   );
   const paymentPort = paymentAdapter;
 
@@ -263,6 +384,25 @@ export async function startPilotGateway(
       await existing.close();
     }
   };
+
+  const refreshLocalDriversInDirectory = async (): Promise<void> => {
+    for (const srv of drivers.values()) {
+      try {
+        await directory.registerAgent({
+          url: srv.url,
+          baseLocation: srv.policy.baseLocation,
+          ttlSeconds: 600,
+        });
+      } catch {
+        // Keep refreshing remaining healthy drivers
+      }
+    }
+  };
+
+  const directoryRefreshTimer = setInterval(() => {
+    void refreshLocalDriversInDirectory().catch(() => {});
+  }, options.directoryRefreshIntervalMs ?? 180_000);
+  directoryRefreshTimer.unref();
 
   const enforceAllApprovedCnhValidity = async (nowMs: number = Date.now()): Promise<void> => {
     if (!requireKyc) return;
@@ -384,6 +524,7 @@ export async function startPilotGateway(
   const gatewayMandateKeys = await generateMandateKeyPair();
   const webhookLedger = new SqliteScheduleLedger(path.join(dataDir, "db", "gateway-webhooks.sqlite"));
   const passenger = new PassengerAgentClient();
+  const MAX_RECENT_OFFERS = 2000;
   const recentOffers = new Map<
     string,
     {
@@ -394,6 +535,40 @@ export async function startPilotGateway(
       dropoff?: { lat: number; lng: number; zoneLabel: string };
     }
   >();
+  const cancelTokensByIdempotency = new Map<string, string>();
+  const driverLiveEphemeralIds = new Map<string, Set<string>>();
+
+  const trackDriverEphemeralId = (driverId: string, ephemeralId: string) => {
+    let set = driverLiveEphemeralIds.get(driverId);
+    if (!set) {
+      set = new Set();
+      driverLiveEphemeralIds.set(driverId, set);
+    }
+    set.add(ephemeralId);
+  };
+
+  const pruneRecentOffers = (nowMs: number = Date.now()) => {
+    const expiredCutoff = nowMs - 5 * 60_000;
+    for (const [quoteId, entry] of recentOffers.entries()) {
+      if (Date.parse(entry.offer.expiresAtIso) < expiredCutoff) {
+        recentOffers.delete(quoteId);
+      }
+    }
+    while (recentOffers.size > MAX_RECENT_OFFERS) {
+      const oldest = recentOffers.keys().next().value;
+      if (oldest === undefined) break;
+      recentOffers.delete(oldest);
+    }
+  };
+
+  const rememberCancelToken = (idempotencyKey: string, token: string) => {
+    while (cancelTokensByIdempotency.size >= MAX_RECENT_OFFERS) {
+      const oldest = cancelTokensByIdempotency.keys().next().value;
+      if (oldest === undefined) break;
+      cancelTokensByIdempotency.delete(oldest);
+    }
+    cancelTokensByIdempotency.set(idempotencyKey, token);
+  };
 
   // Live passenger booking tracking SSE clients (keyed by `${driverId}:${bookingId}`)
   const bookingTrackingClients = new Map<string, Set<express.Response>>();
@@ -452,18 +627,29 @@ export async function startPilotGateway(
     }
   };
 
-  // Throttled 1s telemetry SSE broadcast
+  // Throttled 1s telemetry SSE broadcast + immediate push helper for live GPS online/offline transitions
   const telemetrySseClients = new Set<express.Response>();
-  const telemetryBroadcastTimer = setInterval(() => {
+  const broadcastTelemetrySnapshot = () => {
     if (telemetrySseClients.size === 0) return;
     const payload = `data: ${JSON.stringify({ mode, ...telemetry.getSnapshot() })}\n\n`;
     for (const res of telemetrySseClients) {
       res.write(payload);
     }
-  }, 1000);
+  };
+  const telemetryBroadcastTimer = setInterval(broadcastTelemetrySnapshot, 1000);
   telemetryBroadcastTimer.unref();
 
   const app = express();
+  app.disable("x-powered-by");
+  if (trustProxy !== false && trustProxy !== 0) {
+    app.set("trust proxy", trustProxy === true ? 1 : trustProxy);
+  }
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("X-Frame-Options", "DENY");
+    next();
+  });
 
   // Mount WhatsApp webhook BEFORE express.json() so raw Buffer is preserved for HMAC-SHA256
   app.use(
@@ -606,7 +792,7 @@ export async function startPilotGateway(
 
   // HTML Pages
   app.get("/", (_req, res) => {
-    res.redirect("/map");
+    res.sendFile(path.join(publicDir, "index.html"));
   });
   app.get("/map", (_req, res) => {
     res.sendFile(path.join(publicDir, "map.html"));
@@ -629,23 +815,61 @@ export async function startPilotGateway(
   app.get("/admin/verificacao", (_req, res) => {
     res.sendFile(path.join(publicDir, "admin-kyc.html"));
   });
+  app.get("/apoiar", (_req, res) => {
+    res.sendFile(path.join(publicDir, "apoiar.html"));
+  });
 
   app.get("/api/public/config", (_req, res) => {
     return res.json({
       mode,
       requireKyc,
       inviteCodeRequired: Boolean(inviteCode),
+      supportPixEnabled: Boolean(supportPixConfig),
     });
+  });
+
+  app.get("/api/public/support-pix", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    if (!supportPixConfig) {
+      return res.json({ enabled: false });
+    }
+
+    const rawAmount = req.query.amountCents;
+    let amountCents: number | undefined;
+    if (rawAmount !== undefined && String(rawAmount).trim() !== "") {
+      const normalized = String(rawAmount).trim();
+      if (!/^\d+$/.test(normalized)) {
+        return res.status(400).json({
+          error: "Valor inválido. Informe amountCents como inteiro positivo em centavos ou omita para valor livre.",
+        });
+      }
+      const parsed = Number(normalized);
+      if (
+        !Number.isSafeInteger(parsed) ||
+        parsed < MIN_SUPPORT_AMOUNT_CENTS ||
+        parsed > MAX_SUPPORT_AMOUNT_CENTS
+      ) {
+        return res.status(400).json({
+          error: `Valor fora do limite permitido (mínimo R$ ${(MIN_SUPPORT_AMOUNT_CENTS / 100).toFixed(2)} e máximo R$ ${(MAX_SUPPORT_AMOUNT_CENTS / 100).toFixed(2)}).`,
+        });
+      }
+      amountCents = parsed;
+    }
+
+    try {
+      const payload = await buildSupportPixPayload(supportPixConfig, amountCents);
+      return res.json(payload);
+    } catch (err) {
+      return res.status(400).json({
+        error: err instanceof Error ? err.message : "Erro ao gerar Pix de apoio.",
+      });
+    }
   });
 
   // ------------------------------------------------------------------
   // Auth Endpoints (Register real driver, Login, Logout, Me — with Brute-Force Rate Limiting)
   // ------------------------------------------------------------------
   const getClientIp = (req: express.Request): string => {
-    const fwd = req.headers["x-forwarded-for"];
-    if (typeof fwd === "string" && fwd.trim().length > 0) {
-      return fwd.split(",")[0]!.trim();
-    }
     return req.ip || req.socket.remoteAddress || "unknown";
   };
 
@@ -705,6 +929,7 @@ export async function startPilotGateway(
         holdTtlSeconds: 180,
         maxActiveHoldsPerPassenger: 1,
         avoidZones: [],
+        timezone: "America/Sao_Paulo",
         workingHours: [],
         trustedPeers: [],
         handoff: { enabled: true, maxHops: 2, timeoutMs: 3000, maxFanOut: 3 },
@@ -945,7 +1170,7 @@ export async function startPilotGateway(
     });
   });
 
-  app.put("/api/me/policy", requireOwnDriverSession, (req, res) => {
+  app.put("/api/me/policy", requireOwnDriverSession, async (req, res) => {
     const session = (req as express.Request & { driverSession: AuthenticatedDriver }).driverSession;
     const srv = drivers.get(session.driverId);
     const policyFile = path.join(dataDir, "policies", `${session.driverId}.json`);
@@ -953,15 +1178,24 @@ export async function startPilotGateway(
       srv?.policy ?? (fs.existsSync(policyFile) ? loadDriverPolicyFromFile(policyFile) : null);
     if (!currentPolicy) return res.status(404).json({ error: "Perfil não encontrado." });
     try {
+      const editable = pickEditablePolicyFields(req.body);
       const merged = DriverPolicySchema.parse({
         ...currentPolicy,
-        ...req.body,
+        ...editable,
         driverId: session.driverId,
-        // Prevent driver from self-forging kyc_verified compliance level!
+        // Never allow self-forging compliance or bypassing anti-SSRF via trustedPeers here
         compliance: currentPolicy.compliance,
+        trustedPeers: currentPolicy.trustedPeers,
       });
       const updated = srv ? srv.updatePolicy(merged) : merged;
       saveDriverPolicyAtomic(policyFile, updated);
+      if (srv) {
+        await directory.registerAgent({
+          url: srv.url,
+          baseLocation: srv.policy.baseLocation,
+          ttlSeconds: 600,
+        }).catch(() => {});
+      }
       return res.json({ ok: true, policy: updated });
     } catch (err) {
       return res.status(422).json({ error: err instanceof Error ? err.message : String(err) });
@@ -1098,7 +1332,12 @@ export async function startPilotGateway(
     res.setHeader("Content-Disposition", "inline");
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
     res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("Content-Security-Policy", "sandbox");
+    res.setHeader(
+      "Content-Security-Policy",
+      meta.mimeType === "application/pdf"
+        ? "default-src 'none'; object-src 'self'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+        : "default-src 'none'; img-src 'self'; frame-ancestors 'none'",
+    );
     return res.send(decrypted);
   });
 
@@ -1260,18 +1499,26 @@ export async function startPilotGateway(
       );
 
       let targetUrl = requestedUrl;
+      let isTrustedLocalTarget = false;
       if (!targetUrl && requestedDriverId) {
         const localTarget = drivers.get(requestedDriverId);
         const dirTarget = directory.discover().find((a) => a.driverId === requestedDriverId);
-        targetUrl = localTarget?.url ?? dirTarget?.url ?? "";
+        if (localTarget) {
+          targetUrl = localTarget.url;
+          isTrustedLocalTarget = true;
+        } else {
+          targetUrl = dirTarget?.url ?? "";
+        }
       }
 
       if (!targetUrl) {
         return res.status(400).json({ error: "Informe um motorista da rede ou a URL A2A do colega." });
       }
 
-      // Anti-SSRF check (always blocks cloud metadata & RFC1918 private IPs!)
-      assertSafeAgentUrl(targetUrl, { allowLoopback: true });
+      // Anti-SSRF check with DNS verification (always blocks cloud metadata & RFC1918 private IPs!)
+      if (!isTrustedLocalTarget) {
+        await assertSafeAgentUrlWithDns(targetUrl, { allowLoopback: mode !== "real" });
+      }
 
       const discovered = await passenger.discoverDriver(targetUrl);
       const peerAgentId = discovered.metadata?.driverId;
@@ -1338,7 +1585,7 @@ export async function startPilotGateway(
     const completed = srv.ledger.markBookingCompleted(
       session.driverId,
       bookingId,
-      typeof req.body?.completedAtIso === "string" ? req.body.completedAtIso : undefined,
+      nowFn().toISOString(),
     );
     if (!completed.ok) {
       const status = completed.code === "BOOKING_NOT_FOUND" ? 404 : 409;
@@ -1443,11 +1690,23 @@ export async function startPilotGateway(
       return res.status(400).json({ error: "Coordenadas lat/lng inválidas." });
     }
 
+    const slot = srv.ledger.getBookingById(session.driverId, bookingId);
+    const settlement = srv.ledger.getBookingSettlement(session.driverId, bookingId);
     const existing = srv.ledger.getBookingTracking(session.driverId, bookingId);
-    const liveStatus =
-      existing && existing.liveStatus !== "COMPLETED" && existing.liveStatus !== "CANCELLED"
-        ? existing.liveStatus
-        : "IN_PROGRESS";
+    if (!slot && !settlement && !existing) {
+      return res.status(404).json({ error: "Reserva não encontrada." });
+    }
+    if (
+      settlement?.rideStatus === "COMPLETED" ||
+      settlement?.rideStatus === "CANCELLED" ||
+      existing?.liveStatus === "COMPLETED" ||
+      existing?.liveStatus === "CANCELLED"
+    ) {
+      return res.status(409).json({
+        error: "Não é possível atualizar a localização de uma corrida já concluída ou cancelada.",
+      });
+    }
+    const liveStatus = existing?.liveStatus ?? "IN_PROGRESS";
 
     const tracking = srv.ledger.upsertBookingTracking({
       bookingId,
@@ -1474,8 +1733,7 @@ export async function startPilotGateway(
       bookingId,
       actor: "driver",
       reason,
-      cancelledAtIso:
-        typeof req.body?.cancelledAtIso === "string" ? req.body.cancelledAtIso : undefined,
+      cancelledAtIso: nowFn().toISOString(),
     });
 
     if (!result.ok) {
@@ -1538,6 +1796,137 @@ export async function startPilotGateway(
       refund: retryRes,
       settlement: updated ? { ...updated, cancelTokenHash: undefined } : undefined,
     });
+  });
+
+  // Authenticated Live GPS Broadcast for the logged-in verified driver (anti-spoofing + auto-syncs active rides!)
+  app.post("/api/me/gps", requireOwnDriverSession, async (req, res) => {
+    const session = getDriverSession(req);
+    await enforceAllApprovedCnhValidity();
+    const srv = drivers.get(session.driverId);
+    if (!srv) {
+      const v = auth.getVerificationRecord(session.driverId);
+      const isExpired = v?.status === "SUSPENDED" && v.cnhExpiresAtIso && Date.parse(v.cnhExpiresAtIso) <= Date.now();
+      return res.status(403).json({
+        code: isExpired ? "DRIVER_CNH_EXPIRED" : "DRIVER_NOT_VERIFIED",
+        error: isExpired
+          ? "Sua CNH venceu e o perfil foi suspenso. Reenvie a CNH renovada para ficar online."
+          : "Seu perfil precisa estar aprovado na verificação CNH + EAR antes de ficar online no mapa.",
+      });
+    }
+
+    const lat = Number(req.body?.lat);
+    const lng = Number(req.body?.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+      return res.status(400).json({ error: "Coordenadas lat/lng inválidas." });
+    }
+
+    const rawSpeed = Number(req.body?.speedKmh);
+    const speedKmh = Number.isFinite(rawSpeed) ? Math.max(0, Math.min(160, rawSpeed)) : 0;
+    const rawHeading = Number(req.body?.headingDeg);
+    const headingDeg = Number.isFinite(rawHeading)
+      ? ((rawHeading % 360) + 360) % 360
+      : 0;
+
+    // Auto-sync any active ride (EN_ROUTE_PICKUP / IN_PROGRESS) for this driver so passenger sees live movement!
+    const activeTrackings = srv.ledger
+      .listBookingTrackings(session.driverId)
+      .filter((t) => t.liveStatus === "EN_ROUTE_PICKUP" || t.liveStatus === "IN_PROGRESS");
+
+    const updatedBookingIds: string[] = [];
+    for (const trk of activeTrackings) {
+      srv.ledger.upsertBookingTracking({
+        bookingId: trk.bookingId,
+        driverId: session.driverId,
+        liveStatus: trk.liveStatus,
+        driverLat: lat,
+        driverLng: lng,
+        driverSpeedKmh: speedKmh,
+      });
+      pushBookingTrackingUpdate(session.driverId, trk.bookingId);
+      updatedBookingIds.push(trk.bookingId);
+    }
+
+    const requestedStatus = req.body?.status === "on_trip" ? "on_trip" : "available";
+    const effectiveStatus = updatedBookingIds.length > 0 ? "on_trip" : requestedStatus;
+    const directEphemeralId = `drv-live-${session.driverId}`;
+
+    let vehicle;
+    if (effectiveStatus === "on_trip") {
+      // LGPD privacy: while on a ride, keep EXACT coordinates only in private booking_live_tracking;
+      // on the public /map snapshot, hide bookableDriverId and snap to the H3 Res-9 cell center!
+      telemetry.removeVehicle(directEphemeralId);
+      const hourKey = nowFn().toISOString().slice(0, 13);
+      const tripHash = crypto
+        .createHash("sha256")
+        .update(`${session.driverId}:${hourKey}`)
+        .digest("hex")
+        .slice(0, 10);
+      const tripEphemeralId = `eph-trip-${tripHash}`;
+      const snapped = snapToH3Center(lat, lng);
+      trackDriverEphemeralId(session.driverId, tripEphemeralId);
+      vehicle = telemetry.ingestPing({
+        ephemeralId: tripEphemeralId,
+        lat: snapped.lat,
+        lng: snapped.lng,
+        speedKmh,
+        headingDeg,
+        status: "on_trip",
+        vehicleClass: srv.policy.vehicleClass,
+      });
+    } else {
+      const trackedIds = driverLiveEphemeralIds.get(session.driverId);
+      if (trackedIds) {
+        for (const id of trackedIds) {
+          if (id !== directEphemeralId) telemetry.removeVehicle(id);
+        }
+      }
+      trackDriverEphemeralId(session.driverId, directEphemeralId);
+      vehicle = telemetry.ingestPing({
+        ephemeralId: directEphemeralId,
+        lat,
+        lng,
+        speedKmh,
+        headingDeg,
+        status: "available",
+        vehicleClass: srv.policy.vehicleClass,
+        bookableDriverId: session.driverId,
+      });
+    }
+    broadcastTelemetrySnapshot();
+
+    return res.json({
+      ok: true,
+      online: true,
+      vehicle,
+      syncedActiveBookings: updatedBookingIds,
+    });
+  });
+
+  app.post("/api/me/gps/offline", requireOwnDriverSession, (req, res) => {
+    const session = getDriverSession(req);
+    let removed = telemetry.removeVehicle(`drv-live-${session.driverId}`);
+    const trackedIds = driverLiveEphemeralIds.get(session.driverId);
+    if (trackedIds) {
+      for (const id of trackedIds) {
+        if (telemetry.removeVehicle(id)) removed = true;
+      }
+      driverLiveEphemeralIds.delete(session.driverId);
+    }
+    if (removed) {
+      broadcastTelemetrySnapshot();
+    }
+    return res.json({ ok: true, online: false, removed });
+  });
+
+  app.delete("/api/me/block/:slotId", requireOwnDriverSession, (req, res) => {
+    const session = getDriverSession(req);
+    const srv = drivers.get(session.driverId);
+    if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
+    const removed = srv.ledger.removeManualBlock(session.driverId, String(req.params.slotId));
+    if (!removed) {
+      return res.status(404).json({ error: "Bloqueio manual não encontrado." });
+    }
+    return res.json({ ok: true });
   });
 
   app.post("/api/me/block", requireOwnDriverSession, (req, res) => {
@@ -1609,11 +1998,26 @@ export async function startPilotGateway(
   });
 
   app.post("/api/telemetry/ping", (req, res) => {
+    const pingKey = `ping:${getClientIp(req)}`;
+    const rateCheck = telemetryPingRateLimiter.check(pingKey);
+    if (!rateCheck.allowed) {
+      res.setHeader("Retry-After", String(rateCheck.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitos pings de telemetria. Tente novamente em ${rateCheck.retryAfterSeconds}s.`,
+      });
+    }
+    telemetryPingRateLimiter.recordFailure(pingKey);
     try {
-      const view = telemetry.ingestPing(req.body);
+      const payload =
+        mode === "real" && req.body && typeof req.body === "object"
+          ? { ...(req.body as Record<string, unknown>), bookableDriverId: undefined }
+          : req.body;
+      const view = telemetry.ingestPing(payload);
       return res.json({ ok: true, vehicle: view });
     } catch (err) {
-      return res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      const message = err instanceof Error ? err.message : String(err);
+      const status = message.includes("capacity exceeded") ? 429 : 400;
+      return res.status(status).json({ error: message });
     }
   });
 
@@ -1680,9 +2084,20 @@ export async function startPilotGateway(
   });
 
   app.post("/api/directory/register", async (req, res) => {
+    if (
+      mode === "real" &&
+      !auth.verifyReviewerSessionFromCookieHeader(req.headers.cookie) &&
+      !isLegacyDevAdminToken(req)
+    ) {
+      return res.status(401).json({
+        error: "Acesso restrito ao operador autorizado (/admin/verificacao) em modo real.",
+      });
+    }
     try {
+      const targetUrl = String(req.body?.url ?? "");
+      await assertSafeAgentUrlWithDns(targetUrl, { allowLoopback: mode !== "real" });
       const record = await directory.registerAgent({
-        url: String(req.body?.url ?? ""),
+        url: targetUrl,
         baseLocation: req.body?.baseLocation,
         ttlSeconds: req.body?.ttlSeconds ? Number(req.body.ttlSeconds) : undefined,
       });
@@ -1694,8 +2109,19 @@ export async function startPilotGateway(
   });
 
   app.post("/api/directory/sync", async (req, res) => {
+    if (
+      mode === "real" &&
+      !auth.verifyReviewerSessionFromCookieHeader(req.headers.cookie) &&
+      !isLegacyDevAdminToken(req)
+    ) {
+      return res.status(401).json({
+        error: "Acesso restrito ao operador autorizado (/admin/verificacao) em modo real.",
+      });
+    }
     try {
-      const result = await directory.syncFromPeerDirectory(String(req.body?.peerDirectoryUrl ?? ""));
+      const peerDirectoryUrl = String(req.body?.peerDirectoryUrl ?? "");
+      await assertSafeAgentUrlWithDns(peerDirectoryUrl, { allowLoopback: mode !== "real" });
+      const result = await directory.syncFromPeerDirectory(peerDirectoryUrl);
       return res.json({ ok: true, ...result });
     } catch (err) {
       const status = err instanceof SsrfBlockedError ? 403 : 502;
@@ -1901,6 +2327,7 @@ export async function startPilotGateway(
 
       const result = await passenger.requestQuote(targetUrl, quoteReq);
       if (result.response.kind === "openride.quote_offer") {
+        pruneRecentOffers();
         recentOffers.set(result.response.quoteId, {
           offer: result.response,
           taskId: result.taskId,
@@ -1930,9 +2357,26 @@ export async function startPilotGateway(
 
   app.post("/api/public/confirm", async (req, res) => {
     try {
+      pruneRecentOffers();
       const quoteId = String(req.body?.quoteId ?? "");
       const cached = recentOffers.get(quoteId);
-      const offer = cached?.offer ?? RideQuoteOfferSchema.parse(req.body?.offer);
+      let offer: RideQuoteOffer;
+      if (cached) {
+        offer = cached.offer;
+      } else {
+        if (mode === "real") {
+          return res.status(404).json({
+            error: "Cotação expirada ou não encontrada nesta instância. Solicite uma nova cotação.",
+          });
+        }
+        offer = RideQuoteOfferSchema.parse(req.body?.offer);
+        const knownUrl =
+          drivers.get(offer.providerDriverId)?.url ??
+          directory.discover().find((a) => a.driverId === offer.providerDriverId)?.url;
+        if (!knownUrl || knownUrl.replace(/\/+$/, "") !== offer.providerUrl.replace(/\/+$/, "")) {
+          await assertSafeAgentUrlWithDns(offer.providerUrl, { allowLoopback: true });
+        }
+      }
       const passengerId = String(req.body?.passengerId ?? "");
 
       const mandateId = `mnd_${crypto.randomUUID().slice(0, 12)}`;
@@ -1965,55 +2409,76 @@ export async function startPilotGateway(
       });
 
       const confirmed = await passenger.confirmBooking(offer, cmd, {
-        taskId: cached?.taskId,
+        taskId: cancelTokensByIdempotency.has(cmd.idempotencyKey) ? undefined : cached?.taskId,
         contextId: cached?.contextId,
       });
+      if (cached) {
+        // Confirm transitions the A2A task to a terminal state (COMPLETED/REJECTED); clear taskId so retries reach idempotency replay cleanly.
+        cached.taskId = undefined;
+      }
 
       let whatsappShareText: string | undefined;
       let passengerCancelToken: string | undefined;
       let cancellationPolicySummary: string | undefined;
+      let pixQrSvgDataUri: string | undefined;
       if (confirmed.response.kind === "openride.booking_receipt") {
         const r = confirmed.response;
         whatsappShareText = `Olá! Confirmei minha corrida via OpenRide (${r.bookingId}) com ${r.providerDisplayName} para ${r.scheduledAtIso} — R$ ${centsToBrl(r.fareCents).toFixed(2).replace(".", ",")} (Pix direto, 0% taxa).`;
+        if (r.paymentSettlement.pixPayload) {
+          pixQrSvgDataUri = await renderPixQrSvgDataUri(r.paymentSettlement.pixPayload);
+        }
 
         if (targetSrv) {
-          passengerCancelToken = crypto.randomBytes(32).toString("hex");
-          const cancelTokenHash = crypto
-            .createHash("sha256")
-            .update(passengerCancelToken)
-            .digest("hex");
+          const existingSettlement = targetSrv.ledger.getBookingSettlement(
+            r.providerDriverId,
+            r.bookingId,
+          );
+          if (existingSettlement) {
+            if (existingSettlement.passengerId === passengerId) {
+              passengerCancelToken = cancelTokensByIdempotency.get(cmd.idempotencyKey);
+            }
+          } else {
+            passengerCancelToken = crypto.randomBytes(32).toString("hex");
+            const cancelTokenHash = crypto
+              .createHash("sha256")
+              .update(passengerCancelToken)
+              .digest("hex");
 
-          targetSrv.ledger.upsertBookingSettlement({
-            bookingId: r.bookingId,
-            driverId: r.providerDriverId,
-            passengerId: r.passengerId,
-            paymentMethod: r.paymentSettlement.method,
-            paymentStatus: r.paymentSettlement.status,
-            referenceCode: r.paymentSettlement.referenceCode,
-            grossFareCents: r.fareCents,
-            cancelTokenHash,
-            bookedAtIso: r.confirmedAtIso,
-          });
+            targetSrv.ledger.upsertBookingSettlement({
+              bookingId: r.bookingId,
+              driverId: r.providerDriverId,
+              passengerId: r.passengerId,
+              paymentMethod: r.paymentSettlement.method,
+              paymentStatus: r.paymentSettlement.status,
+              referenceCode: r.paymentSettlement.referenceCode,
+              grossFareCents: r.fareCents,
+              cancelTokenHash,
+              bookedAtIso: r.confirmedAtIso,
+            });
+            rememberCancelToken(cmd.idempotencyKey, passengerCancelToken);
 
-          targetSrv.ledger.upsertBookingTracking({
-            bookingId: r.bookingId,
-            driverId: r.providerDriverId,
-            liveStatus: "CONFIRMED",
-            pickupLat: cached?.pickup?.lat,
-            pickupLng: cached?.pickup?.lng,
-            pickupLabel: cached?.pickup?.zoneLabel,
-            dropoffLat: cached?.dropoff?.lat,
-            dropoffLng: cached?.dropoff?.lng,
-            dropoffLabel: cached?.dropoff?.zoneLabel,
-            driverLat: targetSrv.policy.baseLocation.lat,
-            driverLng: targetSrv.policy.baseLocation.lng,
-            driverSpeedKmh: 0,
-            updatedAtIso: r.confirmedAtIso,
-          });
+            targetSrv.ledger.upsertBookingTracking({
+              bookingId: r.bookingId,
+              driverId: r.providerDriverId,
+              liveStatus: "CONFIRMED",
+              pickupLat: cached?.pickup?.lat,
+              pickupLng: cached?.pickup?.lng,
+              pickupLabel: cached?.pickup?.zoneLabel,
+              dropoffLat: cached?.dropoff?.lat,
+              dropoffLng: cached?.dropoff?.lng,
+              dropoffLabel: cached?.dropoff?.zoneLabel,
+              driverLat: targetSrv.policy.baseLocation.lat,
+              driverLng: targetSrv.policy.baseLocation.lng,
+              driverSpeedKmh: 0,
+              updatedAtIso: r.confirmedAtIso,
+            });
+          }
 
+          const effectivePayMode =
+            r.paymentSettlement.method === "pix_api_prepaid" ? "pix_api_prepaid" : "pix_on_pickup";
           cancellationPolicySummary = formatCancellationPolicySummary(
             targetSrv.policy.cancellationPolicy,
-            targetSrv.policy.defaultPaymentMode,
+            effectivePayMode,
           );
         }
       }
@@ -2023,6 +2488,7 @@ export async function startPilotGateway(
         whatsappShareText,
         passengerCancelToken,
         cancellationPolicySummary,
+        pixQrSvgDataUri,
       });
     } catch (err) {
       return res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
@@ -2035,8 +2501,6 @@ export async function startPilotGateway(
     const driverId = String(req.body?.driverId ?? "").trim();
     const cancelToken = String(req.body?.cancelToken ?? "").trim();
     const reason = String(req.body?.reason ?? "passenger_requested").slice(0, 240);
-    const cancelledAtIso =
-      typeof req.body?.cancelledAtIso === "string" ? req.body.cancelledAtIso : undefined;
 
     if (!bookingId || !driverId || !cancelToken) {
       return res.status(400).json({
@@ -2066,7 +2530,7 @@ export async function startPilotGateway(
       bookingId,
       actor: "passenger",
       reason,
-      cancelledAtIso,
+      cancelledAtIso: nowFn().toISOString(),
     });
     if (!result.ok) {
       return res.status(result.httpStatus).json({ code: result.code, error: result.error });
@@ -2236,13 +2700,26 @@ export async function startPilotGateway(
     });
   });
 
-  app.put("/api/driver/:driverId/policy", requireDriverAccessForParam, (req, res) => {
+  app.put("/api/driver/:driverId/policy", requireDriverAccessForParam, async (req, res) => {
     const driverId = String(req.params.driverId);
     const srv = drivers.get(driverId);
     if (!srv) return res.status(404).json({ error: "Driver not found" });
     try {
-      const updated = srv.updatePolicy({ ...srv.policy, ...req.body, driverId });
+      const editable = pickEditablePolicyFields(req.body);
+      const updated = srv.updatePolicy({
+        ...srv.policy,
+        ...editable,
+        driverId,
+        // Never allow overriding compliance or bypassing anti-SSRF via trustedPeers here
+        compliance: srv.policy.compliance,
+        trustedPeers: srv.policy.trustedPeers,
+      });
       saveDriverPolicyAtomic(path.join(dataDir, "policies", `${driverId}.json`), updated);
+      await directory.registerAgent({
+        url: srv.url,
+        baseLocation: srv.policy.baseLocation,
+        ttlSeconds: 600,
+      }).catch(() => {});
       return res.json({ ok: true, policy: updated });
     } catch (err) {
       return res.status(422).json({ error: err instanceof Error ? err.message : String(err) });
@@ -2277,6 +2754,7 @@ export async function startPilotGateway(
   return {
     mode,
     requireKyc,
+    supportPixEnabled: Boolean(supportPixConfig),
     url,
     port: addr.port,
     adminToken,
@@ -2295,6 +2773,7 @@ export async function startPilotGateway(
     async close() {
       fleetSimulator.stop();
       clearInterval(telemetryBroadcastTimer);
+      clearInterval(directoryRefreshTimer);
       for (const res of telemetrySseClients) res.end();
       telemetrySseClients.clear();
       for (const bucket of driverAlertClients.values()) {
@@ -2322,13 +2801,34 @@ const isDirectEntry =
   path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
 
 if (isDirectEntry) {
-  startPilotGateway()
+  loadLocalDotEnvIfPresent();
+  const cliModeArg = process.argv.find((a) => a.startsWith("--mode="))?.slice("--mode=".length);
+  const effectiveMode = (cliModeArg ?? process.env.OPENRIDE_MODE)?.toLowerCase() === "real" ? "real" : "demo";
+  const isProdReal = effectiveMode === "real" && process.env.NODE_ENV === "production";
+  if (effectiveMode === "real" && !isProdReal) {
+    try {
+      validateRealModeSecrets({
+        networkSecret: process.env.OPENRIDE_NETWORK_SECRET,
+        pixWebhookSecret: process.env.OPENRIDE_PIX_WEBHOOK_SECRET,
+        reviewerPassword: process.env.OPENRIDE_REVIEWER_PASSWORD,
+        kycVaultKey: process.env.OPENRIDE_KYC_VAULT_KEY ?? process.env.OPENRIDE_NETWORK_SECRET,
+      });
+    } catch (err) {
+      console.warn(
+        `[OpenRide Warning] ${err instanceof Error ? err.message : String(err)} (em NODE_ENV=production o boot será bloqueado).`,
+      );
+    }
+  }
+  startPilotGateway({ strictProductionSecrets: isProdReal })
     .then((gw) => {
       console.log(`\nOpenRide Pilot Gateway v0.5 [MODO=${gw.mode.toUpperCase()} · KYC_CNH_EAR=${gw.requireKyc ? "ON" : "OFF"}] em ${gw.url}`);
       console.log(`  • Mapa Vivo & Raio-X da Via:   ${gw.url}/map`);
       console.log(`  • Cadastro de Motorista Real:  ${gw.url}/cadastro`);
       console.log(`  • Painel Privado (Cookie):     ${gw.url}/meu-painel`);
       console.log(`  • Painel Revisor CNH/EAR:      ${gw.url}/admin/verificacao`);
+      if (gw.supportPixEnabled) {
+        console.log(`  • Apoie o OpenRide (Pix):      ${gw.url}/apoiar`);
+      }
       console.log(`  • Diretório Federado A2A:      ${gw.url}/api/directory/discover`);
       if (gw.mode === "demo" && gw.adminToken) {
         console.log(`  • Link Demo (Alfa):            ${gw.url}/book/driver-alfa`);

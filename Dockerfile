@@ -2,7 +2,7 @@
 FROM node:22-bookworm-slim AS builder
 WORKDIR /app
 
-COPY package.json package-lock.json tsconfig.json ./
+COPY package.json package-lock.json tsconfig.base.json tsconfig.json ./
 COPY packages ./packages
 COPY apps ./apps
 COPY scripts ./scripts
@@ -15,6 +15,8 @@ WORKDIR /app
 
 ENV NODE_ENV=production
 ENV OPENRIDE_MODE=real
+ENV OPENRIDE_HOST=0.0.0.0
+ENV OPENRIDE_TRUST_PROXY=1
 ENV OPENRIDE_PILOT_PORT=4100
 
 COPY --from=builder /app/package.json /app/package-lock.json ./
@@ -32,4 +34,4 @@ VOLUME ["/app/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:4100/api/telemetry/snapshot').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
-CMD ["npx", "tsx", "apps/pilot-gateway/src/server.ts", "--mode=real"]
+CMD ["node", "apps/pilot-gateway/dist/server.js", "--mode=real"]

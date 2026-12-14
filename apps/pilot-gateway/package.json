@@ -14,6 +14,10 @@
     "@openride/telemetry": "0.1.0",
     "express": "^5.2.1",
     "leaflet": "^1.9.4",
+    "qrcode": "^1.5.4",
     "zod": "^4.6.0"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.6"
   }
 }

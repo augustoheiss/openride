@@ -102,9 +102,12 @@ async function registerDriverAndBook(
 
 describe("Onda 4 — Cancelamento Seguro, Estorno Pix BCB e2eid e Bloqueio Pós-Corrida", () => {
   it("handles prepaid Pix e2eid webhook, blocks wrong token (403), refunds automatically once, and handles insufficient funds retry", async () => {
+    let fakeNow = new Date("2026-12-24T11:00:00Z");
     const gw = await startPilotGateway({
       mode: "real",
       requireKyc: false,
+      allowPixSimulatorFallback: true,
+      now: () => fakeNow,
       port: 0,
       dataDir: createTmpDataDir(),
       geocoder: new OsmBrazilGeocoder({ offlineOnly: true }),
@@ -165,6 +168,7 @@ describe("Onda 4 — Cancelamento Seguro, Estorno Pix BCB e2eid e Bloqueio Pós-
     expect(gw.paymentAdapter.simulator.refundCallsCount).toBe(0);
 
     // 4. Legitimate passenger cancellation in advance -> automatic 100% BCB Pix refund + slot freed!
+    fakeNow = new Date("2026-12-24T11:00:00Z");
     const okCancel = await fetch(`${gw.url}/api/public/cancel`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -172,7 +176,6 @@ describe("Onda 4 — Cancelamento Seguro, Estorno Pix BCB e2eid e Bloqueio Pós-
         bookingId: b1.bookingId,
         driverId: b1.driverId,
         cancelToken: b1.cancelToken,
-        cancelledAtIso: "2026-12-24T11:00:00Z",
       }),
     });
     expect(okCancel.status).toBe(200);
@@ -197,6 +200,7 @@ describe("Onda 4 — Cancelamento Seguro, Estorno Pix BCB e2eid e Bloqueio Pós-
     expect(srv1.ledger.listActiveSlots(b1.driverId)).toHaveLength(0);
 
     // 5. Duplicate cancel attempt -> 409 Conflict, NEVER double refunds!
+    fakeNow = new Date("2026-12-24T11:01:00Z");
     const dupCancel = await fetch(`${gw.url}/api/public/cancel`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -204,7 +208,6 @@ describe("Onda 4 — Cancelamento Seguro, Estorno Pix BCB e2eid e Bloqueio Pós-
         bookingId: b1.bookingId,
         driverId: b1.driverId,
         cancelToken: b1.cancelToken,
-        cancelledAtIso: "2026-12-24T11:01:00Z",
       }),
     });
     expect(dupCancel.status).toBe(409);
@@ -255,9 +258,12 @@ describe("Onda 4 — Cancelamento Seguro, Estorno Pix BCB e2eid e Bloqueio Pós-
   });
 
   it("SECURITY INVARIANT: strictly blocks cancellation and Pix refund AFTER ride completion or after ride start/end time", async () => {
+    let fakeNow = new Date("2026-12-26T14:00:00Z");
     const gw = await startPilotGateway({
       mode: "real",
       requireKyc: false,
+      allowPixSimulatorFallback: true,
+      now: () => fakeNow,
       port: 0,
       dataDir: createTmpDataDir(),
       geocoder: new OsmBrazilGeocoder({ offlineOnly: true }),
@@ -297,6 +303,7 @@ describe("Onda 4 — Cancelamento Seguro, Estorno Pix BCB e2eid e Bloqueio Pós-
     expect(completeRes.status).toBe(200);
 
     // Passenger attempts post-completion cancellation -> 409 BOOKING_ALREADY_COMPLETED, 0 refund calls!
+    fakeNow = new Date("2026-12-26T14:00:00Z");
     const paxAfterComplete = await fetch(`${gw.url}/api/public/cancel`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -304,7 +311,6 @@ describe("Onda 4 — Cancelamento Seguro, Estorno Pix BCB e2eid e Bloqueio Pós-
         bookingId: completedRide.bookingId,
         driverId: completedRide.driverId,
         cancelToken: completedRide.cancelToken,
-        cancelledAtIso: "2026-12-26T14:00:00Z",
       }),
     });
     expect(paxAfterComplete.status).toBe(409);
@@ -346,6 +352,7 @@ describe("Onda 4 — Cancelamento Seguro, Estorno Pix BCB e2eid e Bloqueio Pós-
     });
 
     // Attempt cancel at ride start time -> 409 RIDE_ALREADY_STARTED
+    fakeNow = new Date("2026-12-27T15:05:00Z");
     const paxAtStart = await fetch(`${gw.url}/api/public/cancel`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -353,7 +360,6 @@ describe("Onda 4 — Cancelamento Seguro, Estorno Pix BCB e2eid e Bloqueio Pós-
         bookingId: endedRide.bookingId,
         driverId: endedRide.driverId,
         cancelToken: endedRide.cancelToken,
-        cancelledAtIso: "2026-12-27T15:05:00Z",
       }),
     });
     expect(paxAtStart.status).toBe(409);
@@ -361,6 +367,7 @@ describe("Onda 4 — Cancelamento Seguro, Estorno Pix BCB e2eid e Bloqueio Pós-
     expect(gw.paymentAdapter.simulator.refundCallsCount).toBe(0);
 
     // Attempt cancel after ride estimated end time -> 409 RIDE_ALREADY_ENDED
+    fakeNow = new Date("2026-12-27T18:00:00Z");
     const paxAfterEnd = await fetch(`${gw.url}/api/public/cancel`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -368,7 +375,6 @@ describe("Onda 4 — Cancelamento Seguro, Estorno Pix BCB e2eid e Bloqueio Pós-
         bookingId: endedRide.bookingId,
         driverId: endedRide.driverId,
         cancelToken: endedRide.cancelToken,
-        cancelledAtIso: "2026-12-27T18:00:00Z",
       }),
     });
     expect(paxAfterEnd.status).toBe(409);
@@ -414,7 +420,8 @@ describe("Onda 4 — Cancelamento Seguro, Estorno Pix BCB e2eid e Bloqueio Pós-
     expect(trackSnap.driverPosition.lat).toBeCloseTo(-23.601, 3);
     expect(trackSnap.driverPosition.speedKmh).toBe(48);
 
-    // Even with an early timestamp, passenger cannot cancel once driver started IN_PROGRESS!
+    // Even with an early clock AND forged client timestamp, passenger cannot cancel once driver started IN_PROGRESS!
+    fakeNow = new Date("2026-12-27T10:00:00Z");
     const paxWhileInProgress = await fetch(`${gw.url}/api/public/cancel`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -422,7 +429,7 @@ describe("Onda 4 — Cancelamento Seguro, Estorno Pix BCB e2eid e Bloqueio Pós-
         bookingId: endedRide.bookingId,
         driverId: endedRide.driverId,
         cancelToken: endedRide.cancelToken,
-        cancelledAtIso: "2026-12-27T10:00:00Z",
+        cancelledAtIso: "2026-12-27T09:00:00Z",
       }),
     });
     expect(paxWhileInProgress.status).toBe(409);

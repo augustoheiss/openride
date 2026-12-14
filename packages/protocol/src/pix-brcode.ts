@@ -4,17 +4,17 @@
  */
 
 export interface PixBrCodeInput {
-  /** Driver's Pix key (EVP random key, email, phone +55..., or CNPJ/CPF stored privately outside Git) */
+  /** Driver or project Pix key (EVP random key, email, phone +55..., or CNPJ/CPF stored privately outside Git) */
   pixKey: string;
   /** Beneficiary display name (sanitized to ASCII, max 25 chars per BCB spec) */
   merchantName: string;
   /** Beneficiary city (sanitized to ASCII, max 15 chars per BCB spec) */
   merchantCity: string;
-  /** Exact amount in integer cents (e.g. 8667 => "86.67") */
-  amountCents: number;
+  /** Optional exact amount in integer cents (e.g. 8667 => "86.67"). Omit for BCB open-value static Pix. */
+  amountCents?: number;
   /** Transaction identifier (sanitized to alphanumeric [A-Za-z0-9], max 25 chars) */
   txid?: string;
-  /** Optional short description inside Tag 26 subtag 02 */
+  /** Optional short description inside Tag 26 subtag 02 (clamped to keep Tag 26 <= 99 bytes) */
   description?: string;
 }
 
@@ -67,8 +67,10 @@ export function generatePixBrCode(input: PixBrCodeInput): string {
   if (!pixKey) {
     throw new RangeError("pixKey must be a non-empty string");
   }
-  if (!Number.isSafeInteger(input.amountCents) || input.amountCents <= 0) {
-    throw new RangeError("amountCents must be a positive safe integer");
+  if (input.amountCents !== undefined) {
+    if (!Number.isSafeInteger(input.amountCents) || input.amountCents <= 0) {
+      throw new RangeError("amountCents must be a positive safe integer");
+    }
   }
 
   const merchantName = sanitizeEmvAscii(input.merchantName, 25);
@@ -79,12 +81,17 @@ export function generatePixBrCode(input: PixBrCodeInput): string {
 
   const gui = tlv("00", "br.gov.bcb.pix");
   const keyField = tlv("01", pixKey);
-  const descField = input.description
-    ? tlv("02", sanitizeEmvAscii(input.description, 40))
-    : "";
+  const usedBytesInTag26 = new TextEncoder().encode(`${gui}${keyField}`).length;
+  const maxDescValueBytes = Math.min(40, 99 - usedBytesInTag26 - 4);
+  const sanitizedDesc =
+    input.description && maxDescValueBytes > 0
+      ? sanitizeEmvAscii(input.description, maxDescValueBytes)
+      : "";
+  const descField = sanitizedDesc ? tlv("02", sanitizedDesc) : "";
   const merchantAccountInfo = tlv("26", `${gui}${keyField}${descField}`);
 
-  const amountStr = (input.amountCents / 100).toFixed(2);
+  const amountField =
+    input.amountCents !== undefined ? tlv("54", (input.amountCents / 100).toFixed(2)) : "";
   const txid = sanitizePixTxid(input.txid);
   const additionalData = tlv("62", tlv("05", txid));
 
@@ -93,7 +100,7 @@ export function generatePixBrCode(input: PixBrCodeInput): string {
     merchantAccountInfo +
     tlv("52", "0000") +
     tlv("53", "986") +
-    tlv("54", amountStr) +
+    amountField +
     tlv("58", "BR") +
     tlv("59", merchantName) +
     tlv("60", merchantCity) +

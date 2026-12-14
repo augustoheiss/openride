@@ -113,11 +113,19 @@ describe("Onda 2 Fatia 2.2 — Pilot Gateway, Mobile Booking, Pix BR Code & What
         paymentSettlement: { platformFeeCents: number; pixPayload?: string };
       };
       whatsappShareText?: string;
+      pixQrSvgDataUri?: string;
     };
     expect(confirmBody.response.kind).toBe("openride.booking_receipt");
     expect(confirmBody.response.handoffChain).toEqual(["driver-alfa", "driver-beta"]);
     expect(confirmBody.response.paymentSettlement.platformFeeCents).toBe(0);
     expect(confirmBody.response.paymentSettlement.pixPayload).toBeDefined();
+    expect(confirmBody.pixQrSvgDataUri).toBeDefined();
+    expect(confirmBody.pixQrSvgDataUri!.startsWith("data:image/svg+xml;base64,")).toBe(true);
+    const decodedDriverQrSvg = Buffer.from(
+      confirmBody.pixQrSvgDataUri!.slice("data:image/svg+xml;base64,".length),
+      "base64",
+    ).toString("utf-8");
+    expect(decodedDriverQrSvg).toContain("<svg");
     expect(verifyPixBrCodeCrc(confirmBody.response.paymentSettlement.pixPayload!)).toBe(true);
     expect(confirmBody.whatsappShareText).toContain("OpenRide");
 

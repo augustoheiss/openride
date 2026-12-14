@@ -10,7 +10,7 @@ import {
 } from "@openride/protocol";
 import { z } from "zod";
 import { SqliteDirectoryStore, type DirectoryAgentRecord } from "./directory-store.js";
-import { assertSafeAgentUrl } from "./ssrf-guard.js";
+import { assertSafeAgentUrl, assertSafeAgentUrlWithDns } from "./ssrf-guard.js";
 
 const H3_DIR_RESOLUTION = 9;
 
@@ -92,12 +92,13 @@ export class FederatedDirectoryService {
    * Enforces SSRF guard, A2A OpenRide extension schema, and LGPD zero-PII guard.
    */
   async registerAgent(input: RegisterAgentInput): Promise<DirectoryAgentRecord> {
-    const parsedUrl = assertSafeAgentUrl(input.url, { allowLoopback: this.allowLoopback });
+    const parsedUrl = await assertSafeAgentUrlWithDns(input.url, { allowLoopback: this.allowLoopback });
     const normalizedUrl = parsedUrl.toString().replace(/\/+$/, "");
 
     const timedFetch: typeof fetch = (reqInput, init) =>
       fetch(reqInput, {
         ...init,
+        redirect: "error",
         signal: AbortSignal.timeout(this.requestTimeoutMs),
       });
 
@@ -176,7 +177,7 @@ export class FederatedDirectoryService {
     peerDirectoryBaseUrl: string,
     nowMs: number = Date.now(),
   ): Promise<{ syncedCount: number; skippedCount: number }> {
-    const safePeer = assertSafeAgentUrl(peerDirectoryBaseUrl, {
+    const safePeer = await assertSafeAgentUrlWithDns(peerDirectoryBaseUrl, {
       allowLoopback: this.allowLoopback,
     });
     const base = safePeer.toString().replace(/\/+$/, "");
@@ -184,6 +185,7 @@ export class FederatedDirectoryService {
 
     const res = await fetch(`${base}/api/directory/discover`, {
       method: "GET",
+      redirect: "error",
       signal: AbortSignal.timeout(this.requestTimeoutMs),
     });
 

@@ -397,8 +397,10 @@ export class OsmBrazilGeocoder implements GeocodingPort {
   private readonly offlineOnly: boolean;
   private readonly fetchImpl: typeof fetch;
 
+  private static readonly MAX_CACHE_ENTRIES = 500;
   private readonly cache = new Map<string, { places: GeocodedPlace[]; expiresAtMs: number }>();
   private lastNominatimCallMs = 0;
+  private nominatimQueue: Promise<void> = Promise.resolve();
 
   constructor(options: OsmBrazilGeocoderOptions = {}) {
     this.nominatimBaseUrl = (
@@ -414,12 +416,35 @@ export class OsmBrazilGeocoder implements GeocodingPort {
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
-  private async throttleNominatim(): Promise<void> {
-    const waitMs = this.minNominatimIntervalMs - (Date.now() - this.lastNominatimCallMs);
-    if (waitMs > 0) {
-      await new Promise((r) => setTimeout(r, waitMs));
+  private setCache(key: string, places: GeocodedPlace[], ttlMs = 10 * 60_000): void {
+    const nowMs = Date.now();
+    for (const [k, entry] of this.cache.entries()) {
+      if (entry.expiresAtMs <= nowMs) {
+        this.cache.delete(k);
+      }
     }
-    this.lastNominatimCallMs = Date.now();
+    if (this.cache.has(key)) {
+      this.cache.delete(key);
+    }
+    while (this.cache.size >= OsmBrazilGeocoder.MAX_CACHE_ENTRIES) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.cache.delete(oldestKey);
+    }
+    this.cache.set(key, { places, expiresAtMs: nowMs + ttlMs });
+  }
+
+  private async throttleNominatim(): Promise<void> {
+    const run = async () => {
+      const waitMs = this.minNominatimIntervalMs - (Date.now() - this.lastNominatimCallMs);
+      if (waitMs > 0) {
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+      this.lastNominatimCallMs = Date.now();
+    };
+    const next = this.nominatimQueue.then(run, run);
+    this.nominatimQueue = next;
+    await next;
   }
 
   private searchLocalFallback(query: string, limit: number): GeocodedPlace[] {
@@ -689,7 +714,7 @@ export class OsmBrazilGeocoder implements GeocodingPort {
         "direct-coords",
       );
       const places = [place];
-      this.cache.set(cacheKey, { places, expiresAtMs: Date.now() + 10 * 60_000 });
+      this.setCache(cacheKey, places);
       return places;
     }
 
@@ -710,7 +735,7 @@ export class OsmBrazilGeocoder implements GeocodingPort {
           fromUrl.placeName,
         );
         const places = [place];
-        this.cache.set(cacheKey, { places, expiresAtMs: Date.now() + 10 * 60_000 });
+        this.setCache(cacheKey, places);
         return places;
       }
     }
@@ -762,10 +787,7 @@ export class OsmBrazilGeocoder implements GeocodingPort {
     }
 
     if (results.length > 0) {
-      this.cache.set(cacheKey, {
-        places: results,
-        expiresAtMs: Date.now() + 10 * 60_000,
-      });
+      this.setCache(cacheKey, results);
     }
 
     return results;

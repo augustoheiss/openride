@@ -1,282 +1,249 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="pt-BR" data-theme="dark" data-resolved-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>OpenRide v0.5 — Mapa Vivo H3 & Raio-X da Via</title>
+    <title>OpenRide — Mapa Vivo H3 &amp; Raio-X da Via</title>
     <link rel="manifest" href="/manifest.webmanifest" />
-    <meta name="theme-color" content="#0b1020" />
+    <meta name="theme-color" content="#070b14" />
     <link
       rel="icon"
       type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1020'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%2338bdf8' stroke-width='6'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%2334d399'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23070b14'/%3E%3Cpath d='M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z' fill='%230e1525' stroke='%2310b981' stroke-width='3.5'/%3E%3Cpath d='M23 39C23 28 41 36 41 25' fill='none' stroke='%2338bdf8' stroke-width='3.5' stroke-linecap='round'/%3E%3Ccircle cx='23' cy='39' r='4' fill='%2310b981'/%3E%3Ccircle cx='41' cy='25' r='4' fill='%23f59e0b'/%3E%3C/svg%3E"
+    />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("openride_theme") || "dark";
+          var r =
+            t === "system"
+              ? window.matchMedia("(prefers-color-scheme: light)").matches
+                ? "light"
+                : "dark"
+              : t;
+          document.documentElement.setAttribute("data-theme", t);
+          document.documentElement.setAttribute("data-resolved-theme", r);
+        } catch (e) {}
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
     />
     <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" />
+    <link rel="stylesheet" href="/assets/openride-ui.css" />
+    <script src="/assets/openride-ui.js"></script>
     <style>
-      :root {
-        --bg: #0b1020;
-        --panel: #121a30;
-        --border: #243154;
-        --text: #e6ecf8;
-        --muted: #93a4c8;
-        --accent: #38bdf8;
-        --green: #34d399;
-        --amber: #fbbf24;
-        --red: #f87171;
-      }
-      * { box-sizing: border-box; }
-      body {
-        margin: 0;
-        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-        background: var(--bg);
-        color: var(--text);
-        line-height: 1.45;
-      }
-      header {
-        padding: 14px 20px;
-        border-bottom: 1px solid var(--border);
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 12px;
-      }
-      .brand { display: flex; align-items: center; gap: 10px; }
-      h1 { margin: 0; font-size: 1.12rem; }
-      nav { display: flex; gap: 8px; flex-wrap: wrap; }
-      nav a, .btn-inline {
-        color: var(--text);
-        text-decoration: none;
-        background: #172546;
-        border: 1px solid var(--border);
-        padding: 6px 12px;
-        border-radius: 999px;
-        font-size: 0.83rem;
-        font-weight: 600;
-        cursor: pointer;
-      }
-      nav a.active { background: #1d4ed8; border-color: #3b82f6; }
-      nav a.highlight { background: #047857; border-color: var(--green); }
-      .mode-banner {
-        margin: 12px 20px 0;
-        padding: 10px 14px;
-        border-radius: 10px;
-        border: 1px solid var(--border);
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 8px;
-        font-size: 0.86rem;
-      }
-      .mode-banner.real { background: #052e23; border-color: #065f46; color: #a7f3d0; }
-      .mode-banner.demo { background: #3b2208; border-color: #92400e; color: #fde68a; }
-      .kpi-bar {
+      .map-wrap-page {
+        max-width: 1240px;
+        margin: 0 auto;
+        padding: 16px 20px 44px;
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-        gap: 12px;
-        padding: 12px 20px 0;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 16px;
       }
-      .kpi {
-        background: var(--panel);
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        padding: 12px 14px;
+      .map-wrap-page > *,
+      .layout > *,
+      .side > * {
+        min-width: 0;
       }
-      .kpi .label { color: var(--muted); font-size: 0.78rem; }
-      .kpi .val { font-size: 1.35rem; font-weight: 800; margin-top: 2px; }
+      .map-wrap-page .mode-banner,
+      .map-wrap-page .kpi-bar {
+        max-width: none;
+        margin: 0;
+        padding-left: 0;
+        padding-right: 0;
+        padding-top: 0;
+      }
       .layout {
         display: grid;
         grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr);
         gap: 16px;
-        padding: 16px 20px 28px;
         align-items: start;
       }
-      @media (max-width: 960px) {
-        .layout { grid-template-columns: 1fr; }
-        .map-card { position: static !important; }
-      }
-      .card {
-        background: var(--panel);
-        border: 1px solid var(--border);
-        border-radius: 14px;
-        padding: 16px;
+      @media (max-width: 980px) {
+        .layout {
+          grid-template-columns: 1fr;
+        }
+        .map-card {
+          position: static !important;
+        }
       }
       .map-card {
         position: sticky;
-        top: 16px;
+        top: 80px;
       }
       .map-search {
         display: flex;
         gap: 8px;
+        flex-wrap: wrap;
         margin-bottom: 10px;
       }
       .map-search input {
         flex: 1;
-        padding: 8px 12px;
-        border-radius: 8px;
-        border: 1px solid var(--border);
-        background: #080c17;
-        color: var(--text);
-        font-size: 0.88rem;
+        min-width: 220px;
       }
       .map-search button {
+        width: auto;
+        margin-top: 0;
+        min-height: 42px;
         padding: 8px 14px;
-        border-radius: 8px;
-        border: 1px solid #3b82f6;
-        background: #1d4ed8;
-        color: #fff;
-        font-weight: 700;
         font-size: 0.85rem;
-        cursor: pointer;
       }
       #map {
         width: 100%;
-        height: 600px;
-        border-radius: 10px;
-        background: #0d1426;
+        height: 580px;
+        border-radius: 12px;
+        background: var(--bg);
         border: 1px solid var(--border);
       }
-      /* Dark mode styling for keyless OpenStreetMap tiles */
-      #map .leaflet-tile-pane {
-        filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%);
+      @media (max-width: 640px) {
+        #map {
+          height: 420px;
+        }
       }
-      .side { display: grid; gap: 14px; align-content: start; }
-      h2 { margin: 0 0 10px; font-size: 1rem; }
-      .muted { color: var(--muted); font-size: 0.86rem; }
-      button.corridor-item {
-        width: 100%;
-        text-align: left;
-        color: var(--text);
-        font-family: inherit;
-        padding: 10px 12px;
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        margin-bottom: 8px;
-        cursor: pointer;
-        background: #0e162a;
-        transition: border-color 0.15s, background-color 0.15s;
-      }
-      button.corridor-item:hover, button.corridor-item.selected {
-        border-color: var(--accent);
-        background: #13203d;
-      }
-      .pill {
-        display: inline-block;
-        padding: 2px 8px;
-        border-radius: 999px;
-        font-size: 0.72rem;
-        font-weight: 700;
-        text-transform: uppercase;
-      }
-      .pill.fluido { background: #064e3b; color: var(--green); }
-      .pill.moderado { background: #78350f; color: var(--amber); }
-      .pill.lento { background: #7f1d1d; color: var(--red); }
-      .xray-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 8px;
-        margin-top: 10px;
-      }
-      .xray-box {
-        background: #080c17;
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 8px 10px;
-      }
-      .xray-box .big { font-size: 1.15rem; font-weight: 800; color: var(--accent); }
-      .dir-row {
-        padding: 8px 0;
-        border-bottom: 1px solid #1d2a4b;
+      .map-legend {
         display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 8px;
-        font-size: 0.86rem;
-      }
-      .cta-link {
-        color: #fff;
-        background: #047857;
-        border: 1px solid var(--green);
-        padding: 4px 10px;
-        border-radius: 8px;
-        text-decoration: none;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-top: 10px;
         font-size: 0.78rem;
-        font-weight: 700;
-        white-space: nowrap;
+        color: var(--muted);
       }
-      .hidden { display: none; }
+      .legend-item {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .legend-dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        display: inline-block;
+      }
+      .side {
+        display: grid;
+        gap: 14px;
+        align-content: start;
+      }
     </style>
   </head>
   <body>
-    <header>
-      <div class="brand">
-        <h1>OpenRide v0.5 — Mapa Vivo H3 &amp; Raio-X da Via</h1>
+    <header class="or-header">
+      <div class="or-header-inner">
+        <a href="/" class="or-brand" aria-label="OpenRide Página Inicial">
+          <svg class="or-brand-logo" viewBox="0 0 64 64" aria-hidden="true">
+            <rect width="64" height="64" rx="16" fill="#0e1525" stroke="rgba(148,163,184,0.28)" stroke-width="2" />
+            <path d="M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z" fill="#070b14" stroke="#10b981" stroke-width="3.2" />
+            <path d="M23 39C23 28 41 36 41 25" fill="none" stroke="#38bdf8" stroke-width="3.2" stroke-linecap="round" />
+            <circle cx="23" cy="39" r="3.8" fill="#10b981" />
+            <circle cx="41" cy="25" r="3.8" fill="#f59e0b" />
+          </svg>
+          <span class="or-brand-text">
+            <span class="or-brand-name">OpenRide</span>
+            <span class="or-brand-sub">Mapa Vivo H3 &amp; Raio-X</span>
+          </span>
+        </a>
+
+        <div class="or-header-right">
+          <nav class="or-nav" id="orMainNav" aria-label="Navegação principal">
+            <a href="/">Início</a>
+            <a href="/book">Agendar Corrida</a>
+            <a href="/map" class="active">Mapa Vivo</a>
+            <a href="/cadastro" class="highlight">Sou Motorista</a>
+            <a href="/meu-painel">Meu Painel</a>
+            <a href="/apoiar" id="navSupportLink" class="hidden support-nav">♥ Apoiar</a>
+            <button id="simToggleBtn" type="button" class="btn-inline hidden" onclick="toggleSimulator()">Pausar Frota Simulada</button>
+          </nav>
+
+          <div class="theme-toggle" role="radiogroup" aria-label="Tema da interface">
+            <button type="button" class="theme-toggle-option" data-theme="light" role="radio" aria-checked="false">☀ Claro</button>
+            <button type="button" class="theme-toggle-option active" data-theme="dark" role="radio" aria-checked="true">🌙 Escuro</button>
+            <button type="button" class="theme-toggle-option" data-theme="system" role="radio" aria-checked="false">Auto</button>
+          </div>
+
+          <button type="button" class="or-menu-btn" aria-label="Abrir menu" aria-expanded="false" aria-controls="orMainNav">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <line x1="3" y1="6" x2="21" y2="6" />
+              <line x1="3" y1="12" x2="21" y2="12" />
+              <line x1="3" y1="18" x2="21" y2="18" />
+            </svg>
+          </button>
+        </div>
       </div>
-      <nav>
-        <a href="/map" class="active">Mapa Vivo</a>
-        <a href="/book">Agendar Corrida</a>
-        <a href="/cadastro" class="highlight">Sou Motorista (Cadastrar)</a>
-        <a href="/meu-painel">Meu Painel</a>
-        <button id="simToggleBtn" type="button" class="btn-inline hidden" onclick="toggleSimulator()">Pausar Frota Simulada</button>
-      </nav>
     </header>
 
-    <div id="modeBanner" class="mode-banner hidden"></div>
+    <div class="map-wrap-page">
+      <div id="modeBanner" class="mode-banner hidden"></div>
 
-    <section class="kpi-bar">
-      <div class="kpi">
-        <div class="label">Carros ativos na rede agora</div>
-        <div class="val" id="kpiActive">--</div>
-      </div>
-      <div class="kpi">
-        <div class="label">Livres para corrida agora</div>
-        <div class="val" style="color:var(--green);" id="kpiAvailable">--</div>
-      </div>
-      <div class="kpi">
-        <div class="label">Passagens hoje nas vias monitoradas</div>
-        <div class="val" style="color:var(--accent);" id="kpiPasses">--</div>
-      </div>
-      <div class="kpi">
-        <div class="label">Cotações de demanda (última hora · H3)</div>
-        <div class="val" style="color:var(--amber);" id="kpiDemand">--</div>
-      </div>
-    </section>
-
-    <main class="layout">
-      <section class="card map-card">
-        <form class="map-search" id="mapSearchForm">
-          <input
-            id="mapSearchInput"
-            placeholder="Endereço, CEP, lat/lng (-23.5614, -46.6559) ou link do Google Maps..."
-          />
-          <button type="submit">Ir no Mapa</button>
-          <button type="button" style="background:#172546;border-color:var(--border);color:var(--accent);" onclick="openMapSearchInGoogleMaps()">Google Maps ↗</button>
-        </form>
-        <div id="mapSearchMsg" class="muted" style="margin-bottom:8px;">
-          OpenStreetMap + Uber H3 Res-9 (100% gratuito, sem chave de API). Cole endereço, CEP, <code>lat, lng</code> ou link do Google Maps — ou clique em qualquer ponto do mapa para ler as coordenadas.
+      <section class="kpi-bar" aria-label="Indicadores em tempo real">
+        <div class="kpi">
+          <div class="label">Carros ativos na rede agora</div>
+          <div class="val" id="kpiActive">--</div>
         </div>
-        <div id="map"></div>
+        <div class="kpi">
+          <div class="label">Livres para corrida agora</div>
+          <div class="val" style="color:var(--green);" id="kpiAvailable">--</div>
+        </div>
+        <div class="kpi">
+          <div class="label">Passagens hoje nas vias monitoradas</div>
+          <div class="val" style="color:var(--accent);" id="kpiPasses">--</div>
+        </div>
+        <div class="kpi">
+          <div class="label">Cotações de demanda (última hora · H3)</div>
+          <div class="val" style="color:var(--amber);" id="kpiDemand">--</div>
+        </div>
       </section>
 
-      <aside class="side">
-        <section class="card">
-          <h2>Diretório Federado A2A (Descoberta Aberta)</h2>
-          <div class="muted" style="margin-bottom:8px;">Agentes verificados via <code>/.well-known/agent-card.json</code> (heartbeat TTL ativo).</div>
-          <div id="directoryList" class="muted">Consultando diretório...</div>
+      <main class="layout">
+        <section class="card map-card">
+          <form class="map-search" id="mapSearchForm">
+            <input
+              id="mapSearchInput"
+              placeholder="Endereço, CEP, lat/lng (-23.5614, -46.6559) ou link do Google Maps..."
+            />
+            <button type="submit">Ir no Mapa</button>
+            <button type="button" id="myGpsBtn" style="background:#047857;border-color:#34d399;color:#fff;" onclick="toggleMyGpsOnMap()">📍 Meu GPS</button>
+            <button type="button" class="secondary" onclick="openMapSearchInGoogleMaps()">Google Maps ↗</button>
+          </form>
+          <div id="mapSearchMsg" class="muted" style="margin-bottom:10px;font-size:0.83rem;">
+            OpenStreetMap + Uber H3 Res-9 (100% gratuito, sem chave de API). Cole endereço, CEP, <code>lat, lng</code> ou link do Google Maps — ou clique em qualquer ponto do mapa para ler as coordenadas.
+          </div>
+          <div id="map"></div>
+          <div class="map-legend">
+            <span class="legend-item"><span class="legend-dot" style="background:#34d399;"></span> Motorista livre</span>
+            <span class="legend-item"><span class="legend-dot" style="background:#38bdf8;"></span> Em corrida / Seu GPS local</span>
+            <span class="legend-item"><span class="legend-dot" style="background:#fbbf24;"></span> Célula H3 com demanda (1h)</span>
+            <span class="legend-item">🛡️ Telemetria em RAM (TTL 60s · zero histórico vendido)</span>
+          </div>
         </section>
 
-        <section class="card" id="xrayCard">
-          <h2>Raio-X da Via Selecionada</h2>
-          <div id="xrayContent" class="muted">Selecione uma via abaixo ou clique em um corredor no mapa.</div>
-        </section>
+        <aside class="side">
+          <section class="card card--trust">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+              <h2 style="margin:0;">Diretório Federado A2A</h2>
+              <span class="pill" style="font-size:0.7rem;"><span class="live-dot" aria-hidden="true"></span> Descoberta Aberta</span>
+            </div>
+            <div class="muted" style="margin-bottom:10px;font-size:0.82rem;">Agentes verificados via <code>/.well-known/agent-card.json</code> (heartbeat TTL ativo).</div>
+            <div id="directoryList" class="muted">Consultando diretório...</div>
+          </section>
 
-        <section class="card">
-          <h2>Vias &amp; Corredores Monitorados Hoje</h2>
-          <div id="corridorsList"></div>
-        </section>
-      </aside>
-    </main>
+          <section class="card" id="xrayCard">
+            <h2>Raio-X da Via Selecionada</h2>
+            <div id="xrayContent" class="muted">Selecione uma via abaixo ou clique em um corredor no mapa.</div>
+          </section>
+
+          <section class="card">
+            <h2>Vias &amp; Corredores Monitorados Hoje</h2>
+            <div id="corridorsList"></div>
+          </section>
+        </aside>
+      </main>
+    </div>
 
     <script src="/vendor/leaflet/leaflet.js"></script>
     <script>
@@ -295,11 +262,15 @@
       const vehicleLayer = L.layerGroup().addTo(map);
       const directoryLayer = L.layerGroup().addTo(map);
       const searchLayer = L.layerGroup().addTo(map);
+      const userGpsLayer = L.layerGroup().addTo(map);
+      let userGpsWatchId = null;
+      let userGpsCenteredOnce = false;
 
       const corridorLines = new Map();
       const corridorButtons = new Map();
       const vehicleMarkers = new Map();
       const h3Polygons = new Map();
+      const directoryDriversById = new Map();
 
       let selectedCorridorId = "av-das-torres-aeroporto";
       let latestSnapshot = null;
@@ -333,7 +304,7 @@
         if (currentMode === "real") {
           banner.className = "mode-banner real";
           banner.innerHTML =
-            `<span><strong>MODO REAL ATIVO</strong> — Rede limpa: 0 motoristas fictícios e 0 carros simulados. Apenas motoristas cadastrados com conta própria aparecem aqui.</span>` +
+            `<span><strong>MODO REAL ATIVO</strong> — Rede limpa: 0 motoristas fictícios e 0 carros simulados. Apenas motoristas verificados com conta própria aparecem aqui.</span>` +
             `<a class="cta-link" href="/cadastro">Cadastrar Motorista Real →</a>`;
           simBtn.classList.add("hidden");
         } else {
@@ -360,31 +331,31 @@
             <strong id="xrayTitle">${escapeHtml(corridor.name)}</strong>
             <span class="pill ${escapeHtml(corridor.congestionLevel)}">${escapeHtml(corridor.congestionLevel)}</span>
           </div>
-          <div class="muted">${escapeHtml(corridor.city)}/${escapeHtml(corridor.state)} · Via livre: ${corridor.freeFlowSpeedKmh} km/h</div>
+          <div class="muted" style="font-size:0.82rem;margin-top:2px;">${escapeHtml(corridor.city)}/${escapeHtml(corridor.state)} · Via livre: ${corridor.freeFlowSpeedKmh} km/h</div>
           <div class="xray-grid">
             <div class="xray-box">
-              <div class="muted">Ativos na via agora</div>
+              <div class="muted" style="font-size:0.78rem;">Ativos na via agora</div>
               <div class="big">${corridor.activeNow}</div>
-              <div class="muted">${corridor.availableNow} livre(s) · ${corridor.onTripNow} em corrida</div>
+              <div class="muted" style="font-size:0.76rem;">${corridor.availableNow} livre(s) · ${corridor.onTripNow} em corrida</div>
             </div>
             <div class="xray-box">
-              <div class="muted">Passaram hoje nesta via</div>
+              <div class="muted" style="font-size:0.78rem;">Passaram hoje nesta via</div>
               <div class="big">${corridor.passedToday}</div>
-              <div class="muted">contagem anônima deduplicada</div>
+              <div class="muted" style="font-size:0.76rem;">contagem anônima deduplicada</div>
             </div>
             <div class="xray-box">
-              <div class="muted">Velocidade média</div>
+              <div class="muted" style="font-size:0.78rem;">Velocidade média</div>
               <div class="big">${formatBr(corridor.avgSpeedKmh)} km/h</div>
-              <div class="muted">Ida: ${corridor.forwardNow} · Volta: ${corridor.reverseNow}</div>
+              <div class="muted" style="font-size:0.76rem;">Ida: ${corridor.forwardNow} · Volta: ${corridor.reverseNow}</div>
             </div>
             <div class="xray-box">
-              <div class="muted">Demanda de cotações (1h)</div>
+              <div class="muted" style="font-size:0.78rem;">Demanda de cotações (1h)</div>
               <div class="big">${corridor.demandLastHour}</div>
-              <div class="muted">células H3 do corredor</div>
+              <div class="muted" style="font-size:0.76rem;">células H3 do corredor</div>
             </div>
           </div>
-          <div style="margin-top:10px;">
-            <a class="cta-link" href="/book">Agendar corrida via A2A</a>
+          <div style="margin-top:12px;">
+            <a class="cta-link" href="/book">Agendar corrida via A2A →</a>
           </div>
         `;
       }
@@ -466,7 +437,7 @@
                 <strong class="c-name"></strong>
                 <span class="pill c-pill"></span>
               </div>
-              <div class="muted c-meta"></div>
+              <div class="muted c-meta" style="font-size:0.8rem;margin-top:3px;"></div>
             `;
             btn.addEventListener("click", () => selectCorridor(c.id, true));
             listEl.appendChild(btn);
@@ -514,11 +485,17 @@
         for (const v of snap.activeVehicles) {
           seenVehicles.add(v.ephemeralId);
           const fillColor = v.status === "available" ? "#34d399" : "#38bdf8";
+          const friendlyName = v.bookableDriverId
+            ? directoryDriversById.get(v.bookableDriverId)?.displayName || v.bookableDriverId
+            : null;
           const bookHtml = v.bookableDriverId
-            ? `<br/><a href="/book/${encodeURIComponent(v.bookableDriverId)}" style="color:#0284c7;font-weight:700;">Agendar com ${escapeHtml(v.bookableDriverId)}</a>`
+            ? `<br/><a href="/book/${encodeURIComponent(v.bookableDriverId)}" style="color:#0284c7;font-weight:700;">Agendar com ${escapeHtml(friendlyName)}</a>`
             : "";
+          const labelTitle = friendlyName
+            ? `Motorista ${escapeHtml(friendlyName)}`
+            : `Sessão ${escapeHtml(v.ephemeralId)}`;
           const popupHtml =
-            `<strong>Sessão ${escapeHtml(v.ephemeralId)}</strong> (${v.status === "available" ? "Livre" : "Em corrida"})<br/>` +
+            `<strong>${labelTitle}</strong> (${v.status === "available" ? "Livre" : "Em corrida"})<br/>` +
             `Via: ${escapeHtml(v.corridorName || "Malha urbana")}<br/>` +
             `${v.directionLabel ? escapeHtml(v.directionLabel) + "<br/>" : ""}` +
             `Velocidade: ${formatBr(v.speedKmh)} km/h · H3: <code>${escapeHtml(v.h3Cell.slice(0, 10))}…</code>${bookHtml}`;
@@ -552,15 +529,19 @@
           snap.corridors.find((c) => c.id === selectedCorridorId) || snap.corridors[0];
         renderXray(selected);
 
-        if (
-          snap.mode === "real" &&
-          !hasAdjustedInitialRealView &&
-          snap.h3Cells &&
-          snap.h3Cells.length > 0 &&
-          snap.h3Cells[0].center
-        ) {
-          hasAdjustedInitialRealView = true;
-          map.setView([snap.h3Cells[0].center.lat, snap.h3Cells[0].center.lng], 12);
+        if (snap.mode === "real" && !hasAdjustedInitialRealView) {
+          const firstCell = snap.h3Cells && snap.h3Cells[0];
+          if (firstCell && Array.isArray(firstCell.boundary) && firstCell.boundary.length > 0) {
+            const latAvg =
+              firstCell.boundary.reduce((s, p) => s + p[0], 0) / firstCell.boundary.length;
+            const lngAvg =
+              firstCell.boundary.reduce((s, p) => s + p[1], 0) / firstCell.boundary.length;
+            hasAdjustedInitialRealView = true;
+            map.setView([latAvg, lngAvg], 12);
+          } else if (snap.activeVehicles && snap.activeVehicles.length > 0) {
+            hasAdjustedInitialRealView = true;
+            map.setView([snap.activeVehicles[0].lat, snap.activeVehicles[0].lng], 12);
+          }
         }
       }
 
@@ -569,6 +550,10 @@
         const data = await res.json();
         const el = document.getElementById("directoryList");
         directoryLayer.clearLayers();
+        directoryDriversById.clear();
+        for (const agent of data.agents || []) {
+          directoryDriversById.set(agent.driverId, agent);
+        }
 
         if (!data.agents || data.agents.length === 0) {
           el.innerHTML =
@@ -587,7 +572,7 @@
           <div class="dir-row">
             <div>
               <strong>${escapeHtml(a.displayName)}</strong>
-              <div class="muted">${escapeHtml(a.vehicleClass)} · ${escapeHtml(a.city)}/${escapeHtml(a.state)} · ${a.compliance.verificationLevel === "kyc_verified" ? "✓ CNH EAR Verificada" : `EAR=${a.compliance.hasEarDeclaration ? "Sim" : "Não"}`}</div>
+              <div class="muted" style="font-size:0.8rem;">${escapeHtml(a.vehicleClass)} · ${escapeHtml(a.city)}/${escapeHtml(a.state)} · ${a.compliance.verificationLevel === "kyc_verified" ? "✓ CNH EAR Verificada" : `EAR=${a.compliance.hasEarDeclaration ? "Sim" : "Não"}`}</div>
             </div>
             <a class="cta-link" href="/book/${encodeURIComponent(a.driverId)}">Agendar</a>
           </div>`,
@@ -632,6 +617,90 @@
         );
       };
 
+      window.toggleMyGpsOnMap = function () {
+        const btn = document.getElementById("myGpsBtn");
+        const msg = document.getElementById("mapSearchMsg");
+
+        if (userGpsWatchId !== null) {
+          navigator.geolocation.clearWatch(userGpsWatchId);
+          userGpsWatchId = null;
+          userGpsCenteredOnce = false;
+          userGpsLayer.clearLayers();
+          btn.textContent = "📍 Meu GPS";
+          btn.style.background = "#047857";
+          btn.style.borderColor = "#34d399";
+          msg.textContent = "GPS local pausado no mapa.";
+          return;
+        }
+
+        if (!("geolocation" in navigator)) {
+          msg.textContent = "Seu navegador não suporta GPS (Geolocation API).";
+          return;
+        }
+
+        btn.textContent = "⏳ Obtendo GPS...";
+        msg.textContent = "Solicitando permissão de localização do navegador (100% local, nunca enviado ao servidor)...";
+
+        userGpsWatchId = navigator.geolocation.watchPosition(
+          (pos) => {
+            const lat = pos.coords.latitude;
+            const lng = pos.coords.longitude;
+            const accuracy = Number.isFinite(pos.coords.accuracy) ? Math.round(pos.coords.accuracy) : 30;
+            userGpsLayer.clearLayers();
+
+            L.circle([lat, lng], {
+              radius: Math.max(15, Math.min(accuracy, 1500)),
+              color: "#38bdf8",
+              weight: 1,
+              fillColor: "#38bdf8",
+              fillOpacity: 0.14,
+            }).addTo(userGpsLayer);
+
+            const dotIcon = L.divIcon({
+              className: "",
+              html: `<div class="user-gps-dot" title="Sua localização GPS"></div>`,
+              iconSize: [18, 18],
+              iconAnchor: [9, 9],
+            });
+            L.marker([lat, lng], { icon: dotIcon })
+              .bindPopup(
+                `<strong>Você está aqui (GPS)</strong><br/>` +
+                  `<code>${lat.toFixed(6)}, ${lng.toFixed(6)}</code><br/>` +
+                  `Precisão aproximada: ±${accuracy} m<br/>` +
+                  `<span style="font-size:11px;color:#475569;">Privado: exibido apenas no seu navegador.</span>`,
+              )
+              .addTo(userGpsLayer);
+
+            hasAdjustedInitialRealView = true;
+            if (!userGpsCenteredOnce) {
+              userGpsCenteredOnce = true;
+              map.setView([lat, lng], 15);
+            }
+
+            btn.textContent = "⏹ Parar Meu GPS";
+            btn.style.background = "#991b1b";
+            btn.style.borderColor = "#f87171";
+            msg.textContent = `GPS ativo (100% local no seu navegador): ${lat.toFixed(5)}, ${lng.toFixed(5)} (±${accuracy} m).`;
+          },
+          (err) => {
+            if (userGpsWatchId !== null) {
+              navigator.geolocation.clearWatch(userGpsWatchId);
+              userGpsWatchId = null;
+            }
+            userGpsCenteredOnce = false;
+            btn.textContent = "📍 Meu GPS";
+            btn.style.background = "#047857";
+            btn.style.borderColor = "#34d399";
+            const httpsHint =
+              location.protocol !== "https:" && location.hostname !== "127.0.0.1" && location.hostname !== "localhost"
+                ? " No celular fora de localhost, o navegador exige HTTPS."
+                : "";
+            msg.textContent = `Não foi possível ler seu GPS (${err.message || "permissão negada"}).${httpsHint}`;
+          },
+          { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 },
+        );
+      };
+
       map.on("click", (ev) => {
         const lat = ev.latlng.lat.toFixed(6);
         const lng = ev.latlng.lng.toFixed(6);
@@ -640,7 +709,7 @@
           .setLatLng(ev.latlng)
           .setContent(
             `<strong>Coordenadas do Ponto</strong><br/><code>${coordsText}</code><br/>` +
-            `<button type="button" style="margin-top:6px;padding:4px 8px;border-radius:6px;border:1px solid #38bdf8;background:#172546;color:#fff;cursor:pointer;font-size:12px;" onclick="navigator.clipboard.writeText('${coordsText}')">Copiar lat, lng</button>`,
+            `<button type="button" style="margin-top:6px;width:auto;min-height:auto;padding:4px 10px;border-radius:6px;border:1px solid #38bdf8;background:#172546;color:#fff;cursor:pointer;font-size:12px;" onclick="window.openrideCopyText ? window.openrideCopyText('${coordsText}', 'Coordenadas copiadas!') : navigator.clipboard.writeText('${coordsText}')">Copiar lat, lng</button>`,
           )
           .openOn(map);
       });
@@ -665,6 +734,7 @@
       evt.onmessage = (e) => renderSnapshot(JSON.parse(e.data));
 
       loadDirectory();
+      setInterval(loadDirectory, 30000);
     </script>
   </body>
 </html>
