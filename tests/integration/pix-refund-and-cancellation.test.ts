@@ -104,6 +104,7 @@ describe("Onda 4 — Cancelamento Seguro, Estorno Pix BCB e2eid e Bloqueio Pós-
   it("handles prepaid Pix e2eid webhook, blocks wrong token (403), refunds automatically once, and handles insufficient funds retry", async () => {
     const gw = await startPilotGateway({
       mode: "real",
+      requireKyc: false,
       port: 0,
       dataDir: createTmpDataDir(),
       geocoder: new OsmBrazilGeocoder({ offlineOnly: true }),
@@ -256,6 +257,7 @@ describe("Onda 4 — Cancelamento Seguro, Estorno Pix BCB e2eid e Bloqueio Pós-
   it("SECURITY INVARIANT: strictly blocks cancellation and Pix refund AFTER ride completion or after ride start/end time", async () => {
     const gw = await startPilotGateway({
       mode: "real",
+      requireKyc: false,
       port: 0,
       dataDir: createTmpDataDir(),
       geocoder: new OsmBrazilGeocoder({ offlineOnly: true }),

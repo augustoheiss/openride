@@ -3,9 +3,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
+import type {
+  CnhCategory,
+  DriverVerificationRecord,
+  DriverVerificationStatus,
+  KycDocumentKind,
+  KycDocumentMetadata,
+  KycVerificationMethod,
+} from "@openride/protocol";
 import type { DriverPixAccountConfig, DriverPixApiConfig, PixApiProviderKind } from "@openride/mcp-driver-tools";
 
 export const SESSION_COOKIE_NAME = "openride_session" as const;
+export const REVIEWER_SESSION_COOKIE_NAME = "openride_reviewer_session" as const;
 
 export const DriverRegisterInputSchema = z.object({
   email: z.string().email().max(120),
@@ -110,6 +119,91 @@ export function buildClearSessionCookieHeader(): string {
   return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`;
 }
 
+export function buildReviewerSessionCookieHeader(
+  rawToken: string,
+  maxAgeSeconds: number,
+  secure: boolean,
+): string {
+  const parts = [
+    `${REVIEWER_SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Strict",
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (secure) parts.push("Secure");
+  return parts.join("; ");
+}
+
+export function buildClearReviewerSessionCookieHeader(): string {
+  return `${REVIEWER_SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`;
+}
+
+export interface VerificationQueueItem {
+  driverId: string;
+  displayName: string;
+  email: string;
+  city: string;
+  verification: DriverVerificationRecord;
+  activeDocuments: KycDocumentMetadata[];
+}
+
+interface VerificationRow {
+  driver_id: string;
+  status: DriverVerificationStatus;
+  ear_confirmed: number;
+  app_insurance_confirmed: number;
+  cnh_category: CnhCategory | null;
+  cnh_expires_at_iso: string | null;
+  verification_method: KycVerificationMethod | null;
+  reviewer_note: string | null;
+  submitted_at_iso: string | null;
+  reviewed_at_iso: string | null;
+  docs_purged_at_iso: string | null;
+  updated_at_iso: string;
+}
+
+interface VerificationDocRow {
+  doc_id: string;
+  driver_id: string;
+  kind: KycDocumentKind;
+  mime_type: "application/pdf" | "image/jpeg" | "image/png";
+  byte_size: number;
+  sha256: string;
+  uploaded_at_iso: string;
+  purged_at_iso: string | null;
+}
+
+function rowToVerification(row: VerificationRow): DriverVerificationRecord {
+  return {
+    driverId: row.driver_id,
+    status: row.status,
+    earConfirmed: row.ear_confirmed === 1,
+    appInsuranceConfirmed: row.app_insurance_confirmed === 1,
+    cnhCategory: row.cnh_category ?? undefined,
+    cnhExpiresAtIso: row.cnh_expires_at_iso ?? undefined,
+    verificationMethod: row.verification_method ?? undefined,
+    reviewerNote: row.reviewer_note ?? undefined,
+    submittedAtIso: row.submitted_at_iso ?? undefined,
+    reviewedAtIso: row.reviewed_at_iso ?? undefined,
+    docsPurgedAtIso: row.docs_purged_at_iso ?? undefined,
+    updatedAtIso: row.updated_at_iso,
+  };
+}
+
+function rowToDocMeta(row: VerificationDocRow): KycDocumentMetadata {
+  return {
+    docId: row.doc_id,
+    driverId: row.driver_id,
+    kind: row.kind,
+    mimeType: row.mime_type,
+    byteSize: row.byte_size,
+    sha256: row.sha256,
+    uploadedAtIso: row.uploaded_at_iso,
+    purgedAtIso: row.purged_at_iso ?? undefined,
+  };
+}
+
 export class DriverAuthService {
   private readonly db: DatabaseSync;
 
@@ -155,7 +249,42 @@ export class DriverAuthService {
         FOREIGN KEY (driver_id) REFERENCES driver_accounts(driver_id) ON DELETE CASCADE
       );
 
+      CREATE TABLE IF NOT EXISTS driver_verifications (
+        driver_id TEXT PRIMARY KEY,
+        status TEXT NOT NULL CHECK (status IN ('PENDING_DOCUMENTS', 'UNDER_REVIEW', 'APPROVED', 'REJECTED', 'SUSPENDED')),
+        ear_confirmed INTEGER NOT NULL DEFAULT 0,
+        app_insurance_confirmed INTEGER NOT NULL DEFAULT 0,
+        cnh_category TEXT,
+        cnh_expires_at_iso TEXT,
+        verification_method TEXT,
+        reviewer_note TEXT,
+        submitted_at_iso TEXT,
+        reviewed_at_iso TEXT,
+        docs_purged_at_iso TEXT,
+        updated_at_iso TEXT NOT NULL,
+        FOREIGN KEY (driver_id) REFERENCES driver_accounts(driver_id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS driver_verification_docs (
+        doc_id TEXT PRIMARY KEY,
+        driver_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('cnh_ear', 'app_insurance', 'vehicle_crlv')),
+        mime_type TEXT NOT NULL,
+        byte_size INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        uploaded_at_iso TEXT NOT NULL,
+        purged_at_iso TEXT,
+        FOREIGN KEY (driver_id) REFERENCES driver_accounts(driver_id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS reviewer_sessions (
+        token_hash TEXT PRIMARY KEY,
+        created_at_iso TEXT NOT NULL,
+        expires_at_iso TEXT NOT NULL
+      );
+
       CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON driver_sessions (expires_at_iso);
+      CREATE INDEX IF NOT EXISTS idx_kyc_docs_driver ON driver_verification_docs (driver_id, purged_at_iso);
     `);
   }
 
@@ -374,6 +503,268 @@ export class DriverAuthService {
         input.apiToken?.trim() || null,
         now,
       );
+  }
+
+  // ------------------------------------------------------------------
+  // Driver KYC / CNH EAR Verification & Ephemeral Document Tracking
+  // ------------------------------------------------------------------
+  ensureVerificationRecord(
+    driverId: string,
+    initialStatus: DriverVerificationStatus = "PENDING_DOCUMENTS",
+    nowIso: string = new Date().toISOString(),
+  ): DriverVerificationRecord {
+    const existing = this.db
+      .prepare(`SELECT * FROM driver_verifications WHERE driver_id = ?`)
+      .get(driverId) as unknown as VerificationRow | undefined;
+    if (existing) return rowToVerification(existing);
+
+    const earConfirmed = initialStatus === "APPROVED" ? 1 : 0;
+    this.db
+      .prepare(
+        `INSERT INTO driver_verifications (
+          driver_id, status, ear_confirmed, app_insurance_confirmed, updated_at_iso
+        ) VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(driverId, initialStatus, earConfirmed, earConfirmed, nowIso);
+
+    const inserted = this.db
+      .prepare(`SELECT * FROM driver_verifications WHERE driver_id = ?`)
+      .get(driverId) as unknown as VerificationRow;
+    return rowToVerification(inserted);
+  }
+
+  getVerificationRecord(driverId: string): DriverVerificationRecord | undefined {
+    const row = this.db
+      .prepare(`SELECT * FROM driver_verifications WHERE driver_id = ?`)
+      .get(driverId) as unknown as VerificationRow | undefined;
+    return row ? rowToVerification(row) : undefined;
+  }
+
+  attachVerificationDoc(input: {
+    docId: string;
+    driverId: string;
+    kind: KycDocumentKind;
+    mimeType: "application/pdf" | "image/jpeg" | "image/png";
+    byteSize: number;
+    sha256: string;
+    uploadedAtIso?: string;
+  }): { doc: KycDocumentMetadata; verification: DriverVerificationRecord } {
+    const now = input.uploadedAtIso ?? new Date().toISOString();
+    this.ensureVerificationRecord(input.driverId, "PENDING_DOCUMENTS", now);
+
+    this.db
+      .prepare(
+        `INSERT INTO driver_verification_docs (
+          doc_id, driver_id, kind, mime_type, byte_size, sha256, uploaded_at_iso, purged_at_iso
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+      )
+      .run(
+        input.docId,
+        input.driverId,
+        input.kind,
+        input.mimeType,
+        input.byteSize,
+        input.sha256,
+        now,
+      );
+
+    // Once CNH EAR document is uploaded, transition into UNDER_REVIEW queue!
+    const current = this.getVerificationRecord(input.driverId)!;
+    if (
+      input.kind === "cnh_ear" &&
+      (current.status === "PENDING_DOCUMENTS" ||
+        current.status === "REJECTED" ||
+        current.status === "SUSPENDED")
+    ) {
+      this.db
+        .prepare(
+          `UPDATE driver_verifications
+           SET status = 'UNDER_REVIEW',
+               submitted_at_iso = ?,
+               reviewer_note = NULL,
+               updated_at_iso = ?
+           WHERE driver_id = ?`,
+        )
+        .run(now, now, input.driverId);
+    } else {
+      this.db
+        .prepare(`UPDATE driver_verifications SET updated_at_iso = ? WHERE driver_id = ?`)
+        .run(now, input.driverId);
+    }
+
+    const docRow = this.db
+      .prepare(`SELECT * FROM driver_verification_docs WHERE doc_id = ?`)
+      .get(input.docId) as unknown as VerificationDocRow;
+    const verRow = this.db
+      .prepare(`SELECT * FROM driver_verifications WHERE driver_id = ?`)
+      .get(input.driverId) as unknown as VerificationRow;
+    return { doc: rowToDocMeta(docRow), verification: rowToVerification(verRow) };
+  }
+
+  listVerificationDocs(driverId: string, onlyActive = true): KycDocumentMetadata[] {
+    const sql = onlyActive
+      ? `SELECT * FROM driver_verification_docs WHERE driver_id = ? AND purged_at_iso IS NULL ORDER BY uploaded_at_iso DESC`
+      : `SELECT * FROM driver_verification_docs WHERE driver_id = ? ORDER BY uploaded_at_iso DESC`;
+    const rows = this.db.prepare(sql).all(driverId) as unknown as VerificationDocRow[];
+    return rows.map(rowToDocMeta);
+  }
+
+  getVerificationDoc(driverId: string, docId: string): KycDocumentMetadata | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM driver_verification_docs
+         WHERE driver_id = ? AND doc_id = ? AND purged_at_iso IS NULL`,
+      )
+      .get(driverId, docId) as unknown as VerificationDocRow | undefined;
+    return row ? rowToDocMeta(row) : undefined;
+  }
+
+  markDriverDocsPurged(driverId: string, nowIso: string = new Date().toISOString()): string[] {
+    const activeDocs = this.listVerificationDocs(driverId, true);
+    this.db
+      .prepare(
+        `UPDATE driver_verification_docs
+         SET purged_at_iso = ?
+         WHERE driver_id = ? AND purged_at_iso IS NULL`,
+      )
+      .run(nowIso, driverId);
+    this.db
+      .prepare(
+        `UPDATE driver_verifications
+         SET docs_purged_at_iso = ?, updated_at_iso = ?
+         WHERE driver_id = ?`,
+      )
+      .run(nowIso, nowIso, driverId);
+    return activeDocs.map((d) => d.docId);
+  }
+
+  decideVerification(input: {
+    driverId: string;
+    status: "APPROVED" | "REJECTED" | "SUSPENDED";
+    earConfirmed: boolean;
+    appInsuranceConfirmed: boolean;
+    cnhCategory?: CnhCategory;
+    cnhExpiresAtIso?: string;
+    verificationMethod?: KycVerificationMethod;
+    reviewerNote?: string;
+    nowIso?: string;
+  }): DriverVerificationRecord {
+    const now = input.nowIso ?? new Date().toISOString();
+    this.ensureVerificationRecord(input.driverId, "PENDING_DOCUMENTS", now);
+
+    this.db
+      .prepare(
+        `UPDATE driver_verifications
+         SET status = ?,
+             ear_confirmed = ?,
+             app_insurance_confirmed = ?,
+             cnh_category = COALESCE(?, cnh_category),
+             cnh_expires_at_iso = COALESCE(?, cnh_expires_at_iso),
+             verification_method = COALESCE(?, verification_method),
+             reviewer_note = ?,
+             reviewed_at_iso = ?,
+             updated_at_iso = ?
+         WHERE driver_id = ?`,
+      )
+      .run(
+        input.status,
+        input.earConfirmed ? 1 : 0,
+        input.appInsuranceConfirmed ? 1 : 0,
+        input.cnhCategory ?? null,
+        input.cnhExpiresAtIso ?? null,
+        input.verificationMethod ?? "cdt_vio_manual",
+        input.reviewerNote ?? null,
+        now,
+        now,
+        input.driverId,
+      );
+
+    const row = this.db
+      .prepare(`SELECT * FROM driver_verifications WHERE driver_id = ?`)
+      .get(input.driverId) as unknown as VerificationRow;
+    return rowToVerification(row);
+  }
+
+  suspendIfCnhExpired(driverId: string, nowMs: number = Date.now()): boolean {
+    const rec = this.getVerificationRecord(driverId);
+    if (!rec || rec.status !== "APPROVED" || !rec.cnhExpiresAtIso) {
+      return false;
+    }
+    const expMs = Date.parse(rec.cnhExpiresAtIso);
+    if (!Number.isFinite(expMs) || expMs > nowMs) {
+      return false;
+    }
+    const nowIso = new Date(nowMs).toISOString();
+    this.db
+      .prepare(
+        `UPDATE driver_verifications
+         SET status = 'SUSPENDED',
+             reviewer_note = 'CNH vencida — envie a CNH Digital renovada com EAR para reativar.',
+             updated_at_iso = ?
+         WHERE driver_id = ?`,
+      )
+      .run(nowIso, driverId);
+    return true;
+  }
+
+  listVerificationQueue(): VerificationQueueItem[] {
+    const accounts = this.listAccounts();
+    return accounts.map((acc) => {
+      const verification = this.ensureVerificationRecord(acc.driverId, "PENDING_DOCUMENTS");
+      const activeDocuments = this.listVerificationDocs(acc.driverId, true);
+      return {
+        driverId: acc.driverId,
+        displayName: acc.displayName,
+        email: acc.email,
+        city: acc.city,
+        verification,
+        activeDocuments,
+      };
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // Isolated Reviewer Sessions (never shared with driver sessions!)
+  // ------------------------------------------------------------------
+  createReviewerSession(
+    maxAgeSeconds = 8 * 3600,
+    nowMs: number = Date.now(),
+  ): { rawToken: string; maxAgeSeconds: number } {
+    const rawToken = crypto.randomBytes(32).toString("hex");
+    const tokenHash = hashSessionToken(rawToken);
+    const createdAtIso = new Date(nowMs).toISOString();
+    const expiresAtIso = new Date(nowMs + maxAgeSeconds * 1000).toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO reviewer_sessions (token_hash, created_at_iso, expires_at_iso)
+         VALUES (?, ?, ?)`,
+      )
+      .run(tokenHash, createdAtIso, expiresAtIso);
+    return { rawToken, maxAgeSeconds };
+  }
+
+  verifyReviewerSessionFromCookieHeader(
+    cookieHeader: string | undefined,
+    nowMs: number = Date.now(),
+  ): boolean {
+    const cookies = parseCookieHeader(cookieHeader);
+    const rawToken = cookies[REVIEWER_SESSION_COOKIE_NAME];
+    if (!rawToken) return false;
+    const nowIso = new Date(nowMs).toISOString();
+    this.db.prepare(`DELETE FROM reviewer_sessions WHERE expires_at_iso <= ?`).run(nowIso);
+    const tokenHash = hashSessionToken(rawToken);
+    const row = this.db
+      .prepare(`SELECT token_hash FROM reviewer_sessions WHERE token_hash = ? AND expires_at_iso > ?`)
+      .get(tokenHash, nowIso);
+    return Boolean(row);
+  }
+
+  revokeReviewerSessionFromCookieHeader(cookieHeader: string | undefined): void {
+    const cookies = parseCookieHeader(cookieHeader);
+    const rawToken = cookies[REVIEWER_SESSION_COOKIE_NAME];
+    if (!rawToken) return;
+    const tokenHash = hashSessionToken(rawToken);
+    this.db.prepare(`DELETE FROM reviewer_sessions WHERE token_hash = ?`).run(tokenHash);
   }
 
   close(): void {

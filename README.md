@@ -57,12 +57,13 @@ npm run sim:cli
 # 4. Abrir o console web do simulador em http://127.0.0.1:4090
 npm run sim:web
 
-# 5A. Subir o Pilot Gateway em MODO REAL (limpo: 0 motoristas fictícios, 0 carros simulados, login individual Cookie HttpOnly)
+# 5A. Subir o Pilot Gateway em MODO REAL (limpo: 0 motoristas fictícios, 0 carros simulados, gate CNH + EAR ativo)
 npm run pilot:real
-#   -> Mapa Vivo Brasil:    http://127.0.0.1:4100/map
-#   -> Cadastrar Motorista: http://127.0.0.1:4100/cadastro
-#   -> Meu Painel Privado:  http://127.0.0.1:4100/meu-painel
-#   -> Agendar Corrida:     http://127.0.0.1:4100/book
+#   -> Mapa Vivo Brasil:       http://127.0.0.1:4100/map
+#   -> Cadastrar Motorista:    http://127.0.0.1:4100/cadastro
+#   -> Meu Painel Privado:     http://127.0.0.1:4100/meu-painel
+#   -> Revisor CNH/EAR (LGPD): http://127.0.0.1:4100/admin/verificacao
+#   -> Agendar Corrida:        http://127.0.0.1:4100/book
 
 # 5B. Subir o Pilot Gateway em MODO DEMO (com 3 motoristas sintéticos Alfa/Beta/Gamma e frota simulada para testes)
 npm run pilot:start

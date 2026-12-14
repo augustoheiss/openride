@@ -11,6 +11,7 @@ Este guia documenta como publicar o **OpenRide v0.4 (`OPENRIDE_MODE=real`)** com
 - [x] **Gestão de colegas de handoff pelo `/meu-painel`** (anti-SSRF e anti-loop, sem editar JSON).
 - [x] **Aviso transparente de agendamento direto** e regra de cancelamento visíveis antes da confirmação em `/book` e `/cadastro`.
 - [x] **Cancelamento & Estorno Seguro**: padrão `Pagar no Embarque` (`R$ 0,00` taxa, zero custódia) + suporte a devolução automática via API Pix BCB (`PUT /v2/pix/{e2eid}/devolucao/{id}`) na conta do próprio motorista, com **bloqueio absoluto de cancelamento e estorno após a corrida iniciada/concluída**.
+- [x] **Gate de Verificação CNH + EAR & Cofre LGPD (`v0.5`)**: em `OPENRIDE_MODE=real`, novos motoristas nascem bloqueados (`PENDING_DOCUMENTS`) até enviar a **CNH Digital (CDT)** e ter o **EAR** aprovado em `/admin/verificacao` (conferido gratuitamente via app oficial **Vio/SERPRO**). Os arquivos ficam cifrados em AES-256-GCM e são **apagados automaticamente do disco** após a decisão, com suspensão automática caso a CNH vença e suporte a código de convite (`OPENRIDE_INVITE_CODE`).
 - [x] **Backup diário atômico SQLite (`npm run backup:sqlite`)** usando `VACUUM INTO` + `PRAGMA integrity_check`.
 
 ---

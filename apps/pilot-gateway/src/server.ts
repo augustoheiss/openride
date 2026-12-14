@@ -17,8 +17,11 @@ import {
   generateMandateKeyPair,
   signPaymentMandate,
   type CancellationActor,
+  type CnhCategory,
   type DriverPolicy,
   type GeocodingPort,
+  type KycDocumentKind,
+  type KycVerificationMethod,
   type RideQuoteOffer,
   type VehicleClass,
 } from "@openride/protocol";
@@ -47,11 +50,14 @@ import { FleetTelemetrySimulator, TelemetryEngine } from "@openride/telemetry";
 import {
   DriverAuthService,
   DriverRegisterInputSchema,
+  buildClearReviewerSessionCookieHeader,
   buildClearSessionCookieHeader,
+  buildReviewerSessionCookieHeader,
   buildSessionCookieHeader,
   type AuthenticatedDriver,
 } from "./driver-auth.js";
 import { DEFAULT_LANDMARKS, parseNaturalRideIntentAsync } from "./intent-parser.js";
+import { EncryptedKycVault, KycDocumentValidationError } from "./kyc-vault.js";
 import { SlidingWindowRateLimiter } from "./rate-limiter.js";
 import { createWhatsAppWebhookRouter } from "./whatsapp-webhook.js";
 
@@ -61,10 +67,19 @@ export type PilotGatewayMode = "demo" | "real";
 
 export interface PilotGatewayOptions {
   /**
-   * "real": starts with ZERO fake drivers, ZERO simulated cars, ZERO fake passes.
+   * "real": starts with ZERO fake drivers, ZERO simulated cars, ZERO fake passes,
+   * and enforces CNH + EAR verification before any driver is published (Secure by Default).
    * "demo": seeds the 3 synthetic demo drivers (Alfa/Beta/Gamma) & fleet simulator for GitHub testing.
    */
   mode?: PilotGatewayMode;
+  /** Enforces CNH + EAR KYC verification gate before publishing newly registered drivers (defaults to true in mode="real") */
+  requireKyc?: boolean;
+  /** Optional invite code required at /api/auth/register to close registration to invited drivers only */
+  inviteCode?: string;
+  /** Password for the isolated /admin/verificacao reviewer console */
+  reviewerPassword?: string;
+  /** 32-byte hex key or passphrase for AES-256-GCM ephemeral CNH vault */
+  kycVaultKey?: string;
   port?: number;
   host?: string;
   dataDir?: string;
@@ -84,12 +99,15 @@ export interface PilotGatewayOptions {
 
 export interface RunningPilotGateway {
   mode: PilotGatewayMode;
+  requireKyc: boolean;
   url: string;
   port: number;
   adminToken?: string;
+  reviewerPassword: string;
   pixWebhookSecret: string;
   drivers: Map<string, RunningDriverAgentServer>;
   auth: DriverAuthService;
+  kycVault: EncryptedKycVault;
   paymentAdapter: BcbPixApiPaymentAdapter;
   geocoder: GeocodingPort;
   telemetry: TelemetryEngine;
@@ -114,11 +132,23 @@ export async function startPilotGateway(
   const envMode = (cliModeArg ?? process.env.OPENRIDE_MODE)?.toLowerCase();
   const mode: PilotGatewayMode =
     options.mode ?? (envMode === "real" ? "real" : "demo");
+  const requireKyc =
+    options.requireKyc ??
+    (process.env.OPENRIDE_REQUIRE_KYC !== undefined
+      ? process.env.OPENRIDE_REQUIRE_KYC.toLowerCase() === "true"
+      : mode === "real");
+  const inviteCode =
+    options.inviteCode ?? (process.env.OPENRIDE_INVITE_CODE?.trim() || undefined);
+  const reviewerPassword =
+    options.reviewerPassword ??
+    process.env.OPENRIDE_REVIEWER_PASSWORD ??
+    "openride-reviewer-dev-password";
 
   const host = options.host ?? "127.0.0.1";
   const requestedPort = options.port ?? Number(process.env.OPENRIDE_PILOT_PORT || 4100);
   const dataDir =
     options.dataDir ??
+    (process.env.OPENRIDE_DATA_DIR ? path.resolve(process.env.OPENRIDE_DATA_DIR) : undefined) ??
     path.resolve(import.meta.dirname, `../../../data/${mode === "real" ? "pilot-real" : "pilot"}`);
   const adminToken =
     options.adminToken ??
@@ -138,7 +168,18 @@ export async function startPilotGateway(
   fs.mkdirSync(path.join(dataDir, "policies"), { recursive: true });
 
   const auth = new DriverAuthService(path.join(dataDir, "db", "auth.sqlite"));
+  const kycVault = new EncryptedKycVault(
+    path.join(dataDir, "kyc-vault"),
+    options.kycVaultKey ?? process.env.OPENRIDE_KYC_VAULT_KEY ?? networkSecret,
+  );
+  // LGPD housekeeping: purge any abandoned KYC documents older than 7 days on startup
+  kycVault.purgeExpiredFiles();
+
   const loginRateLimiter = new SlidingWindowRateLimiter(
+    options.loginRateLimitMax ?? 5,
+    options.loginRateLimitWindowMs ?? 15 * 60_000,
+  );
+  const reviewerRateLimiter = new SlidingWindowRateLimiter(
     options.loginRateLimitMax ?? 5,
     options.loginRateLimitWindowMs ?? 15 * 60_000,
   );
@@ -186,6 +227,16 @@ export async function startPilotGateway(
   });
 
   const bootAndRegisterDriver = async (policy: DriverPolicy): Promise<RunningDriverAgentServer> => {
+    const existing = drivers.get(policy.driverId);
+    if (existing) {
+      existing.updatePolicy(policy);
+      await directory.registerAgent({
+        url: existing.url,
+        baseLocation: existing.policy.baseLocation,
+        ttlSeconds: 600,
+      });
+      return existing;
+    }
     const srv = await startDriverAgentServer({
       policy,
       port: 0,
@@ -204,8 +255,41 @@ export async function startPilotGateway(
     return srv;
   };
 
-  // 1. Reload any previously registered REAL driver accounts from disk!
+  const decommissionDriverAgent = async (driverId: string): Promise<void> => {
+    directory.removeAgent(driverId);
+    const existing = drivers.get(driverId);
+    if (existing) {
+      drivers.delete(driverId);
+      await existing.close();
+    }
+  };
+
+  const enforceAllApprovedCnhValidity = async (nowMs: number = Date.now()): Promise<void> => {
+    if (!requireKyc) return;
+    for (const acc of auth.listAccounts()) {
+      const expiredNow = auth.suspendIfCnhExpired(acc.driverId, nowMs);
+      if (expiredNow) {
+        await decommissionDriverAgent(acc.driverId);
+      }
+    }
+  };
+
+  // 1. Reload previously registered REAL driver accounts from disk (respecting KYC CNH+EAR gate!)
   for (const acc of auth.listAccounts()) {
+    const verification = auth.ensureVerificationRecord(
+      acc.driverId,
+      requireKyc ? "PENDING_DOCUMENTS" : "APPROVED",
+    );
+    if (requireKyc) {
+      if (auth.suspendIfCnhExpired(acc.driverId)) {
+        directory.removeAgent(acc.driverId);
+        continue;
+      }
+      if (verification.status !== "APPROVED") {
+        directory.removeAgent(acc.driverId);
+        continue;
+      }
+    }
     const policyFile = path.join(dataDir, "policies", `${acc.driverId}.json`);
     if (fs.existsSync(policyFile)) {
       const savedPolicy = loadDriverPolicyFromFile(policyFile);
@@ -445,7 +529,7 @@ export async function startPilotGateway(
     }),
   );
 
-  app.use(express.json());
+  app.use(express.json({ limit: "8mb" }));
   const publicDir = path.resolve(import.meta.dirname, "../public");
   app.use("/assets", express.static(publicDir));
 
@@ -488,6 +572,13 @@ export async function startPilotGateway(
       return res.status(401).json({ error: "Faça login com sua conta de motorista." });
     }
     (req as express.Request & { driverSession?: AuthenticatedDriver }).driverSession = session;
+    return next();
+  };
+
+  const requireReviewerSession: express.RequestHandler = (req, res, next) => {
+    if (!auth.verifyReviewerSessionFromCookieHeader(req.headers.cookie)) {
+      return res.status(401).json({ error: "Acesso restrito ao revisor autorizado (/admin/verificacao)." });
+    }
     return next();
   };
 
@@ -535,6 +626,17 @@ export async function startPilotGateway(
   app.get("/driver/:driverId", (_req, res) => {
     res.sendFile(path.join(publicDir, "driver.html"));
   });
+  app.get("/admin/verificacao", (_req, res) => {
+    res.sendFile(path.join(publicDir, "admin-kyc.html"));
+  });
+
+  app.get("/api/public/config", (_req, res) => {
+    return res.json({
+      mode,
+      requireKyc,
+      inviteCodeRequired: Boolean(inviteCode),
+    });
+  });
 
   // ------------------------------------------------------------------
   // Auth Endpoints (Register real driver, Login, Logout, Me — with Brute-Force Rate Limiting)
@@ -558,6 +660,17 @@ export async function startPilotGateway(
     }
 
     try {
+      if (inviteCode) {
+        const providedInvite = String(req.body?.inviteCode ?? "").trim();
+        if (!providedInvite || !timingSafeEqualString(providedInvite, inviteCode)) {
+          registerRateLimiter.recordFailure(ipKey);
+          return res.status(403).json({
+            code: "INVITE_CODE_REQUIRED",
+            error: "Código de convite inválido ou ausente. Este piloto aceita apenas motoristas convidados.",
+          });
+        }
+      }
+
       const input = DriverRegisterInputSchema.parse(req.body);
       const account = auth.createAccount({
         email: input.email,
@@ -605,7 +718,15 @@ export async function startPilotGateway(
       const policyFile = path.join(dataDir, "policies", `${account.driverId}.json`);
       saveDriverPolicyAtomic(policyFile, policy);
 
-      const runningSrv = await bootAndRegisterDriver(policy);
+      const verification = auth.ensureVerificationRecord(
+        account.driverId,
+        requireKyc ? "PENDING_DOCUMENTS" : "APPROVED",
+      );
+
+      let runningSrv: RunningDriverAgentServer | undefined;
+      if (!requireKyc) {
+        runningSrv = await bootAndRegisterDriver(policy);
+      }
 
       const session = auth.createSession(account.driverId, input.rememberMe);
       const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
@@ -616,13 +737,15 @@ export async function startPilotGateway(
 
       return res.status(201).json({
         ok: true,
+        agentActive: Boolean(runningSrv),
+        verificationStatus: verification.status,
         driver: {
           driverId: account.driverId,
           displayName: account.displayName,
           email: account.email,
           city: account.city,
           bookingUrl: `/book/${account.driverId}`,
-          a2aAgentCardUrl: `${runningSrv.url}/.well-known/agent-card.json`,
+          a2aAgentCardUrl: runningSrv ? `${runningSrv.url}/.well-known/agent-card.json` : undefined,
         },
       });
     } catch (err) {
@@ -779,46 +902,301 @@ export async function startPilotGateway(
   // ------------------------------------------------------------------
   // Sovereign Self-Service Driver API (/api/me/* — identity ALWAYS from HttpOnly Cookie!)
   // ------------------------------------------------------------------
-  app.get("/api/me/dashboard", requireOwnDriverSession, (req, res) => {
+  app.get("/api/me/dashboard", requireOwnDriverSession, async (req, res) => {
     const session = (req as express.Request & { driverSession: AuthenticatedDriver }).driverSession;
+    await enforceAllApprovedCnhValidity();
     const srv = drivers.get(session.driverId);
-    if (!srv) {
-      return res.status(404).json({ error: "Agente do motorista não encontrado." });
+    const policyFile = path.join(dataDir, "policies", `${session.driverId}.json`);
+    const policy =
+      srv?.policy ?? (fs.existsSync(policyFile) ? loadDriverPolicyFromFile(policyFile) : null);
+    if (!policy) {
+      return res.status(404).json({ error: "Perfil do motorista não encontrado." });
     }
     const pix = auth.getPixConfig(session.driverId);
     const pixApi = auth.getPixApiConfig(session.driverId);
+    const verification = auth.ensureVerificationRecord(
+      session.driverId,
+      requireKyc ? "PENDING_DOCUMENTS" : "APPROVED",
+    );
     return res.json({
       mode,
-      driverId: srv.driverId,
+      requireKyc,
+      agentActive: Boolean(srv),
+      driverId: session.driverId,
       email: session.email,
-      url: srv.url,
+      url: srv?.url,
       hasPixKeyConfigured: Boolean(pix?.pixKey),
       pixApiProvider: pixApi?.provider ?? "bcb_simulator",
       hasExternalPixApiConfigured: Boolean(
         pixApi && pixApi.provider !== "bcb_simulator" && pixApi.apiBaseUrl && pixApi.apiToken,
       ),
-      policy: srv.policy,
-      activeSlots: srv.ledger.listActiveSlots(srv.driverId),
-      settlements: srv.ledger.listBookingSettlements(srv.driverId).map((s) => ({
-        ...s,
-        cancelTokenHash: undefined,
-      })),
-      trackings: srv.ledger.listBookingTrackings(srv.driverId),
-      recentTraces: traces.filter((t) => t.agentId === srv.driverId).slice(-25),
+      verification,
+      verificationDocs: auth.listVerificationDocs(session.driverId, true),
+      policy,
+      activeSlots: srv ? srv.ledger.listActiveSlots(srv.driverId) : [],
+      settlements: srv
+        ? srv.ledger.listBookingSettlements(srv.driverId).map((s) => ({
+            ...s,
+            cancelTokenHash: undefined,
+          }))
+        : [],
+      trackings: srv ? srv.ledger.listBookingTrackings(srv.driverId) : [],
+      recentTraces: traces.filter((t) => t.agentId === session.driverId).slice(-25),
     });
   });
 
   app.put("/api/me/policy", requireOwnDriverSession, (req, res) => {
     const session = (req as express.Request & { driverSession: AuthenticatedDriver }).driverSession;
     const srv = drivers.get(session.driverId);
-    if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
+    const policyFile = path.join(dataDir, "policies", `${session.driverId}.json`);
+    const currentPolicy =
+      srv?.policy ?? (fs.existsSync(policyFile) ? loadDriverPolicyFromFile(policyFile) : null);
+    if (!currentPolicy) return res.status(404).json({ error: "Perfil não encontrado." });
     try {
-      const updated = srv.updatePolicy({ ...srv.policy, ...req.body, driverId: session.driverId });
-      saveDriverPolicyAtomic(path.join(dataDir, "policies", `${session.driverId}.json`), updated);
+      const merged = DriverPolicySchema.parse({
+        ...currentPolicy,
+        ...req.body,
+        driverId: session.driverId,
+        // Prevent driver from self-forging kyc_verified compliance level!
+        compliance: currentPolicy.compliance,
+      });
+      const updated = srv ? srv.updatePolicy(merged) : merged;
+      saveDriverPolicyAtomic(policyFile, updated);
       return res.json({ ok: true, policy: updated });
     } catch (err) {
       return res.status(422).json({ error: err instanceof Error ? err.message : String(err) });
     }
+  });
+
+  // ------------------------------------------------------------------
+  // Driver Self-Service KYC Document Upload (CNH EAR + Seguro APP -> AES-256-GCM Vault)
+  // ------------------------------------------------------------------
+  app.get("/api/me/verification", requireOwnDriverSession, async (req, res) => {
+    const session = getDriverSession(req);
+    await enforceAllApprovedCnhValidity();
+    const verification = auth.ensureVerificationRecord(
+      session.driverId,
+      requireKyc ? "PENDING_DOCUMENTS" : "APPROVED",
+    );
+    return res.json({
+      requireKyc,
+      agentActive: drivers.has(session.driverId),
+      verification,
+      activeDocuments: auth.listVerificationDocs(session.driverId, true),
+    });
+  });
+
+  app.post("/api/me/verification/documents", requireOwnDriverSession, (req, res) => {
+    const session = getDriverSession(req);
+    const kind = String(req.body?.kind ?? "") as KycDocumentKind;
+    if (kind !== "cnh_ear" && kind !== "app_insurance" && kind !== "vehicle_crlv") {
+      return res.status(400).json({
+        error: "Tipo de documento inválido. Use 'cnh_ear', 'app_insurance' ou 'vehicle_crlv'.",
+      });
+    }
+
+    const rawBase64 = String(req.body?.dataBase64 ?? "").trim();
+    if (!rawBase64) {
+      return res.status(400).json({ error: "Envie o conteúdo do arquivo em base64." });
+    }
+    // Strip optional Data URL prefix ("data:application/pdf;base64,...")
+    const cleanB64 = rawBase64.replace(/^data:[^;]+;base64,/i, "");
+    const buffer = Buffer.from(cleanB64, "base64");
+
+    try {
+      const stored = kycVault.storeDocument(buffer);
+      const { doc, verification } = auth.attachVerificationDoc({
+        docId: stored.docId,
+        driverId: session.driverId,
+        kind,
+        mimeType: stored.mimeType,
+        byteSize: stored.byteSize,
+        sha256: stored.sha256,
+      });
+
+      onTrace({
+        timestampIso: new Date().toISOString(),
+        agentId: session.driverId,
+        phase: "discovery",
+        summary: `Documento KYC '${kind}' enviado ao cofre criptografado AES-256-GCM (status: ${verification.status}).`,
+      });
+
+      return res.status(201).json({ ok: true, doc, verification });
+    } catch (err) {
+      if (err instanceof KycDocumentValidationError) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      return res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // ------------------------------------------------------------------
+  // Isolated Reviewer / Operator KYC Verification API (/api/admin/*)
+  // ------------------------------------------------------------------
+  app.post("/api/admin/auth/login", (req, res) => {
+    const ipKey = `rev:${getClientIp(req)}`;
+    const rateCheck = reviewerRateLimiter.check(ipKey);
+    if (!rateCheck.allowed) {
+      res.setHeader("Retry-After", String(rateCheck.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas tentativas inválidas de revisor. Aguarde ${Math.ceil(rateCheck.retryAfterSeconds / 60)} min.`,
+      });
+    }
+
+    const password = String(req.body?.password ?? "");
+    if (!password || !timingSafeEqualString(password, reviewerPassword)) {
+      const afterFail = reviewerRateLimiter.recordFailure(ipKey);
+      if (!afterFail.allowed) {
+        res.setHeader("Retry-After", String(afterFail.retryAfterSeconds));
+      }
+      return res.status(401).json({ error: "Senha de revisor inválida." });
+    }
+
+    reviewerRateLimiter.reset(ipKey);
+    const session = auth.createReviewerSession(8 * 3600);
+    const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+    res.setHeader(
+      "Set-Cookie",
+      buildReviewerSessionCookieHeader(session.rawToken, session.maxAgeSeconds, isHttps),
+    );
+    return res.json({ ok: true });
+  });
+
+  app.post("/api/admin/auth/logout", (req, res) => {
+    auth.revokeReviewerSessionFromCookieHeader(req.headers.cookie);
+    res.setHeader("Set-Cookie", buildClearReviewerSessionCookieHeader());
+    return res.json({ ok: true });
+  });
+
+  app.get("/api/admin/auth/me", (req, res) => {
+    const authenticated = auth.verifyReviewerSessionFromCookieHeader(req.headers.cookie);
+    if (!authenticated) return res.status(401).json({ authenticated: false });
+    return res.json({ authenticated: true, mode, requireKyc });
+  });
+
+  app.get("/api/admin/verifications", requireReviewerSession, async (_req, res) => {
+    await enforceAllApprovedCnhValidity();
+    const queue = auth.listVerificationQueue().map((item) => ({
+      ...item,
+      agentActive: drivers.has(item.driverId),
+    }));
+    return res.json({ requireKyc, queue });
+  });
+
+  app.get("/api/admin/verifications/:driverId/docs/:docId", requireReviewerSession, (req, res) => {
+    const driverId = String(req.params.driverId);
+    const docId = String(req.params.docId);
+    const meta = auth.getVerificationDoc(driverId, docId);
+    if (!meta) {
+      return res.status(404).json({ error: "Documento não encontrado ou já expurgado (LGPD)." });
+    }
+    const decrypted = kycVault.readDocument(docId);
+    if (!decrypted) {
+      return res.status(404).json({ error: "Arquivo já expurgado do cofre." });
+    }
+    res.setHeader("Content-Type", meta.mimeType);
+    res.setHeader("Content-Disposition", "inline");
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Security-Policy", "sandbox");
+    return res.send(decrypted);
+  });
+
+  app.post("/api/admin/verifications/:driverId/decision", requireReviewerSession, async (req, res) => {
+    const driverId = String(req.params.driverId);
+    const decision = String(req.body?.decision ?? "").toUpperCase();
+    if (decision !== "APPROVED" && decision !== "REJECTED" && decision !== "SUSPENDED") {
+      return res.status(400).json({ error: "Decisão inválida. Use APPROVED, REJECTED ou SUSPENDED." });
+    }
+
+    const policyFile = path.join(dataDir, "policies", `${driverId}.json`);
+    if (!fs.existsSync(policyFile)) {
+      return res.status(404).json({ error: "Motorista não encontrado." });
+    }
+
+    const earConfirmed = req.body?.earConfirmed === true;
+    const appInsuranceConfirmed = req.body?.appInsuranceConfirmed !== false;
+    const cnhCategory = req.body?.cnhCategory ? String(req.body.cnhCategory).toUpperCase() : undefined;
+    const cnhExpiresAtIso = req.body?.cnhExpiresAtIso
+      ? String(req.body.cnhExpiresAtIso).trim()
+      : undefined;
+    const reviewerNote = req.body?.reviewerNote ? String(req.body.reviewerNote).trim().slice(0, 300) : undefined;
+    const verificationMethod = (req.body?.verificationMethod ?? "cdt_vio_manual") as KycVerificationMethod;
+
+    const validCategories = new Set(["B", "C", "D", "E", "AB", "AC", "AD", "AE"]);
+
+    if (decision === "APPROVED") {
+      if (!earConfirmed) {
+        return res.status(422).json({
+          error: "Aprovação bloqueada: é obrigatório confirmar a observação EAR na CNH válida.",
+        });
+      }
+      if (!cnhCategory || !validCategories.has(cnhCategory)) {
+        return res.status(422).json({
+          error: "Informe uma categoria de CNH válida para transporte de passageiros (B, C, D, E, AB, AC, AD ou AE).",
+        });
+      }
+      const expMs = cnhExpiresAtIso ? Date.parse(cnhExpiresAtIso) : Number.NaN;
+      if (!cnhExpiresAtIso || !Number.isFinite(expMs) || expMs <= Date.now()) {
+        return res.status(422).json({
+          error: "Informe uma data de validade da CNH estritamente futura (ISO 8601).",
+        });
+      }
+    } else if (!reviewerNote || reviewerNote.length < 4) {
+      return res.status(422).json({
+        error: "Informe o motivo da rejeição/suspensão (mínimo 4 caracteres).",
+      });
+    }
+
+    const verification = auth.decideVerification({
+      driverId,
+      status: decision,
+      earConfirmed: decision === "APPROVED",
+      appInsuranceConfirmed: decision === "APPROVED" ? appInsuranceConfirmed : false,
+      cnhCategory: decision === "APPROVED" ? (cnhCategory as CnhCategory) : undefined,
+      cnhExpiresAtIso: decision === "APPROVED" ? new Date(cnhExpiresAtIso!).toISOString() : undefined,
+      verificationMethod,
+      reviewerNote:
+        reviewerNote ??
+        (decision === "APPROVED" ? "CNH Digital com EAR conferida e validada." : undefined),
+    });
+
+    // LGPD MINIMIZATION: zero-fill and unlink all uploaded CNH/APP docs immediately upon decision!
+    const purgedDocIds = auth.markDriverDocsPurged(driverId);
+    for (const id of purgedDocIds) {
+      kycVault.purgeDocument(id);
+    }
+
+    if (decision === "APPROVED") {
+      const currentPolicy = loadDriverPolicyFromFile(policyFile);
+      const verifiedPolicy = DriverPolicySchema.parse({
+        ...currentPolicy,
+        compliance: {
+          hasEarDeclaration: true,
+          hasAppInsuranceDeclaration: appInsuranceConfirmed,
+          verificationLevel: "kyc_verified",
+        },
+      });
+      saveDriverPolicyAtomic(policyFile, verifiedPolicy);
+      await bootAndRegisterDriver(verifiedPolicy);
+
+      onTrace({
+        timestampIso: new Date().toISOString(),
+        agentId: driverId,
+        phase: "discovery",
+        summary: `Verificação CNH + EAR APROVADA! Agente A2A publicado e ${purgedDocIds.length} documento(s) expurgados (LGPD).`,
+      });
+    } else {
+      await decommissionDriverAgent(driverId);
+    }
+
+    const latestVerification = auth.getVerificationRecord(driverId) ?? verification;
+    return res.json({
+      ok: true,
+      agentActive: drivers.has(driverId),
+      purgedDocumentsCount: purgedDocIds.length,
+      verification: latestVerification,
+    });
   });
 
   app.put("/api/me/pix", requireOwnDriverSession, (req, res) => {
@@ -1271,7 +1649,8 @@ export async function startPilotGateway(
   // ------------------------------------------------------------------
   // Federated A2A Directory API
   // ------------------------------------------------------------------
-  app.get("/api/directory/discover", (req, res) => {
+  app.get("/api/directory/discover", async (req, res) => {
+    await enforceAllApprovedCnhValidity();
     const lat = req.query.lat !== undefined ? Number(req.query.lat) : undefined;
     const lng = req.query.lng !== undefined ? Number(req.query.lng) : undefined;
     const radiusRings =
@@ -1417,6 +1796,7 @@ export async function startPilotGateway(
   });
 
   app.get("/api/public/drivers", async (_req, res) => {
+    await enforceAllApprovedCnhValidity();
     const list = await Promise.all(
       [...drivers.values()].map(async (srv) => {
         const discovered = await passenger.discoverDriver(srv.url);
@@ -1456,7 +1836,24 @@ export async function startPilotGateway(
 
   app.post("/api/public/quote", async (req, res) => {
     try {
+      await enforceAllApprovedCnhValidity();
       const targetDriverId = String(req.body?.driverId ?? "");
+
+      if (requireKyc && targetDriverId) {
+        const kycRec = auth.getVerificationRecord(targetDriverId);
+        if (kycRec && kycRec.status !== "APPROVED") {
+          const isExpired =
+            kycRec.status === "SUSPENDED" &&
+            Boolean(kycRec.cnhExpiresAtIso && Date.parse(kycRec.cnhExpiresAtIso) <= Date.now());
+          return res.status(403).json({
+            code: isExpired ? "DRIVER_CNH_EXPIRED" : "DRIVER_NOT_VERIFIED",
+            error: isExpired
+              ? "Este motorista está temporariamente suspenso por CNH vencida."
+              : "Este motorista ainda não teve a CNH + EAR verificada e aprovada.",
+          });
+        }
+      }
+
       const localSrv = targetDriverId
         ? drivers.get(targetDriverId)
         : [...drivers.values()][0];
@@ -1879,12 +2276,15 @@ export async function startPilotGateway(
 
   return {
     mode,
+    requireKyc,
     url,
     port: addr.port,
     adminToken,
+    reviewerPassword,
     pixWebhookSecret,
     drivers,
     auth,
+    kycVault,
     paymentAdapter,
     geocoder,
     telemetry,
@@ -1924,10 +2324,11 @@ const isDirectEntry =
 if (isDirectEntry) {
   startPilotGateway()
     .then((gw) => {
-      console.log(`\nOpenRide Pilot Gateway v0.4 [MODO=${gw.mode.toUpperCase()}] em ${gw.url}`);
+      console.log(`\nOpenRide Pilot Gateway v0.5 [MODO=${gw.mode.toUpperCase()} · KYC_CNH_EAR=${gw.requireKyc ? "ON" : "OFF"}] em ${gw.url}`);
       console.log(`  • Mapa Vivo & Raio-X da Via:   ${gw.url}/map`);
       console.log(`  • Cadastro de Motorista Real:  ${gw.url}/cadastro`);
       console.log(`  • Painel Privado (Cookie):     ${gw.url}/meu-painel`);
+      console.log(`  • Painel Revisor CNH/EAR:      ${gw.url}/admin/verificacao`);
       console.log(`  • Diretório Federado A2A:      ${gw.url}/api/directory/discover`);
       if (gw.mode === "demo" && gw.adminToken) {
         console.log(`  • Link Demo (Alfa):            ${gw.url}/book/driver-alfa`);

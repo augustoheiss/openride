@@ -188,6 +188,36 @@
         </details>
       </section>
 
+      <section class="card hidden" id="kycCard">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <h2 style="margin:0;">Verificação Obrigatória de Motorista (CNH + EAR)</h2>
+          <span class="pill" id="kycStatusPill">Verificando...</span>
+        </div>
+        <div id="kycStatusDetails" class="muted" style="margin-top:8px;"></div>
+
+        <div id="kycUploadWrap" class="hidden" style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--border);">
+          <p class="muted" style="margin-top:0;">
+            Envie o <strong>PDF oficial da CNH Digital (Carteira Digital de Trânsito — CDT)</strong> contendo a observação <strong>EAR</strong> (ou imagem legível até 5 MB). Por segurança LGPD, o arquivo é cifrado em <strong>AES-256-GCM</strong> e <strong>apagado do disco automaticamente</strong> assim que o revisor concluir a validação.
+          </p>
+          <div class="grid-2">
+            <div>
+              <label for="kycDocKind">Tipo de documento</label>
+              <select id="kycDocKind">
+                <option value="cnh_ear">CNH Digital / Foto com EAR (obrigatório)</option>
+                <option value="app_insurance">Comprovante de Seguro APP (opcional)</option>
+                <option value="vehicle_crlv">CRLV do Veículo (opcional)</option>
+              </select>
+            </div>
+            <div>
+              <label for="kycFileInput">Arquivo (PDF, JPG ou PNG — máx. 5 MB)</label>
+              <input id="kycFileInput" type="file" accept=".pdf,image/jpeg,image/png" />
+            </div>
+          </div>
+          <button type="button" class="green" onclick="uploadKycDocument()">Enviar Documento para Verificação</button>
+          <div id="kycUploadMsg" class="muted" style="margin-top:8px;"></div>
+        </div>
+      </section>
+
       <section class="card hidden" id="alertsCard">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
           <h2 style="margin:0;">Central de Notificações Ao Vivo (SSE Privado)</h2>
@@ -343,6 +373,7 @@
       function showLoggedOut(mode) {
         document.getElementById("authCard").classList.remove("hidden");
         document.getElementById("driverHeaderCard").classList.add("hidden");
+        document.getElementById("kycCard").classList.add("hidden");
         document.getElementById("alertsCard").classList.add("hidden");
         document.getElementById("peersCard").classList.add("hidden");
         document.getElementById("pixCard").classList.add("hidden");
@@ -374,12 +405,20 @@
         if (authMode === "cookie") {
           document.getElementById("peersCard").classList.remove("hidden");
           document.getElementById("pixCard").classList.remove("hidden");
+          if (data.requireKyc && data.verification) {
+            renderKycCard(data.verification, data.verificationDocs || [], data.agentActive);
+          } else {
+            document.getElementById("kycCard").classList.add("hidden");
+          }
           const pixStatus = document.getElementById("pixStatus");
           pixStatus.innerHTML = data.hasPixKeyConfigured
             ? `Status: <span class="tag-ok">Chave Pix configurada</span> (protegida no SQLite privado)`
             : `Status: <span class="tag-blk">Não configurada</span> — cadastre abaixo para emitir Pix Copia e Cola automático.`;
-          loadPeers();
+          if (data.agentActive) {
+            loadPeers();
+          }
         } else {
+          document.getElementById("kycCard").classList.add("hidden");
           document.getElementById("peersCard").classList.add("hidden");
           document.getElementById("pixCard").classList.add("hidden");
         }
@@ -516,6 +555,82 @@
         if (!driverEvtSource) {
           connectLiveAlerts();
         }
+      }
+
+      function renderKycCard(v, docs, agentActive) {
+        const card = document.getElementById("kycCard");
+        const pill = document.getElementById("kycStatusPill");
+        const details = document.getElementById("kycStatusDetails");
+        const uploadWrap = document.getElementById("kycUploadWrap");
+        card.classList.remove("hidden");
+
+        const labels = {
+          PENDING_DOCUMENTS: "Aguardando Envio de CNH + EAR",
+          UNDER_REVIEW: "Em Análise pelo Revisor",
+          APPROVED: "✓ Aprovado — CNH EAR Verificada",
+          REJECTED: "Rejeitado — Reenvie a Documentação",
+          SUSPENDED: "Suspenso — CNH Vencida ou Revisão Necessária",
+        };
+        pill.textContent = labels[v.status] || v.status;
+        pill.className = v.status === "APPROVED" ? "pill" : "pill demo";
+
+        if (v.status === "APPROVED" && agentActive) {
+          const expStr = v.cnhExpiresAtIso ? v.cnhExpiresAtIso.slice(0, 10) : "-";
+          details.innerHTML =
+            `<span class="tag-ok">Seu agente A2A está ativo e publicado no Diretório Federado!</span> ` +
+            `Categoria: <strong>${escapeHtml(v.cnhCategory || "-")}</strong> · Validade CNH: <strong>${escapeHtml(expStr)}</strong> · ` +
+            `${v.docsPurgedAtIso ? "Documentos originais já expurgados do disco (LGPD)." : ""}`;
+          uploadWrap.classList.add("hidden");
+        } else {
+          const docsInfo =
+            docs.length > 0
+              ? `Documentos no cofre cifrado aguardando análise: ${docs.map((d) => escapeHtml(d.kind)).join(", ")}.`
+              : "Nenhum documento enviado ainda.";
+          const noteHtml = v.reviewerNote
+            ? `<div class="err" style="margin-top:4px;">Motivo: ${escapeHtml(v.reviewerNote)}</div>`
+            : "";
+          details.innerHTML =
+            `<strong>Seu perfil ainda NÃO aparece para passageiros.</strong> ${docsInfo}${noteHtml}`;
+          uploadWrap.classList.remove("hidden");
+        }
+      }
+
+      async function uploadKycDocument() {
+        const msg = document.getElementById("kycUploadMsg");
+        const fileInput = document.getElementById("kycFileInput");
+        const kind = document.getElementById("kycDocKind").value;
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) {
+          msg.innerHTML = `<span class="err">Selecione um arquivo PDF, JPG ou PNG primeiro.</span>`;
+          return;
+        }
+        if (file.size > 5 * 1024 * 1024) {
+          msg.innerHTML = `<span class="err">Arquivo maior que 5 MB.</span>`;
+          return;
+        }
+        msg.textContent = "Criptografando e enviando ao cofre seguro AES-256-GCM...";
+
+        const dataBase64 = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ""));
+          reader.onerror = () => reject(new Error("Falha ao ler arquivo"));
+          reader.readAsDataURL(file);
+        });
+
+        const res = await fetch("/api/me/verification/documents", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ kind, dataBase64 }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Falha no envio.")}</span>`;
+          return;
+        }
+        fileInput.value = "";
+        msg.innerHTML = `<span class="ok">Documento enviado ao cofre cifrado! Status atualizado para: ${escapeHtml(data.verification.status)}.</span>`;
+        await loadDashboard();
       }
 
       async function loadPeers() {

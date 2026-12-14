@@ -88,6 +88,7 @@ describe("Onda 4 — Travinhas de Produção: Rate-Limit 429, Colegas Handoff no
     const dataDir = createTmpDataDir();
     const gw = await startPilotGateway({
       mode: "real",
+      requireKyc: false,
       port: 0,
       dataDir,
       geocoder: new OsmBrazilGeocoder({ offlineOnly: true }),

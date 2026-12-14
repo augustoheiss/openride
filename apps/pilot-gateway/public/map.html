@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>OpenRide v0.4 — Mapa Vivo H3 & Raio-X da Via</title>
+    <title>OpenRide v0.5 — Mapa Vivo H3 & Raio-X da Via</title>
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#0b1020" />
     <link
@@ -211,7 +211,7 @@
   <body>
     <header>
       <div class="brand">
-        <h1>OpenRide v0.4 — Mapa Vivo H3 &amp; Raio-X da Via</h1>
+        <h1>OpenRide v0.5 — Mapa Vivo H3 &amp; Raio-X da Via</h1>
       </div>
       <nav>
         <a href="/map" class="active">Mapa Vivo</a>
@@ -587,7 +587,7 @@
           <div class="dir-row">
             <div>
               <strong>${escapeHtml(a.displayName)}</strong>
-              <div class="muted">${escapeHtml(a.vehicleClass)} · ${escapeHtml(a.city)}/${escapeHtml(a.state)} · EAR=${a.compliance.hasEarDeclaration ? "Sim" : "Não"}</div>
+              <div class="muted">${escapeHtml(a.vehicleClass)} · ${escapeHtml(a.city)}/${escapeHtml(a.state)} · ${a.compliance.verificationLevel === "kyc_verified" ? "✓ CNH EAR Verificada" : `EAR=${a.compliance.hasEarDeclaration ? "Sim" : "Não"}`}</div>
             </div>
             <a class="cta-link" href="/book/${encodeURIComponent(a.driverId)}">Agendar</a>
           </div>`,

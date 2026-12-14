@@ -257,6 +257,8 @@ export const RejectionCodeSchema = z.enum([
   "BOOKING_ALREADY_COMPLETED",
   "RIDE_ALREADY_STARTED",
   "RIDE_ALREADY_ENDED",
+  "DRIVER_NOT_VERIFIED",
+  "DRIVER_CNH_EXPIRED",
   "INVALID_ACTION",
 ]);
 export type RejectionCode = z.infer<typeof RejectionCodeSchema>;

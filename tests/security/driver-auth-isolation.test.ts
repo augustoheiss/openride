@@ -38,6 +38,7 @@ describe("Onda 3.5 — Modo Real, Auth Individual (Cookie HttpOnly), Isolamento 
   it("boots cleanly in OPENRIDE_MODE=real with 0 fake drivers, 0 simulated vehicles and blocks simulator toggle", async () => {
     const gw = await startPilotGateway({
       mode: "real",
+      requireKyc: false,
       port: 0,
       dataDir: createTmpDataDir(),
       geocoder: new OsmBrazilGeocoder({ offlineOnly: true }),
@@ -71,6 +72,7 @@ describe("Onda 3.5 — Modo Real, Auth Individual (Cookie HttpOnly), Isolamento 
   it("enforces HttpOnly cookie sessions, strict 403 cross-driver tenant isolation, Pix privacy and São Paulo A2A booking", async () => {
     const gw = await startPilotGateway({
       mode: "real",
+      requireKyc: false,
       port: 0,
       dataDir: createTmpDataDir(),
       geocoder: new OsmBrazilGeocoder({ offlineOnly: true }),

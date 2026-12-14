@@ -173,6 +173,15 @@
       </section>
 
       <form class="card" id="registerForm">
+        <div id="kycInfoBanner" class="hidden" style="margin-bottom:14px;padding:10px 12px;border-radius:10px;border:1px solid #38bdf8;background:#0d1833;font-size:0.86rem;">
+          <strong>Verificação Obrigatória de CNH + EAR:</strong> após criar sua conta, você enviará o PDF oficial da <strong>CNH Digital (CDT)</strong> no seu painel. Seu perfil só fica visível para passageiros após a confirmação do <strong>EAR</strong> — e o arquivo da CNH é apagado do disco logo após a verificação (LGPD).
+        </div>
+
+        <div id="inviteCodeWrap" class="hidden" style="margin-bottom:12px;">
+          <label for="inviteCode">Código de Convite do Piloto (obrigatório)</label>
+          <input id="inviteCode" placeholder="Informe o código de convite recebido do operador" />
+        </div>
+
         <h2>1. Sua Conta Privada</h2>
         <label for="displayName">Nome comercial / fantasia (visível para passageiros)</label>
         <input id="displayName" required minlength="2" maxlength="80" placeholder="Ex.: Motorista Alpha SP" />
@@ -380,6 +389,7 @@
           }
 
           const payload = {
+            inviteCode: document.getElementById("inviteCode").value.trim() || undefined,
             displayName: document.getElementById("displayName").value.trim(),
             email: document.getElementById("email").value.trim(),
             password: document.getElementById("password").value,
@@ -410,7 +420,10 @@
           }
 
           msg.className = "ok";
-          msg.textContent = `Conta criada! Agente ${data.driver.driverId} publicado no Diretório Federado A2A. Redirecionando para o seu painel...`;
+          msg.textContent =
+            data.verificationStatus === "PENDING_DOCUMENTS"
+              ? `Conta criada (${data.driver.driverId})! Redirecionando ao seu painel para enviar a CNH Digital com EAR...`
+              : `Conta criada! Agente ${data.driver.driverId} publicado no Diretório Federado A2A. Redirecionando para o seu painel...`;
           setTimeout(() => {
             window.location.href = "/meu-painel";
           }, 500);
@@ -420,6 +433,19 @@
           submitBtn.disabled = false;
         }
       });
+
+      fetch("/api/public/config")
+        .then((r) => r.json())
+        .then((cfg) => {
+          if (cfg.requireKyc) {
+            document.getElementById("kycInfoBanner").classList.remove("hidden");
+          }
+          if (cfg.inviteCodeRequired) {
+            document.getElementById("inviteCodeWrap").classList.remove("hidden");
+            document.getElementById("inviteCode").required = true;
+          }
+        })
+        .catch(() => {});
     </script>
   </body>
 </html>

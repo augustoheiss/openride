@@ -740,8 +740,12 @@
       function renderActiveDriver(drv) {
         activeDriverId = drv.driverId;
         document.getElementById("driverTitle").textContent = drv.displayName;
+        const kycBadge =
+          drv.compliance?.verificationLevel === "kyc_verified"
+            ? " · ✓ CNH EAR Verificada"
+            : "";
         document.getElementById("driverMeta").textContent =
-          `${drv.serviceArea.city}/${drv.serviceArea.state} · Classe ${drv.vehicleClass} · Handoff ativo: ${drv.supportsHandoff ? "Sim" : "Não"}`;
+          `${drv.serviceArea.city}/${drv.serviceArea.state} · Classe ${drv.vehicleClass} · Handoff ativo: ${drv.supportsHandoff ? "Sim" : "Não"}${kycBadge}`;
         document.getElementById("cancelPolicySummary").textContent =
           drv.cancellationPolicySummary ||
           "Pagar no embarque via Pix direto (R$ 0,00 taxa). Após o início ou término da corrida, cancelamento e estorno ficam bloqueados.";
