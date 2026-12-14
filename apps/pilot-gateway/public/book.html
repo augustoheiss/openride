@@ -3,7 +3,9 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>OpenRide — Agendar Corrida Direta (0% Taxa)</title>
+    <title>OpenRide — Agendar Corrida Direta no Brasil (0% Taxa)</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="#0b1020" />
     <link
       rel="icon"
       type="image/svg+xml"
@@ -29,10 +31,32 @@
         color: var(--text);
         line-height: 1.5;
       }
+      header {
+        padding: 14px 20px;
+        border-bottom: 1px solid var(--border);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+      header h1 { margin: 0; font-size: 1.05rem; }
+      nav { display: flex; gap: 8px; flex-wrap: wrap; }
+      nav a {
+        color: var(--text);
+        text-decoration: none;
+        background: #172546;
+        border: 1px solid var(--border);
+        padding: 6px 12px;
+        border-radius: 999px;
+        font-size: 0.82rem;
+        font-weight: 600;
+      }
+      nav a.active { background: #1d4ed8; border-color: #3b82f6; }
       main {
-        max-width: 640px;
+        max-width: 680px;
         margin: 0 auto;
-        padding: 20px 16px 48px;
+        padding: 20px 16px 56px;
         display: grid;
         gap: 16px;
       }
@@ -42,9 +66,8 @@
         border-radius: 14px;
         padding: 18px;
       }
-      h1 { margin: 0 0 6px; font-size: 1.25rem; }
-      h2 { margin: 0 0 12px; font-size: 1.05rem; }
-      .muted { color: var(--muted); font-size: 0.9rem; }
+      h2 { margin: 0 0 10px; font-size: 1.05rem; }
+      .muted { color: var(--muted); font-size: 0.88rem; }
       label { display: block; font-size: 0.85rem; color: var(--muted); margin: 10px 0 4px; }
       input, select, textarea {
         width: 100%;
@@ -53,23 +76,33 @@
         border: 1px solid var(--border);
         background: #080c17;
         color: var(--text);
-        font-size: 0.95rem;
+        font-size: 0.94rem;
       }
-      .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+      .search-row { display: flex; gap: 8px; }
+      .search-row input { flex: 1; }
       button, .btn {
         display: inline-block;
         width: 100%;
         margin-top: 12px;
-        padding: 12px 14px;
+        padding: 11px 14px;
         border-radius: 10px;
         border: 1px solid #3b82f6;
         background: #1d4ed8;
         color: #fff;
         font-weight: 700;
-        font-size: 0.95rem;
+        font-size: 0.94rem;
         cursor: pointer;
         text-align: center;
         text-decoration: none;
+      }
+      button.inline-btn {
+        width: auto;
+        margin-top: 0;
+        padding: 9px 13px;
+        background: #172546;
+        border-color: var(--border);
+        color: var(--accent);
+        white-space: nowrap;
       }
       button.secondary { background: #172546; border-color: var(--border); color: var(--accent); }
       button.green, .btn.green { background: #047857; border-color: var(--green); }
@@ -77,12 +110,37 @@
         display: inline-block;
         padding: 3px 9px;
         border-radius: 999px;
-        font-size: 0.78rem;
-        background: #172546;
-        border: 1px solid var(--border);
+        font-size: 0.76rem;
+        font-weight: 700;
+        background: #064e3b;
         color: var(--green);
       }
-      .pill.handoff { color: var(--amber); border-color: #92400e; }
+      .pill.demo { background: #78350f; color: var(--amber); }
+      .pill.handoff { background: #78350f; color: var(--amber); }
+      .suggestions {
+        margin-top: 6px;
+        display: grid;
+        gap: 6px;
+      }
+      .suggest-item {
+        width: 100%;
+        margin-top: 0;
+        text-align: left;
+        background: #0d1529;
+        border: 1px solid var(--border);
+        color: var(--text);
+        padding: 8px 10px;
+        border-radius: 8px;
+        font-weight: 500;
+        font-size: 0.85rem;
+        cursor: pointer;
+      }
+      .suggest-item:hover { border-color: var(--accent); background: #142240; }
+      .resolved-badge {
+        margin-top: 5px;
+        font-size: 0.8rem;
+        color: var(--green);
+      }
       .pix-box {
         background: #080c17;
         border: 1px dashed var(--green);
@@ -98,50 +156,81 @@
     </style>
   </head>
   <body>
+    <header>
+      <h1>OpenRide — Agendar Corrida A2A</h1>
+      <nav>
+        <a href="/map">Mapa Vivo</a>
+        <a href="/book" class="active">Agendar Corrida</a>
+        <a href="/cadastro">Sou Motorista</a>
+        <a href="/meu-painel">Meu Painel</a>
+      </nav>
+    </header>
+
     <main>
       <section class="card">
-        <span class="pill">OpenRide A2A · Taxa Plataforma R$ 0,00</span>
-        <h1 id="driverTitle">Carregando motorista...</h1>
-        <div class="muted" id="driverMeta">Protocolo aberto com handoff para colegas de confiança.</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+          <span class="pill" id="modePill">OpenRide A2A · Taxa Plataforma R$ 0,00</span>
+          <a href="/map" style="color:#38bdf8;font-size:0.84rem;text-decoration:none;font-weight:600;">Ver Mapa Vivo &amp; Vias →</a>
+        </div>
+        <h2 id="driverTitle" style="font-size:1.2rem;margin-bottom:4px;">Carregando motoristas...</h2>
+        <div class="muted" id="driverMeta">Protocolo aberto com busca livre de endereços no Brasil (OpenStreetMap).</div>
+
+        <div id="driverSelectorWrap" class="hidden" style="margin-top:10px;">
+          <label for="driverSelect">Escolher motorista cadastrado nesta rede</label>
+          <select id="driverSelect"></select>
+        </div>
+
+        <div id="emptyDriversBox" class="hidden" style="margin-top:12px;padding:12px;border:1px dashed var(--amber);border-radius:10px;background:#0d1529;">
+          <div style="font-weight:700;color:var(--amber);">Nenhum motorista cadastrado ainda (Modo Real)</div>
+          <p class="muted" style="margin:6px 0 0;">
+            Esta instância está rodando em <strong>OPENRIDE_MODE=real</strong> (0 motoristas fictícios). Cadastre o primeiro motorista real para começar a receber cotações A2A!
+          </p>
+          <a href="/cadastro" class="btn green" style="margin-top:10px;">Cadastrar Primeiro Motorista →</a>
+        </div>
       </section>
 
-      <section class="card">
-        <h2>Atalho por frase livre (0 tokens de IA)</h2>
+      <section class="card" id="intentCard">
+        <h2>Atalho por frase livre (0 tokens de IA · Brasil inteiro)</h2>
         <textarea
           id="naturalText"
           rows="2"
-          placeholder="Ex.: Quero ir do Centro pro Aeroporto amanhã às 08h15"
+          placeholder="Ex.: De Avenida Paulista, São Paulo para Aeroporto de Congonhas amanhã às 08h15"
         ></textarea>
-        <button class="secondary" onclick="parseIntent()">Interpretar frase automaticamente</button>
+        <button type="button" class="secondary" onclick="parseIntent()">Interpretar frase automaticamente</button>
       </section>
 
-      <section class="card">
+      <section class="card" id="bookingCard">
         <h2>Detalhes do Agendamento</h2>
         <label for="passengerName">Seu nome / apelido</label>
         <input id="passengerName" value="Passageiro Piloto" />
 
-        <div class="row">
-          <div>
-            <label for="pickupSelect">Origem</label>
-            <select id="pickupSelect"></select>
-          </div>
-          <div>
-            <label for="dropoffSelect">Destino</label>
-            <select id="dropoffSelect"></select>
-          </div>
+        <label for="pickupInput">Origem (qualquer rua, bairro ou cidade do Brasil)</label>
+        <div class="search-row">
+          <input id="pickupInput" placeholder="Ex.: Avenida Paulista, São Paulo, SP" autocomplete="off" />
+          <button type="button" class="inline-btn" onclick="searchPlace('pickup')">Buscar</button>
         </div>
+        <div id="pickupSuggestions" class="suggestions"></div>
+        <div id="pickupResolved" class="resolved-badge"></div>
 
-        <label for="scheduledAt">Data e horário (UTC ISO — ex.: 2026-12-14T11:15:00Z dispara handoff em Alfa)</label>
-        <input id="scheduledAt" value="2026-12-14T11:15:00Z" />
+        <label for="dropoffInput">Destino (qualquer rua, bairro, aeroporto ou cidade do Brasil)</label>
+        <div class="search-row">
+          <input id="dropoffInput" placeholder="Ex.: Aeroporto de Congonhas, São Paulo, SP" autocomplete="off" />
+          <button type="button" class="inline-btn" onclick="searchPlace('dropoff')">Buscar</button>
+        </div>
+        <div id="dropoffSuggestions" class="suggestions"></div>
+        <div id="dropoffResolved" class="resolved-badge"></div>
 
-        <button onclick="requestQuote()">Cotar Corrida via A2A</button>
+        <label for="scheduledAt">Data e horário (UTC ISO)</label>
+        <input id="scheduledAt" value="2026-12-22T11:15:00Z" />
+
+        <button type="button" id="quoteBtn" onclick="requestQuote()">Cotar Corrida via A2A</button>
         <div id="statusMsg" class="muted" style="margin-top: 10px;"></div>
       </section>
 
       <section class="card hidden" id="quoteCard">
         <h2>Cotação Recebida</h2>
         <div id="quoteDetails"></div>
-        <button class="green" onclick="confirmQuote()">Confirmar Corrida e Gerar Pix Direto</button>
+        <button type="button" class="green" onclick="confirmQuote()">Confirmar Corrida e Gerar Pix Direto</button>
       </section>
 
       <section class="card hidden" id="receiptCard">
@@ -150,61 +239,176 @@
         <div id="pixContainer" class="hidden">
           <div class="muted" style="margin-top:10px;"><strong>Pix Copia e Cola (Padrão BCB — direto ao motorista):</strong></div>
           <div class="pix-box" id="pixPayloadBox"></div>
-          <button class="secondary" onclick="copyPix()">Copiar Pix Copia e Cola</button>
+          <button type="button" class="secondary" onclick="copyPix()">Copiar Pix Copia e Cola</button>
         </div>
         <a id="waShareBtn" class="btn green" target="_blank" rel="noopener">Enviar confirmação no WhatsApp</a>
       </section>
     </main>
 
     <script>
-      const driverId = location.pathname.split("/").filter(Boolean)[1] || "driver-alfa";
-      let landmarks = [];
+      const pathParts = location.pathname.split("/").filter(Boolean);
+      let activeDriverId = pathParts[0] === "book" && pathParts[1] ? pathParts[1] : null;
+      let availableDrivers = [];
+      let selectedPickup = null;
+      let selectedDropoff = null;
       let currentOffer = null;
-      let currentPassengerId = "pax-piloto";
+      let currentPassengerId = "pax_web";
+      const debounceTimers = { pickup: null, dropoff: null };
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
 
       function formatBrl(value) {
         return Number(value).toFixed(2).replace(".", ",");
       }
 
+      function setSelectedPlace(kind, place) {
+        const inputEl = document.getElementById(kind === "pickup" ? "pickupInput" : "dropoffInput");
+        const sugEl = document.getElementById(kind === "pickup" ? "pickupSuggestions" : "dropoffSuggestions");
+        const badgeEl = document.getElementById(kind === "pickup" ? "pickupResolved" : "dropoffResolved");
+
+        if (kind === "pickup") selectedPickup = place;
+        else selectedDropoff = place;
+
+        inputEl.value = place.label || place.zoneLabel;
+        sugEl.innerHTML = "";
+        badgeEl.textContent = `✓ ${place.label || place.zoneLabel} (${Number(place.lat).toFixed(4)}, ${Number(place.lng).toFixed(4)})`;
+      }
+
+      async function searchPlace(kind) {
+        const inputEl = document.getElementById(kind === "pickup" ? "pickupInput" : "dropoffInput");
+        const sugEl = document.getElementById(kind === "pickup" ? "pickupSuggestions" : "dropoffSuggestions");
+        const q = inputEl.value.trim();
+        if (q.length < 2) {
+          sugEl.innerHTML = "";
+          return [];
+        }
+        const res = await fetch(`/api/public/geocode?q=${encodeURIComponent(q)}`);
+        const data = await res.json();
+        const places = data.places || [];
+        sugEl.innerHTML = "";
+
+        if (places.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "muted";
+          empty.textContent = "Local não encontrado. Tente incluir cidade/UF (ex.: Avenida Paulista, São Paulo, SP).";
+          sugEl.appendChild(empty);
+          return [];
+        }
+
+        for (const p of places) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "suggest-item";
+          btn.textContent = `${p.label}${p.state ? " · " + p.state : ""} (${p.lat.toFixed(3)}, ${p.lng.toFixed(3)})`;
+          btn.addEventListener("click", () => setSelectedPlace(kind, p));
+          sugEl.appendChild(btn);
+        }
+        return places;
+      }
+
+      function wireAutocomplete(kind) {
+        const inputEl = document.getElementById(kind === "pickup" ? "pickupInput" : "dropoffInput");
+        const badgeEl = document.getElementById(kind === "pickup" ? "pickupResolved" : "dropoffResolved");
+        inputEl.addEventListener("input", () => {
+          if (kind === "pickup") selectedPickup = null;
+          else selectedDropoff = null;
+          badgeEl.textContent = "";
+          clearTimeout(debounceTimers[kind]);
+          debounceTimers[kind] = setTimeout(() => searchPlace(kind), 450);
+        });
+      }
+
+      function renderActiveDriver(drv) {
+        activeDriverId = drv.driverId;
+        document.getElementById("driverTitle").textContent = drv.displayName;
+        document.getElementById("driverMeta").textContent =
+          `${drv.serviceArea.city}/${drv.serviceArea.state} · Classe ${drv.vehicleClass} · Handoff ativo: ${drv.supportsHandoff ? "Sim" : "Não"}`;
+      }
+
       async function init() {
+        wireAutocomplete("pickup");
+        wireAutocomplete("dropoff");
+
         const res = await fetch("/api/public/drivers");
         const data = await res.json();
-        landmarks = data.landmarks;
+        availableDrivers = data.drivers || [];
 
-        const drv = data.drivers.find((d) => d.driverId === driverId) || data.drivers[0];
-        if (drv) {
-          document.getElementById("driverTitle").textContent = drv.displayName;
-          document.getElementById("driverMeta").textContent =
-            `${drv.serviceArea.city}/${drv.serviceArea.state} · Classe ${drv.vehicleClass} · Handoff ativo: ${drv.supportsHandoff ? "Sim" : "Não"}`;
+        const modePill = document.getElementById("modePill");
+        if (data.mode === "real") {
+          modePill.className = "pill";
+          modePill.textContent = "MODO REAL · OpenRide A2A · Taxa Plataforma R$ 0,00";
+        } else {
+          modePill.className = "pill demo";
+          modePill.textContent = "MODO DEMO · Motoristas Sintéticos · Taxa R$ 0,00";
         }
 
-        const pickupSel = document.getElementById("pickupSelect");
-        const dropoffSel = document.getElementById("dropoffSelect");
-        for (const lm of landmarks) {
-          pickupSel.add(new Option(lm.zoneLabel, lm.zoneLabel));
-          dropoffSel.add(new Option(lm.zoneLabel, lm.zoneLabel));
+        if (availableDrivers.length === 0) {
+          document.getElementById("driverTitle").textContent = "Sem motoristas cadastrados";
+          document.getElementById("emptyDriversBox").classList.remove("hidden");
+          document.getElementById("quoteBtn").disabled = true;
+          return;
         }
-        pickupSel.value = "Centro";
-        dropoffSel.value = "Aeroporto Afonso Pena";
+
+        const sel = document.getElementById("driverSelect");
+        sel.innerHTML = "";
+        for (const d of availableDrivers) {
+          sel.add(new Option(`${d.displayName} (${d.serviceArea.city}/${d.serviceArea.state} · ${d.vehicleClass})`, d.driverId));
+        }
+
+        const drv = availableDrivers.find((d) => d.driverId === activeDriverId) || availableDrivers[0];
+        sel.value = drv.driverId;
+        renderActiveDriver(drv);
+
+        if (availableDrivers.length > 1 || !pathParts[1]) {
+          document.getElementById("driverSelectorWrap").classList.remove("hidden");
+        }
+        sel.addEventListener("change", () => {
+          const picked = availableDrivers.find((d) => d.driverId === sel.value);
+          if (picked) renderActiveDriver(picked);
+        });
       }
 
       async function parseIntent() {
         const text = document.getElementById("naturalText").value;
         const msg = document.getElementById("statusMsg");
+        msg.textContent = "Geocodificando origem e destino no Brasil (0 tokens de IA)...";
         const res = await fetch("/api/public/parse-intent", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text }),
+          body: JSON.stringify({ text, driverId: activeDriverId || undefined }),
         });
         const data = await res.json();
         if (!data.ok) {
-          msg.innerHTML = `<span class="error">${data.reason}</span>`;
+          msg.innerHTML = `<span class="error">${escapeHtml(data.reason)}</span>`;
           return;
         }
-        document.getElementById("pickupSelect").value = data.pickup.zoneLabel;
-        document.getElementById("dropoffSelect").value = data.dropoff.zoneLabel;
+        setSelectedPlace("pickup", {
+          label: data.pickup.zoneLabel,
+          lat: data.pickup.lat,
+          lng: data.pickup.lng,
+        });
+        setSelectedPlace("dropoff", {
+          label: data.dropoff.zoneLabel,
+          lat: data.dropoff.lat,
+          lng: data.dropoff.lng,
+        });
         document.getElementById("scheduledAt").value = data.scheduledAtIso;
         msg.textContent = `Interpretado deterministicamente (0 tokens): ${data.pickup.zoneLabel} → ${data.dropoff.zoneLabel} (${data.scheduledAtIso})`;
+      }
+
+      async function ensurePlaceResolved(kind) {
+        const current = kind === "pickup" ? selectedPickup : selectedDropoff;
+        if (current) return current;
+        const found = await searchPlace(kind);
+        if (found.length === 0) return null;
+        setSelectedPlace(kind, found[0]);
+        return found[0];
       }
 
       async function requestQuote() {
@@ -212,26 +416,37 @@
         const quoteCard = document.getElementById("quoteCard");
         const receiptCard = document.getElementById("receiptCard");
         receiptCard.classList.add("hidden");
-        msg.textContent = "Consultando agente A2A...";
 
-        const pickup = landmarks.find((l) => l.zoneLabel === document.getElementById("pickupSelect").value);
-        const dropoff = landmarks.find((l) => l.zoneLabel === document.getElementById("dropoffSelect").value);
+        if (!activeDriverId) {
+          msg.innerHTML = `<span class="error">Cadastre um motorista primeiro em /cadastro.</span>`;
+          return;
+        }
+
+        msg.textContent = "Resolvendo endereços e consultando agente A2A...";
+
+        const pickup = await ensurePlaceResolved("pickup");
+        const dropoff = await ensurePlaceResolved("dropoff");
+        if (!pickup || !dropoff) {
+          msg.innerHTML = `<span class="error">Informe uma Origem e um Destino válidos no Brasil (ex.: Avenida Paulista, São Paulo e Aeroporto de Congonhas).</span>`;
+          return;
+        }
+
         currentPassengerId =
           "pax_" +
-          document
-            .getElementById("passengerName")
-            .value.toLowerCase()
-            .replace(/[^a-z0-9]/g, "")
-            .slice(0, 16) || "pax_web";
+            document
+              .getElementById("passengerName")
+              .value.toLowerCase()
+              .replace(/[^a-z0-9]/g, "")
+              .slice(0, 16) || "pax_web";
 
         const res = await fetch("/api/public/quote", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            driverId,
+            driverId: activeDriverId,
             passengerId: currentPassengerId,
-            pickup: { lat: pickup.lat, lng: pickup.lng, zoneLabel: pickup.zoneLabel },
-            dropoff: { lat: dropoff.lat, lng: dropoff.lng, zoneLabel: dropoff.zoneLabel },
+            pickup: { lat: pickup.lat, lng: pickup.lng, zoneLabel: pickup.label || pickup.zoneLabel },
+            dropoff: { lat: dropoff.lat, lng: dropoff.lng, zoneLabel: dropoff.label || dropoff.zoneLabel },
             scheduledAtIso: document.getElementById("scheduledAt").value.trim(),
             allowHandoff: true,
           }),
@@ -242,11 +457,11 @@
           currentOffer = data.response;
           const o = currentOffer;
           const handoffBadge = o.viaHandoffFromDriverId
-            ? `<div style="margin-bottom:8px;"><span class="pill handoff">Handoff Federado A2A: ${o.handoffChain.join(" → ")}</span></div>`
+            ? `<div style="margin-bottom:8px;"><span class="pill handoff">Handoff Federado A2A: ${escapeHtml(o.handoffChain.join(" → "))}</span></div>`
             : "";
           document.getElementById("quoteDetails").innerHTML = `
             ${handoffBadge}
-            <div><strong>Motorista executor:</strong> ${o.providerDisplayName}</div>
+            <div><strong>Motorista executor:</strong> ${escapeHtml(o.providerDisplayName)}</div>
             <div><strong>Valor fechado:</strong> R$ ${formatBrl(o.fareBrl)} (taxa plataforma R$ 0,00)</div>
             <div class="muted">Distância estimada: ${formatBrl(o.estimatedDistanceKm)} km · Duração: ${o.estimatedDurationMin} min · Tokens LLM: ${o.policyAudit.llmTokensUsed}</div>
           `;
@@ -255,14 +470,14 @@
         } else {
           currentOffer = null;
           quoteCard.classList.add("hidden");
-          msg.innerHTML = `<span class="error">${data.response?.reason || data.error || "Não foi possível cotar."}</span>`;
+          msg.innerHTML = `<span class="error">${escapeHtml(data.response?.reason || data.error || "Não foi possível cotar.")}</span>`;
         }
       }
 
       async function confirmQuote() {
         if (!currentOffer) return;
         const msg = document.getElementById("statusMsg");
-        msg.textContent = "Gravando reserva atômica no agente do motorista...";
+        msg.textContent = "Assinando mandato AP2 Ed25519 e gravando reserva atômica...";
 
         const res = await fetch("/api/public/confirm", {
           method: "POST",
@@ -277,14 +492,20 @@
 
         if (data.response?.kind === "openride.booking_receipt") {
           const r = data.response;
+          const mandateBadge = r.mandateVerification?.verified
+            ? `<div style="margin-top:8px;"><span class="pill">Mandato AP2 Ed25519 Verificado · ${escapeHtml(r.mandateVerification.mandateId)}</span></div>`
+            : "";
           document.getElementById("receiptDetails").innerHTML = `
-            <div><strong>Reserva:</strong> <code>${r.bookingId}</code></div>
-            <div><strong>Motorista:</strong> ${r.providerDisplayName} ${r.viaHandoffFromDriverId ? `(cadeia: ${r.handoffChain.join(" → ")})` : ""}</div>
+            <div><strong>Reserva:</strong> <code>${escapeHtml(r.bookingId)}</code></div>
+            <div><strong>Motorista:</strong> ${escapeHtml(r.providerDisplayName)} ${r.viaHandoffFromDriverId ? `(cadeia: ${escapeHtml(r.handoffChain.join(" → "))})` : ""}</div>
             <div><strong>Valor:</strong> R$ ${formatBrl(r.fareBrl)} · <strong>Taxa plataforma:</strong> R$ 0,00</div>
+            ${mandateBadge}
           `;
           if (r.paymentSettlement?.pixPayload) {
             document.getElementById("pixPayloadBox").textContent = r.paymentSettlement.pixPayload;
             document.getElementById("pixContainer").classList.remove("hidden");
+          } else {
+            document.getElementById("pixContainer").classList.add("hidden");
           }
           const waUrl = `https://wa.me/?text=${encodeURIComponent(data.whatsappShareText || "")}`;
           document.getElementById("waShareBtn").href = waUrl;
@@ -292,7 +513,7 @@
           document.getElementById("receiptCard").classList.remove("hidden");
           msg.textContent = "Corrida confirmada com sucesso!";
         } else {
-          msg.innerHTML = `<span class="error">${data.response?.reason || data.error || "Falha na confirmação."}</span>`;
+          msg.innerHTML = `<span class="error">${escapeHtml(data.response?.reason || data.error || "Falha na confirmação.")}</span>`;
         }
       }
 
@@ -302,6 +523,9 @@
         document.getElementById("statusMsg").textContent = "Pix Copia e Cola copiado!";
       }
 
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/sw.js").catch(() => {});
+      }
       init();
     </script>
   </body>

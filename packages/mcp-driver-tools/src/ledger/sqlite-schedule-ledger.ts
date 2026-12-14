@@ -6,6 +6,7 @@ import type {
   BlockSlotCommand,
   ConfirmSlotCommand,
   ConfirmSlotResult,
+  ConsumeMandateResult,
   HoldSlotCommand,
   HoldSlotResult,
   ScheduleLedgerPort,
@@ -95,6 +96,12 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
       CREATE TABLE IF NOT EXISTS processed_webhook_messages (
         message_id TEXT PRIMARY KEY,
         processed_at_iso TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS consumed_mandates (
+        mandate_id TEXT PRIMARY KEY,
+        idempotency_key TEXT NOT NULL,
+        consumed_at_iso TEXT NOT NULL
       );
     `);
   }
@@ -477,6 +484,39 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         )
         .run(messageId, now);
       return Number(res.changes) > 0;
+    });
+  }
+
+  tryConsumeMandate(
+    mandateId: string,
+    idempotencyKey: string,
+    nowIso: string = new Date().toISOString(),
+  ): ConsumeMandateResult {
+    const now = normalizeIso(nowIso);
+    return this.withImmediateTx<ConsumeMandateResult>(() => {
+      const existing = this.db
+        .prepare(`SELECT idempotency_key FROM consumed_mandates WHERE mandate_id = ?`)
+        .get(mandateId) as { idempotency_key: string } | undefined;
+
+      if (existing) {
+        if (existing.idempotency_key === idempotencyKey) {
+          return { ok: true, replayedSameIdempotency: true };
+        }
+        return {
+          ok: false,
+          code: "MANDATE_REPLAYED",
+          reason: `AP2 mandate '${mandateId}' was already consumed under another booking`,
+        };
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO consumed_mandates (mandate_id, idempotency_key, consumed_at_iso)
+           VALUES (?, ?, ?)`,
+        )
+        .run(mandateId, idempotencyKey, now);
+
+      return { ok: true, replayedSameIdempotency: false };
     });
   }
 

@@ -149,6 +149,10 @@ export const RideConfirmCommandSchema = z.object({
   acceptedFareCents: z.number().int().positive(),
   paymentMethod: PaymentMethodSchema.default("pix_direct"),
   pickupAddressDetail: z.string().max(240).optional(),
+  /** Optional AP2-style compact JWS (Ed25519) authorizing maxAmountCents for this quoteId */
+  paymentMandateJws: z.string().min(20).max(4096).optional(),
+  /** Ed25519 public key JWK verifying paymentMandateJws */
+  passengerPublicKeyJwk: z.record(z.string(), z.unknown()).optional(),
 });
 export type RideConfirmCommand = z.infer<typeof RideConfirmCommandSchema>;
 
@@ -219,6 +223,9 @@ export const RejectionCodeSchema = z.enum([
   "SLOT_CONFLICT",
   "HOLD_LIMIT_EXCEEDED",
   "UNAUTHORIZED_PEER",
+  "MANDATE_INVALID",
+  "MANDATE_AMOUNT_EXCEEDED",
+  "MANDATE_REPLAYED",
   "INVALID_ACTION",
 ]);
 export type RejectionCode = z.infer<typeof RejectionCodeSchema>;
@@ -247,6 +254,15 @@ export const PaymentSettlementReceiptSchema = z.object({
 });
 export type PaymentSettlementReceipt = z.infer<typeof PaymentSettlementReceiptSchema>;
 
+export const MandateVerificationSummarySchema = z.object({
+  verified: z.literal(true),
+  protocol: z.literal("ap2-openride-v1"),
+  mandateId: z.string().min(4).max(128),
+  mandateHash: z.string().length(64),
+  maxAmountCents: z.number().int().positive(),
+});
+export type MandateVerificationSummary = z.infer<typeof MandateVerificationSummarySchema>;
+
 export const RideBookingReceiptSchema = z.object({
   kind: z.literal("openride.booking_receipt"),
   bookingId: z.string().min(3).max(128),
@@ -263,6 +279,7 @@ export const RideBookingReceiptSchema = z.object({
   fareCents: z.number().int().positive(),
   fareBrl: z.number().positive(),
   paymentSettlement: PaymentSettlementReceiptSchema,
+  mandateVerification: MandateVerificationSummarySchema.optional(),
   confirmedAtIso: z.string().datetime({ offset: true }),
 });
 export type RideBookingReceipt = z.infer<typeof RideBookingReceiptSchema>;

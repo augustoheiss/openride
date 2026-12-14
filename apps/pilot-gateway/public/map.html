@@ -1,0 +1,647 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OpenRide v0.3.5 — Mapa Vivo H3 & Raio-X da Via</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="#0b1020" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1020'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%2338bdf8' stroke-width='6'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%2334d399'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" />
+    <style>
+      :root {
+        --bg: #0b1020;
+        --panel: #121a30;
+        --border: #243154;
+        --text: #e6ecf8;
+        --muted: #93a4c8;
+        --accent: #38bdf8;
+        --green: #34d399;
+        --amber: #fbbf24;
+        --red: #f87171;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.45;
+      }
+      header {
+        padding: 14px 20px;
+        border-bottom: 1px solid var(--border);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+      .brand { display: flex; align-items: center; gap: 10px; }
+      h1 { margin: 0; font-size: 1.12rem; }
+      nav { display: flex; gap: 8px; flex-wrap: wrap; }
+      nav a, .btn-inline {
+        color: var(--text);
+        text-decoration: none;
+        background: #172546;
+        border: 1px solid var(--border);
+        padding: 6px 12px;
+        border-radius: 999px;
+        font-size: 0.83rem;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      nav a.active { background: #1d4ed8; border-color: #3b82f6; }
+      nav a.highlight { background: #047857; border-color: var(--green); }
+      .mode-banner {
+        margin: 12px 20px 0;
+        padding: 10px 14px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        font-size: 0.86rem;
+      }
+      .mode-banner.real { background: #052e23; border-color: #065f46; color: #a7f3d0; }
+      .mode-banner.demo { background: #3b2208; border-color: #92400e; color: #fde68a; }
+      .kpi-bar {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+        gap: 12px;
+        padding: 12px 20px 0;
+      }
+      .kpi {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 12px 14px;
+      }
+      .kpi .label { color: var(--muted); font-size: 0.78rem; }
+      .kpi .val { font-size: 1.35rem; font-weight: 800; margin-top: 2px; }
+      .layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr);
+        gap: 16px;
+        padding: 16px 20px 28px;
+        align-items: start;
+      }
+      @media (max-width: 960px) {
+        .layout { grid-template-columns: 1fr; }
+        .map-card { position: static !important; }
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 16px;
+      }
+      .map-card {
+        position: sticky;
+        top: 16px;
+      }
+      .map-search {
+        display: flex;
+        gap: 8px;
+        margin-bottom: 10px;
+      }
+      .map-search input {
+        flex: 1;
+        padding: 8px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: #080c17;
+        color: var(--text);
+        font-size: 0.88rem;
+      }
+      .map-search button {
+        padding: 8px 14px;
+        border-radius: 8px;
+        border: 1px solid #3b82f6;
+        background: #1d4ed8;
+        color: #fff;
+        font-weight: 700;
+        font-size: 0.85rem;
+        cursor: pointer;
+      }
+      #map {
+        width: 100%;
+        height: 600px;
+        border-radius: 10px;
+        background: #0d1426;
+        border: 1px solid var(--border);
+      }
+      /* Dark mode styling for keyless OpenStreetMap tiles */
+      #map .leaflet-tile-pane {
+        filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%);
+      }
+      .side { display: grid; gap: 14px; align-content: start; }
+      h2 { margin: 0 0 10px; font-size: 1rem; }
+      .muted { color: var(--muted); font-size: 0.86rem; }
+      button.corridor-item {
+        width: 100%;
+        text-align: left;
+        color: var(--text);
+        font-family: inherit;
+        padding: 10px 12px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        margin-bottom: 8px;
+        cursor: pointer;
+        background: #0e162a;
+        transition: border-color 0.15s, background-color 0.15s;
+      }
+      button.corridor-item:hover, button.corridor-item.selected {
+        border-color: var(--accent);
+        background: #13203d;
+      }
+      .pill {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 0.72rem;
+        font-weight: 700;
+        text-transform: uppercase;
+      }
+      .pill.fluido { background: #064e3b; color: var(--green); }
+      .pill.moderado { background: #78350f; color: var(--amber); }
+      .pill.lento { background: #7f1d1d; color: var(--red); }
+      .xray-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+        margin-top: 10px;
+      }
+      .xray-box {
+        background: #080c17;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 8px 10px;
+      }
+      .xray-box .big { font-size: 1.15rem; font-weight: 800; color: var(--accent); }
+      .dir-row {
+        padding: 8px 0;
+        border-bottom: 1px solid #1d2a4b;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        font-size: 0.86rem;
+      }
+      .cta-link {
+        color: #fff;
+        background: #047857;
+        border: 1px solid var(--green);
+        padding: 4px 10px;
+        border-radius: 8px;
+        text-decoration: none;
+        font-size: 0.78rem;
+        font-weight: 700;
+        white-space: nowrap;
+      }
+      .hidden { display: none; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <h1>OpenRide v0.3.5 — Mapa Vivo H3 &amp; Raio-X da Via</h1>
+      </div>
+      <nav>
+        <a href="/map" class="active">Mapa Vivo</a>
+        <a href="/book">Agendar Corrida</a>
+        <a href="/cadastro" class="highlight">Sou Motorista (Cadastrar)</a>
+        <a href="/meu-painel">Meu Painel</a>
+        <button id="simToggleBtn" type="button" class="btn-inline hidden" onclick="toggleSimulator()">Pausar Frota Simulada</button>
+      </nav>
+    </header>
+
+    <div id="modeBanner" class="mode-banner hidden"></div>
+
+    <section class="kpi-bar">
+      <div class="kpi">
+        <div class="label">Carros ativos na rede agora</div>
+        <div class="val" id="kpiActive">--</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Livres para corrida agora</div>
+        <div class="val" style="color:var(--green);" id="kpiAvailable">--</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Passagens hoje nas vias monitoradas</div>
+        <div class="val" style="color:var(--accent);" id="kpiPasses">--</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Cotações de demanda (última hora · H3)</div>
+        <div class="val" style="color:var(--amber);" id="kpiDemand">--</div>
+      </div>
+    </section>
+
+    <main class="layout">
+      <section class="card map-card">
+        <form class="map-search" id="mapSearchForm">
+          <input
+            id="mapSearchInput"
+            placeholder="Ir para qualquer cidade ou endereço no Brasil (ex.: Avenida Paulista, São Paulo, SP)..."
+          />
+          <button type="submit">Ir no Mapa</button>
+        </form>
+        <div id="mapSearchMsg" class="muted" style="margin-bottom:8px;">
+          OpenStreetMap + Uber H3 Res-9 (100% gratuito, sem chave de API). Clique em qualquer via ou marcador para inspecionar.
+        </div>
+        <div id="map"></div>
+      </section>
+
+      <aside class="side">
+        <section class="card">
+          <h2>Diretório Federado A2A (Descoberta Aberta)</h2>
+          <div class="muted" style="margin-bottom:8px;">Agentes verificados via <code>/.well-known/agent-card.json</code> (heartbeat TTL ativo).</div>
+          <div id="directoryList" class="muted">Consultando diretório...</div>
+        </section>
+
+        <section class="card" id="xrayCard">
+          <h2>Raio-X da Via Selecionada</h2>
+          <div id="xrayContent" class="muted">Selecione uma via abaixo ou clique em um corredor no mapa.</div>
+        </section>
+
+        <section class="card">
+          <h2>Vias &amp; Corredores Monitorados Hoje</h2>
+          <div id="corridorsList"></div>
+        </section>
+      </aside>
+    </main>
+
+    <script src="/vendor/leaflet/leaflet.js"></script>
+    <script>
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/sw.js").catch(() => {});
+      }
+
+      const map = L.map("map", { zoomControl: true }).setView([-25.455, -49.245], 12);
+      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+        attribution: "&copy; OpenStreetMap contributors",
+      }).addTo(map);
+
+      const corridorLayer = L.layerGroup().addTo(map);
+      const h3Layer = L.layerGroup().addTo(map);
+      const vehicleLayer = L.layerGroup().addTo(map);
+      const directoryLayer = L.layerGroup().addTo(map);
+      const searchLayer = L.layerGroup().addTo(map);
+
+      const corridorLines = new Map();
+      const corridorButtons = new Map();
+      const vehicleMarkers = new Map();
+      const h3Polygons = new Map();
+
+      let selectedCorridorId = "av-das-torres-aeroporto";
+      let latestSnapshot = null;
+      let currentMode = "demo";
+      let hasAdjustedInitialRealView = false;
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function formatBr(num) {
+        return Number(num).toFixed(1).replace(".", ",");
+      }
+
+      function colorForCongestion(level) {
+        if (level === "lento") return "#f87171";
+        if (level === "moderado") return "#fbbf24";
+        return "#34d399";
+      }
+
+      function renderModeBanner(mode, simulatorRunning) {
+        currentMode = mode || "demo";
+        const banner = document.getElementById("modeBanner");
+        const simBtn = document.getElementById("simToggleBtn");
+        banner.classList.remove("hidden");
+
+        if (currentMode === "real") {
+          banner.className = "mode-banner real";
+          banner.innerHTML =
+            `<span><strong>MODO REAL ATIVO</strong> — Rede limpa: 0 motoristas fictícios e 0 carros simulados. Apenas motoristas cadastrados com conta própria aparecem aqui.</span>` +
+            `<a class="cta-link" href="/cadastro">Cadastrar Motorista Real →</a>`;
+          simBtn.classList.add("hidden");
+        } else {
+          banner.className = "mode-banner demo";
+          banner.innerHTML =
+            `<span><strong>MODO DEMO (dados sintéticos)</strong> — Motoristas Alfa/Beta/Gamma e frota simulada apenas para demonstração. Rode <code>npm run pilot:real</code> para o modo real limpo.</span>`;
+          simBtn.classList.remove("hidden");
+          if (typeof simulatorRunning === "boolean") {
+            simBtn.textContent = simulatorRunning
+              ? "Pausar Frota Simulada"
+              : "Retomar Frota Simulada";
+          }
+        }
+      }
+
+      function renderXray(corridor) {
+        const box = document.getElementById("xrayContent");
+        if (!corridor) {
+          box.textContent = "Selecione um corredor.";
+          return;
+        }
+        box.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <strong id="xrayTitle">${escapeHtml(corridor.name)}</strong>
+            <span class="pill ${escapeHtml(corridor.congestionLevel)}">${escapeHtml(corridor.congestionLevel)}</span>
+          </div>
+          <div class="muted">${escapeHtml(corridor.city)}/${escapeHtml(corridor.state)} · Via livre: ${corridor.freeFlowSpeedKmh} km/h</div>
+          <div class="xray-grid">
+            <div class="xray-box">
+              <div class="muted">Ativos na via agora</div>
+              <div class="big">${corridor.activeNow}</div>
+              <div class="muted">${corridor.availableNow} livre(s) · ${corridor.onTripNow} em corrida</div>
+            </div>
+            <div class="xray-box">
+              <div class="muted">Passaram hoje nesta via</div>
+              <div class="big">${corridor.passedToday}</div>
+              <div class="muted">contagem anônima deduplicada</div>
+            </div>
+            <div class="xray-box">
+              <div class="muted">Velocidade média</div>
+              <div class="big">${formatBr(corridor.avgSpeedKmh)} km/h</div>
+              <div class="muted">Ida: ${corridor.forwardNow} · Volta: ${corridor.reverseNow}</div>
+            </div>
+            <div class="xray-box">
+              <div class="muted">Demanda de cotações (1h)</div>
+              <div class="big">${corridor.demandLastHour}</div>
+              <div class="muted">células H3 do corredor</div>
+            </div>
+          </div>
+          <div style="margin-top:10px;">
+            <a class="cta-link" href="/book">Agendar corrida via A2A</a>
+          </div>
+        `;
+      }
+
+      function selectCorridor(id, panMap = true) {
+        selectedCorridorId = id;
+        if (!latestSnapshot) return;
+
+        for (const c of latestSnapshot.corridors) {
+          const isSel = c.id === selectedCorridorId;
+          const btn = corridorButtons.get(c.id);
+          if (btn) btn.classList.toggle("selected", isSel);
+          const line = corridorLines.get(c.id);
+          if (line) {
+            line.setStyle({
+              color: colorForCongestion(c.congestionLevel),
+              weight: isSel ? 7 : 4,
+              opacity: isSel ? 0.95 : 0.68,
+            });
+          }
+        }
+
+        const selected =
+          latestSnapshot.corridors.find((c) => c.id === selectedCorridorId) ||
+          latestSnapshot.corridors[0];
+        renderXray(selected);
+
+        if (panMap && selected && selected.waypoints.length > 0) {
+          const mid = selected.waypoints[Math.floor(selected.waypoints.length / 2)];
+          map.panTo([mid.lat, mid.lng]);
+        }
+      }
+
+      function renderSnapshot(snap) {
+        latestSnapshot = snap;
+        if (snap.mode) {
+          renderModeBanner(snap.mode, snap.simulatorRunning);
+        }
+        document.getElementById("kpiActive").textContent = snap.totals.activeVehicles;
+        document.getElementById("kpiAvailable").textContent = snap.totals.availableVehicles;
+        document.getElementById("kpiPasses").textContent = snap.totals.totalPassesToday;
+        document.getElementById("kpiDemand").textContent = snap.totals.quoteDemandLastHour;
+
+        const listEl = document.getElementById("corridorsList");
+
+        for (const c of snap.corridors) {
+          const isSel = c.id === selectedCorridorId;
+          const color = colorForCongestion(c.congestionLevel);
+          const tooltipText = `${c.name} · ${c.activeNow} ativo(s) agora · ${c.passedToday} hoje`;
+
+          let line = corridorLines.get(c.id);
+          if (!line) {
+            const latlngs = c.waypoints.map((w) => [w.lat, w.lng]);
+            line = L.polyline(latlngs, {
+              color,
+              weight: isSel ? 7 : 4,
+              opacity: isSel ? 0.95 : 0.68,
+            }).addTo(corridorLayer);
+            line.bindTooltip(tooltipText);
+            line.on("click", () => selectCorridor(c.id, false));
+            corridorLines.set(c.id, line);
+          } else {
+            line.setStyle({
+              color,
+              weight: isSel ? 7 : 4,
+              opacity: isSel ? 0.95 : 0.68,
+            });
+            line.setTooltipContent(tooltipText);
+          }
+
+          let btn = corridorButtons.get(c.id);
+          if (!btn) {
+            btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = `corridor-item${isSel ? " selected" : ""}`;
+            btn.dataset.corridorId = c.id;
+            btn.innerHTML = `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                <strong class="c-name"></strong>
+                <span class="pill c-pill"></span>
+              </div>
+              <div class="muted c-meta"></div>
+            `;
+            btn.addEventListener("click", () => selectCorridor(c.id, true));
+            listEl.appendChild(btn);
+            corridorButtons.set(c.id, btn);
+          }
+
+          btn.classList.toggle("selected", isSel);
+          btn.querySelector(".c-name").textContent = c.name;
+          const pill = btn.querySelector(".c-pill");
+          pill.className = `pill c-pill ${c.congestionLevel}`;
+          pill.textContent = c.congestionLevel;
+          btn.querySelector(".c-meta").textContent =
+            `Ativos agora: ${c.activeNow} · Passaram hoje: ${c.passedToday} · ${formatBr(c.avgSpeedKmh)} km/h`;
+        }
+
+        const seenCells = new Set();
+        for (const cell of snap.h3Cells) {
+          seenCells.add(cell.cellId);
+          const hasDemand = cell.quoteDemandLastHour > 0;
+          const tip = `H3 ${cell.cellId.slice(0, 10)}… · Carros: ${cell.activeVehicles} · Demanda 1h: ${cell.quoteDemandLastHour}`;
+          const style = {
+            color: hasDemand ? "#fbbf24" : "#38bdf8",
+            weight: 1.2,
+            fillColor: hasDemand ? "#fbbf24" : "#38bdf8",
+            fillOpacity: hasDemand ? 0.28 : 0.14,
+          };
+
+          let poly = h3Polygons.get(cell.cellId);
+          if (!poly) {
+            poly = L.polygon(cell.boundary, style).bindTooltip(tip).addTo(h3Layer);
+            h3Polygons.set(cell.cellId, poly);
+          } else {
+            poly.setStyle(style);
+            poly.setTooltipContent(tip);
+          }
+        }
+        for (const [cellId, poly] of h3Polygons.entries()) {
+          if (!seenCells.has(cellId)) {
+            h3Layer.removeLayer(poly);
+            h3Polygons.delete(cellId);
+          }
+        }
+
+        const seenVehicles = new Set();
+        for (const v of snap.activeVehicles) {
+          seenVehicles.add(v.ephemeralId);
+          const fillColor = v.status === "available" ? "#34d399" : "#38bdf8";
+          const bookHtml = v.bookableDriverId
+            ? `<br/><a href="/book/${encodeURIComponent(v.bookableDriverId)}" style="color:#0284c7;font-weight:700;">Agendar com ${escapeHtml(v.bookableDriverId)}</a>`
+            : "";
+          const popupHtml =
+            `<strong>Sessão ${escapeHtml(v.ephemeralId)}</strong> (${v.status === "available" ? "Livre" : "Em corrida"})<br/>` +
+            `Via: ${escapeHtml(v.corridorName || "Malha urbana")}<br/>` +
+            `${v.directionLabel ? escapeHtml(v.directionLabel) + "<br/>" : ""}` +
+            `Velocidade: ${formatBr(v.speedKmh)} km/h · H3: <code>${escapeHtml(v.h3Cell.slice(0, 10))}…</code>${bookHtml}`;
+
+          let marker = vehicleMarkers.get(v.ephemeralId);
+          if (!marker) {
+            marker = L.circleMarker([v.lat, v.lng], {
+              radius: 7,
+              color: "#0b1020",
+              weight: 2,
+              fillColor,
+              fillOpacity: 0.95,
+            })
+              .bindPopup(popupHtml)
+              .addTo(vehicleLayer);
+            vehicleMarkers.set(v.ephemeralId, marker);
+          } else {
+            marker.setLatLng([v.lat, v.lng]);
+            marker.setStyle({ fillColor });
+            marker.setPopupContent(popupHtml);
+          }
+        }
+        for (const [id, marker] of vehicleMarkers.entries()) {
+          if (!seenVehicles.has(id)) {
+            vehicleLayer.removeLayer(marker);
+            vehicleMarkers.delete(id);
+          }
+        }
+
+        const selected =
+          snap.corridors.find((c) => c.id === selectedCorridorId) || snap.corridors[0];
+        renderXray(selected);
+
+        if (
+          snap.mode === "real" &&
+          !hasAdjustedInitialRealView &&
+          snap.h3Cells &&
+          snap.h3Cells.length > 0 &&
+          snap.h3Cells[0].center
+        ) {
+          hasAdjustedInitialRealView = true;
+          map.setView([snap.h3Cells[0].center.lat, snap.h3Cells[0].center.lng], 12);
+        }
+      }
+
+      async function loadDirectory() {
+        const res = await fetch("/api/directory/discover");
+        const data = await res.json();
+        const el = document.getElementById("directoryList");
+        directoryLayer.clearLayers();
+
+        if (!data.agents || data.agents.length === 0) {
+          el.innerHTML =
+            `<div>Nenhum motorista cadastrado ainda nesta rede.</div>` +
+            `<div style="margin-top:8px;"><a class="cta-link" href="/cadastro">Cadastrar Primeiro Motorista →</a></div>`;
+          if (data.mode === "real" && !hasAdjustedInitialRealView) {
+            hasAdjustedInitialRealView = true;
+            map.setView([-23.5505, -46.6333], 6);
+          }
+          return;
+        }
+
+        el.innerHTML = data.agents
+          .map(
+            (a) => `
+          <div class="dir-row">
+            <div>
+              <strong>${escapeHtml(a.displayName)}</strong>
+              <div class="muted">${escapeHtml(a.vehicleClass)} · ${escapeHtml(a.city)}/${escapeHtml(a.state)} · EAR=${a.compliance.hasEarDeclaration ? "Sim" : "Não"}</div>
+            </div>
+            <a class="cta-link" href="/book/${encodeURIComponent(a.driverId)}">Agendar</a>
+          </div>`,
+          )
+          .join("");
+      }
+
+      document.getElementById("mapSearchForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const q = document.getElementById("mapSearchInput").value.trim();
+        const msg = document.getElementById("mapSearchMsg");
+        if (q.length < 2) return;
+        msg.textContent = `Buscando "${q}" no OpenStreetMap (Brasil)...`;
+        const res = await fetch(`/api/public/geocode?q=${encodeURIComponent(q)}`);
+        const data = await res.json();
+        const place = (data.places || [])[0];
+        if (!place) {
+          msg.textContent = `Não encontramos "${q}". Tente incluir cidade e estado (ex.: Avenida Paulista, São Paulo, SP).`;
+          return;
+        }
+        searchLayer.clearLayers();
+        L.circleMarker([place.lat, place.lng], {
+          radius: 9,
+          color: "#fff",
+          weight: 2,
+          fillColor: "#38bdf8",
+          fillOpacity: 0.95,
+        })
+          .bindPopup(`<strong>${escapeHtml(place.label)}</strong><br/>${place.lat.toFixed(4)}, ${place.lng.toFixed(4)} (${escapeHtml(place.source)})`)
+          .addTo(searchLayer)
+          .openPopup();
+        map.setView([place.lat, place.lng], 13);
+        msg.textContent = `Centralizado em ${place.label} (${place.lat.toFixed(4)}, ${place.lng.toFixed(4)} · fonte: ${place.source}).`;
+      });
+
+      window.toggleSimulator = async function () {
+        const res = await fetch("/api/telemetry/sim/toggle", { method: "POST" });
+        const data = await res.json();
+        if (res.ok) {
+          document.getElementById("simToggleBtn").textContent = data.simulatorRunning
+            ? "Pausar Frota Simulada"
+            : "Retomar Frota Simulada";
+        }
+      };
+
+      fetch("/api/telemetry/snapshot")
+        .then((r) => r.json())
+        .then((snap) => {
+          renderSnapshot(snap);
+        });
+
+      const evt = new EventSource("/api/telemetry/stream");
+      evt.onmessage = (e) => renderSnapshot(JSON.parse(e.data));
+
+      loadDirectory();
+    </script>
+  </body>
+</html>

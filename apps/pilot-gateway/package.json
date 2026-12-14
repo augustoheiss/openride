@@ -8,9 +8,12 @@
   },
   "dependencies": {
     "@openride/agents": "0.1.0",
+    "@openride/directory": "0.1.0",
     "@openride/mcp-driver-tools": "0.1.0",
     "@openride/protocol": "0.1.0",
+    "@openride/telemetry": "0.1.0",
     "express": "^5.2.1",
+    "leaflet": "^1.9.4",
     "zod": "^4.6.0"
   }
 }

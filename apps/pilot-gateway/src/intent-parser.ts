@@ -1,4 +1,4 @@
-import { normalizeZone, type RidePlace } from "@openride/protocol";
+import { normalizeZone, type GeocodingPort, type RidePlace } from "@openride/protocol";
 
 export interface KnownLandmark {
   zoneLabel: string;
@@ -168,5 +168,191 @@ export function parseNaturalRideIntent(
     passengersCount,
     deterministic: true,
     tokensUsed: 0,
+  };
+}
+
+function extractScheduledTimeAndPax(
+  normalized: string,
+  referenceNowIso: string,
+): { scheduledAtIso: string; passengersCount: number; cleanedPlaceText: string } {
+  const refDate = new Date(referenceNowIso);
+  const baseDate = new Date(refDate.getTime());
+  if (normalized.includes("amanha")) {
+    baseDate.setUTCDate(baseDate.getUTCDate() + 1);
+  } else if (!normalized.includes("hoje")) {
+    const isoDateMatch = /\b(\d{4})-(\d{2})-(\d{2})\b/.exec(normalized);
+    if (isoDateMatch) {
+      baseDate.setUTCFullYear(
+        Number(isoDateMatch[1]),
+        Number(isoDateMatch[2]) - 1,
+        Number(isoDateMatch[3]),
+      );
+    }
+  }
+
+  const timeMatch = /\b(\d{1,2})\s*(?:h|:)\s*(\d{2})?\b/.exec(normalized);
+  let brtHour = 8;
+  let minute = 15;
+  if (timeMatch) {
+    const h = Number(timeMatch[1]);
+    const m = timeMatch[2] ? Number(timeMatch[2]) : 0;
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      brtHour = h;
+      minute = m;
+    }
+  }
+
+  const utcDate = new Date(
+    Date.UTC(
+      baseDate.getUTCFullYear(),
+      baseDate.getUTCMonth(),
+      baseDate.getUTCDate(),
+      brtHour + 3,
+      minute,
+      0,
+      0,
+    ),
+  );
+
+  const paxMatch = /\b([1-6])\s*(?:passageiro|passageiros|pessoa|pessoas|pax)\b/.exec(normalized);
+  const passengersCount = paxMatch ? Number(paxMatch[1]) : 1;
+
+  const cleanedPlaceText = normalized
+    .replace(/\b(amanha|hoje)\b/g, " ")
+    .replace(/\b\d{4}-\d{2}-\d{2}\b/g, " ")
+    .replace(/\b(?:as\s*)?\d{1,2}\s*(?:h|:)\s*\d{0,2}\b/g, " ")
+    .replace(/\b[1-6]\s*(?:passageiro|passageiros|pessoa|pessoas|pax)\b/g, " ")
+    .replace(/\b(quero ir|preciso ir|corrida|agendar|me leva|leva eu)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return { scheduledAtIso: utcDate.toISOString(), passengersCount, cleanedPlaceText };
+}
+
+export interface ParseIntentAsyncOptions {
+  defaultCity?: string;
+  defaultState?: string;
+}
+
+const GENERIC_LOCAL_TERMS = new Set([
+  "centro",
+  "rodoviaria",
+  "rodoferroviaria",
+  "estacao",
+  "shopping",
+  "hospital",
+  "prefeitura",
+  "aeroporto",
+]);
+
+function matchExactLandmark(
+  term: string,
+  landmarks: readonly KnownLandmark[],
+): KnownLandmark | undefined {
+  const norm = normalizeZone(term);
+  return landmarks.find((lm) => {
+    const candidates = [normalizeZone(lm.zoneLabel), ...lm.aliases.map(normalizeZone)];
+    return candidates.includes(norm);
+  });
+}
+
+/**
+ * Full-Brazil async intent parser: parses "de <origem> para/pro/pra/ate <destino>"
+ * with driver city-bias disambiguation for generic terms like "Centro",
+ * fast exact local landmark shortcuts for Curitiba demo, and keyless OSM geocoding
+ * for ANY Brazilian street, neighborhood, airport or city!
+ */
+export async function parseNaturalRideIntentAsync(
+  text: string,
+  geocoder: GeocodingPort,
+  referenceNowIso: string = new Date().toISOString(),
+  options: ParseIntentAsyncOptions = {},
+): Promise<ParsedIntentResult> {
+  const normalized = normalizeZone(text);
+  if (normalized.length < 4) {
+    return { ok: false, reason: "Mensagem muito curta para identificar origem e destino." };
+  }
+
+  const { scheduledAtIso, passengersCount, cleanedPlaceText } = extractScheduledTimeAndPax(
+    normalized,
+    referenceNowIso,
+  );
+
+  const defaultCityNorm = options.defaultCity ? normalizeZone(options.defaultCity) : undefined;
+  const allowCuritibaShortcut = !defaultCityNorm || defaultCityNorm === "curitiba";
+
+  const resolveEndpoint = async (rawTerm: string): Promise<RidePlace | null> => {
+    if (allowCuritibaShortcut) {
+      const exactLm = matchExactLandmark(rawTerm, DEFAULT_LANDMARKS);
+      if (exactLm) {
+        return { lat: exactLm.lat, lng: exactLm.lng, zoneLabel: exactLm.zoneLabel };
+      }
+    }
+
+    const normTerm = normalizeZone(rawTerm);
+    const queryWithBias =
+      GENERIC_LOCAL_TERMS.has(normTerm) && options.defaultCity
+        ? `${rawTerm}, ${options.defaultCity}${options.defaultState ? ` ${options.defaultState}` : ""}`
+        : rawTerm;
+
+    const hits = await geocoder.search(queryWithBias, 1);
+    if (hits[0]) {
+      return { lat: hits[0].lat, lng: hits[0].lng, zoneLabel: hits[0].zoneLabel };
+    }
+
+    // Retry without city bias in case the biased query had no match
+    if (queryWithBias !== rawTerm) {
+      const fallbackHits = await geocoder.search(rawTerm, 1);
+      if (fallbackHits[0]) {
+        return {
+          lat: fallbackHits[0].lat,
+          lng: fallbackHits[0].lng,
+          zoneLabel: fallbackHits[0].zoneLabel,
+        };
+      }
+    }
+    return null;
+  };
+
+  // Match patterns like "de avenida paulista para aeroporto de congonhas" or "paulista -> congonhas"
+  const routeMatch = /^(?:(?:de|do|da|dos|das)\s+)?(.+?)\s+(?:para\s+o|para\s+a|para|pro|pra|ate\s+o|ate\s+a|ate|->)\s+(.+)$/i.exec(
+    cleanedPlaceText,
+  );
+
+  if (routeMatch) {
+    const rawOrigin = routeMatch[1]!.replace(/^(de|do|da|dos|das)\s+/i, "").trim();
+    const rawDest = routeMatch[2]!.replace(/^(o|a|os|as)\s+/i, "").trim();
+
+    if (rawOrigin.length >= 2 && rawDest.length >= 2) {
+      const [pickup, dropoff] = await Promise.all([
+        resolveEndpoint(rawOrigin),
+        resolveEndpoint(rawDest),
+      ]);
+      if (pickup && dropoff) {
+        return {
+          ok: true,
+          pickup,
+          dropoff,
+          scheduledAtIso,
+          passengersCount,
+          deterministic: true,
+          tokensUsed: 0,
+        };
+      }
+    }
+  }
+
+  // Fallback to fast local Curitiba demo landmarks if present and compatible
+  if (allowCuritibaShortcut) {
+    const local = parseNaturalRideIntent(text, referenceNowIso);
+    if (local.ok) {
+      return local;
+    }
+  }
+
+  return {
+    ok: false,
+    reason:
+      'Use o formato "De <origem> para <destino> às <horário>" (ex.: "De Avenida Paulista, São Paulo para Aeroporto de Congonhas amanhã às 08h15") ou pesquise diretamente nos campos Origem e Destino abaixo.',
   };
 }

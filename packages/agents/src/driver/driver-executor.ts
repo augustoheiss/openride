@@ -6,13 +6,16 @@ import {
   type RequestContext,
 } from "@a2a-js/sdk/server";
 import {
+  MandateVerificationError,
   OpenRideActionSchema,
   PolicyViolationError,
   centsToBrl,
   evaluatePolicyForRequest,
   validateProposedOffer,
+  verifyPaymentMandate,
   type DriverPolicy,
   type LlmNegotiationPort,
+  type MandateVerificationSummary,
   type PaymentPort,
   type RejectionCode,
   type RideBookingReceipt,
@@ -635,6 +638,74 @@ export class DriverAgentExecutor implements AgentExecutor {
       return;
     }
 
+    // Optional AP2 Cryptographic Payment Mandate Verification (Ed25519 JWS + Anti-Replay)
+    let mandateVerification: MandateVerificationSummary | undefined;
+    if (cmd.paymentMandateJws) {
+      if (!cmd.passengerPublicKeyJwk) {
+        this.publishRejection(ctx, eventBus, {
+          kind: "openride.rejection",
+          requestId: stored.request.requestId,
+          providerDriverId: this.opts.policy.driverId,
+          code: "MANDATE_INVALID",
+          reason: "paymentMandateJws provided without passengerPublicKeyJwk",
+          attemptedHandoffPeers: [],
+          llmTokensUsed: 0,
+        });
+        return;
+      }
+
+      try {
+        const verified = await verifyPaymentMandate(
+          cmd.paymentMandateJws,
+          cmd.passengerPublicKeyJwk,
+          {
+            quoteId: cmd.quoteId,
+            providerDriverId: this.opts.policy.driverId,
+            passengerId: cmd.passengerId,
+            acceptedFareCents: cmd.acceptedFareCents,
+          },
+        );
+
+        const consumed = this.opts.ledger.tryConsumeMandate(
+          verified.mandateId,
+          cmd.idempotencyKey,
+        );
+        if (!consumed.ok) {
+          this.publishRejection(ctx, eventBus, {
+            kind: "openride.rejection",
+            requestId: stored.request.requestId,
+            providerDriverId: this.opts.policy.driverId,
+            code: consumed.code,
+            reason: consumed.reason,
+            attemptedHandoffPeers: [],
+            llmTokensUsed: 0,
+          });
+          return;
+        }
+
+        mandateVerification = {
+          verified: true,
+          protocol: verified.protocol,
+          mandateId: verified.mandateId,
+          mandateHash: verified.mandateHash,
+          maxAmountCents: verified.maxAmountCents,
+        };
+      } catch (err) {
+        const code: RejectionCode =
+          err instanceof MandateVerificationError ? err.code : "MANDATE_INVALID";
+        this.publishRejection(ctx, eventBus, {
+          kind: "openride.rejection",
+          requestId: stored.request.requestId,
+          providerDriverId: this.opts.policy.driverId,
+          code,
+          reason: err instanceof Error ? err.message : "Invalid AP2 mandate",
+          attemptedHandoffPeers: [],
+          llmTokensUsed: 0,
+        });
+        return;
+      }
+    }
+
     // Place atomic hold then promote to confirmed via MCP Server
     const holdRes = await this.opts.mcpToolkit.holdSlot({
       passengerId: cmd.passengerId,
@@ -708,6 +779,7 @@ export class DriverAgentExecutor implements AgentExecutor {
       fareCents: stored.offer.fareCents,
       fareBrl: stored.offer.fareBrl,
       paymentSettlement: settlement,
+      mandateVerification,
       confirmedAtIso: new Date().toISOString(),
     };
 

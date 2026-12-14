@@ -79,6 +79,10 @@ export interface BlockSlotCommand {
   reason?: string;
 }
 
+export type ConsumeMandateResult =
+  | { ok: true; replayedSameIdempotency: boolean }
+  | { ok: false; code: "MANDATE_REPLAYED"; reason: string };
+
 export interface ScheduleLedgerPort {
   isAvailable(driverId: string, startAtIso: string, endAtIso: string, nowIso?: string): boolean;
   listActiveSlots(driverId: string, nowIso?: string): ScheduledSlot[];
@@ -88,6 +92,7 @@ export interface ScheduleLedgerPort {
   releaseHold(driverId: string, quoteId: string): boolean;
   cancelBooking(driverId: string, bookingId: string, passengerId: string): boolean;
   tryMarkWebhookProcessed(messageId: string, nowIso?: string): boolean;
+  tryConsumeMandate(mandateId: string, idempotencyKey: string, nowIso?: string): ConsumeMandateResult;
   close(): void;
 }
 

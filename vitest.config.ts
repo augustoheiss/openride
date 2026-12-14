@@ -8,6 +8,8 @@ export default defineConfig({
     alias: {
       "@openride/protocol": path.resolve(root, "packages/protocol/src/index.ts"),
       "@openride/mcp-driver-tools": path.resolve(root, "packages/mcp-driver-tools/src/index.ts"),
+      "@openride/telemetry": path.resolve(root, "packages/telemetry/src/index.ts"),
+      "@openride/directory": path.resolve(root, "packages/directory/src/index.ts"),
       "@openride/agents": path.resolve(root, "packages/agents/src/index.ts"),
     },
   },

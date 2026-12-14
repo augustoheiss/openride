@@ -1,0 +1,240 @@
+import { DefaultAgentCardResolver } from "@a2a-js/sdk/client";
+import { gridDisk, latLngToCell } from "h3-js";
+import {
+  OPENRIDE_EXTENSION_URI,
+  OPENRIDE_PROTOCOL_VERSION,
+  OpenRideAgentCardMetadataSchema,
+  assertNoPiiInAgentCardMetadata,
+  type GeoPoint,
+  type VehicleClass,
+} from "@openride/protocol";
+import { z } from "zod";
+import { SqliteDirectoryStore, type DirectoryAgentRecord } from "./directory-store.js";
+import { assertSafeAgentUrl } from "./ssrf-guard.js";
+
+const H3_DIR_RESOLUTION = 9;
+
+export interface FederatedDirectoryOptions {
+  nodeId: string;
+  dbPath?: string;
+  allowLoopback?: boolean;
+  defaultTtlSeconds?: number;
+  requestTimeoutMs?: number;
+}
+
+export interface RegisterAgentInput {
+  url: string;
+  baseLocation?: GeoPoint;
+  ttlSeconds?: number;
+  nowMs?: number;
+}
+
+export interface DiscoverAgentsQuery {
+  city?: string;
+  state?: string;
+  zone?: string;
+  vehicleClass?: VehicleClass;
+  supportsHandoff?: boolean;
+  lat?: number;
+  lng?: number;
+  radiusRings?: number;
+  nowMs?: number;
+}
+
+const PeerDiscoveryResponseSchema = z.object({
+  agents: z.array(
+    z.object({
+      driverId: z.string().min(2),
+      displayName: z.string().min(2),
+      url: z.string().url(),
+      city: z.string().min(2),
+      state: z.string().length(2),
+      coverageZones: z.array(z.string().min(2)).min(1),
+      h3Cells: z.array(z.string()).default([]),
+      vehicleClass: z.enum(["sedan", "suv", "executive", "van"]),
+      acceptsScheduled: z.boolean(),
+      supportsHandoff: z.boolean(),
+      compliance: z.object({
+        hasEarDeclaration: z.boolean(),
+        hasAppInsuranceDeclaration: z.boolean(),
+        verificationLevel: z.enum(["self_declared", "network_vouched", "kyc_verified"]),
+      }),
+      registeredAtIso: z.string().datetime({ offset: true }),
+      expiresAtIso: z.string().datetime({ offset: true }),
+    }),
+  ),
+});
+
+export class FederatedDirectoryService {
+  private readonly store: SqliteDirectoryStore;
+  private readonly allowLoopback: boolean;
+  private readonly defaultTtlSeconds: number;
+  private readonly requestTimeoutMs: number;
+  private readonly peerDirectories = new Set<string>();
+
+  constructor(private readonly options: FederatedDirectoryOptions) {
+    this.store = new SqliteDirectoryStore(options.dbPath ?? ":memory:");
+    this.allowLoopback = options.allowLoopback ?? false;
+    this.defaultTtlSeconds = options.defaultTtlSeconds ?? 120;
+    this.requestTimeoutMs = options.requestTimeoutMs ?? 3000;
+  }
+
+  get nodeId(): string {
+    return this.options.nodeId;
+  }
+
+  listPeerDirectories(): string[] {
+    return [...this.peerDirectories];
+  }
+
+  /**
+   * Actively fetches and verifies /.well-known/agent-card.json before registering an agent.
+   * Enforces SSRF guard, A2A OpenRide extension schema, and LGPD zero-PII guard.
+   */
+  async registerAgent(input: RegisterAgentInput): Promise<DirectoryAgentRecord> {
+    const parsedUrl = assertSafeAgentUrl(input.url, { allowLoopback: this.allowLoopback });
+    const normalizedUrl = parsedUrl.toString().replace(/\/+$/, "");
+
+    const timedFetch: typeof fetch = (reqInput, init) =>
+      fetch(reqInput, {
+        ...init,
+        signal: AbortSignal.timeout(this.requestTimeoutMs),
+      });
+
+    const resolver = new DefaultAgentCardResolver({ fetchImpl: timedFetch });
+    const card = await resolver.resolve(normalizedUrl);
+
+    const ext = card.capabilities?.extensions.find((e) => e.uri === OPENRIDE_EXTENSION_URI);
+    if (!ext?.params) {
+      throw new Error(
+        `Agent at '${normalizedUrl}' does not advertise required extension '${OPENRIDE_EXTENSION_URI}'`,
+      );
+    }
+
+    const meta = OpenRideAgentCardMetadataSchema.parse(ext.params);
+    assertNoPiiInAgentCardMetadata(meta);
+
+    const nowMs = input.nowMs ?? Date.now();
+    const ttlSeconds = Math.max(5, Math.min(3600, input.ttlSeconds ?? this.defaultTtlSeconds));
+
+    const h3Cells = input.baseLocation
+      ? gridDisk(
+          latLngToCell(input.baseLocation.lat, input.baseLocation.lng, H3_DIR_RESOLUTION),
+          1,
+        )
+      : [];
+
+    const record: DirectoryAgentRecord = {
+      driverId: meta.driverId,
+      displayName: meta.displayName,
+      url: normalizedUrl,
+      city: meta.serviceArea.city,
+      state: meta.serviceArea.state,
+      coverageZones: meta.serviceArea.coverageZones,
+      h3Cells,
+      vehicleClass: meta.vehicleClass,
+      acceptsScheduled: meta.acceptsScheduled,
+      supportsHandoff: meta.supportsHandoff,
+      compliance: meta.compliance,
+      sourceDirectory: this.options.nodeId,
+      registeredAtIso: new Date(nowMs).toISOString(),
+      expiresAtIso: new Date(nowMs + ttlSeconds * 1000).toISOString(),
+    };
+
+    this.store.upsert(record);
+    return record;
+  }
+
+  discover(query: DiscoverAgentsQuery = {}): DirectoryAgentRecord[] {
+    const nowIso = new Date(query.nowMs ?? Date.now()).toISOString();
+
+    let h3SearchCells: Set<string> | undefined;
+    if (query.lat !== undefined && query.lng !== undefined) {
+      const center = latLngToCell(query.lat, query.lng, H3_DIR_RESOLUTION);
+      const rings = Math.max(0, Math.min(10, query.radiusRings ?? 3));
+      h3SearchCells = new Set(gridDisk(center, rings));
+    }
+
+    return this.store.query(
+      {
+        city: query.city,
+        state: query.state,
+        zone: query.zone,
+        vehicleClass: query.vehicleClass,
+        supportsHandoff: query.supportsHandoff,
+        h3SearchCells,
+      },
+      nowIso,
+    );
+  }
+
+  /**
+   * Pulls active agents from an independent peer directory node, re-validating every record
+   * against SSRF & LGPD PII invariants before merging locally (true decentralized federation).
+   */
+  async syncFromPeerDirectory(
+    peerDirectoryBaseUrl: string,
+    nowMs: number = Date.now(),
+  ): Promise<{ syncedCount: number; skippedCount: number }> {
+    const safePeer = assertSafeAgentUrl(peerDirectoryBaseUrl, {
+      allowLoopback: this.allowLoopback,
+    });
+    const base = safePeer.toString().replace(/\/+$/, "");
+    this.peerDirectories.add(base);
+
+    const res = await fetch(`${base}/api/directory/discover`, {
+      method: "GET",
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
+    });
+
+    if (!res.ok) {
+      throw new Error(`Peer directory '${base}' returned HTTP ${res.status}`);
+    }
+
+    const parsed = PeerDiscoveryResponseSchema.parse(await res.json());
+    let syncedCount = 0;
+    let skippedCount = 0;
+
+    for (const agent of parsed.agents) {
+      try {
+        if (Date.parse(agent.expiresAtIso) <= nowMs) {
+          skippedCount += 1;
+          continue;
+        }
+        assertSafeAgentUrl(agent.url, { allowLoopback: this.allowLoopback });
+        assertNoPiiInAgentCardMetadata({
+          protocolVersion: OPENRIDE_PROTOCOL_VERSION,
+          driverId: agent.driverId,
+          displayName: agent.displayName,
+          serviceArea: {
+            city: agent.city,
+            state: agent.state,
+            coverageZones: agent.coverageZones,
+          },
+          vehicleClass: agent.vehicleClass,
+          acceptsScheduled: agent.acceptsScheduled,
+          supportsHandoff: agent.supportsHandoff,
+          compliance: agent.compliance,
+        });
+
+        this.store.upsert({
+          ...agent,
+          sourceDirectory: base,
+        });
+        syncedCount += 1;
+      } catch {
+        skippedCount += 1;
+      }
+    }
+
+    return { syncedCount, skippedCount };
+  }
+
+  removeAgent(driverId: string): boolean {
+    return this.store.remove(driverId);
+  }
+
+  close(): void {
+    this.store.close();
+  }
+}

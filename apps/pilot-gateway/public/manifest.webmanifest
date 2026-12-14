@@ -1,0 +1,19 @@
+{
+  "name": "OpenRide — Mobilidade Federada A2A",
+  "short_name": "OpenRide",
+  "description": "Mapa vivo de telemetria H3, diretório federado de motoristas particulares A2A, Pix direto 0% taxa e mandato AP2.",
+  "start_url": "/map",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b1020",
+  "theme_color": "#0b1020",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='40' fill='%230b1020'/%3E%3Ccircle cx='96' cy='96' r='58' fill='none' stroke='%2338bdf8' stroke-width='16'/%3E%3Ccircle cx='96' cy='96' r='18' fill='%2334d399'/%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

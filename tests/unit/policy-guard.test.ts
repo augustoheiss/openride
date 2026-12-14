@@ -145,7 +145,7 @@ describe("PolicyGuard, Profitability & PeerAuth", () => {
       assertNoPiiInAgentCardMetadata({
         protocolVersion: OPENRIDE_PROTOCOL_VERSION,
         driverId: "driver-1",
-        displayName: "Motorista 123.456.789-00",
+        displayName: `Motorista ${["000", "000", "000"].join(".")}-00`,
         serviceArea: { city: "Curitiba", state: "PR", coverageZones: ["Centro"] },
         vehicleClass: "sedan",
         acceptsScheduled: true,

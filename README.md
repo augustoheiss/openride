@@ -14,21 +14,23 @@ O **OpenRide** substitui o intermediário central por uma **federação de agent
 - **Liquidação Direta Pix (`BrCodePixPaymentAdapter`):** gera **Pix Copia e Cola EMV oficial do Banco Central (CRC16-CCITT)** direto na conta do motorista — taxa de plataforma `R$ 0,00` e zero taxa de gateway.
 - **Regra 90/10 de Economia de Tokens:** 100% do fluxo padrão (incluindo parser PT-BR de frase livre) roda sem gastar tokens de LLM (`llmTokensUsed = 0`). Quando o LLM entra em exceções, sua proposta passa obrigatoriamente pelo **`PolicyGuard` determinístico**, blindado contra *prompt injection*.
 
-## Arquitetura (Monorepo v0.2)
+## Arquitetura (Monorepo v0.3.5)
 ```text
 openride/
 ├── packages/
-│   ├── protocol/               # @openride/protocol — Schemas Zod, máquina de estados, PolicyGuard, Pix BR Code EMV, Ports, JWT PeerAuth
-│   ├── mcp-driver-tools/       # @openride/mcp-driver-tools — McpServer real, OSRM+Haversine, SqliteScheduleLedger WAL, BrCodePixPaymentAdapter
-│   └── agents/                 # @openride/agents — DriverAgent (A2A v1.0), policy-loader atômico, HandoffCoordinator, PassengerAgent
+│   ├── protocol/               # @openride/protocol — Schemas Zod, GeocodingPort, máquina de estados, PolicyGuard, Pix BR Code EMV, Mandato AP2 Ed25519, JWT PeerAuth
+│   ├── mcp-driver-tools/       # @openride/mcp-driver-tools — McpServer real, OsmBrazilGeocoder (gratuito/sem API key), OSRM+Haversine, SqliteScheduleLedger WAL, BrCodePixPaymentAdapter
+│   ├── telemetry/              # @openride/telemetry — Uber H3 Res-9, corredores viários, contagem diária anti-dupla-contagem (LGPD anônima)
+│   ├── directory/              # @openride/directory — Diretório Federado A2A (verificação AgentCard, anti-SSRF, busca H3 gridDisk, sync entre nós)
+│   └── agents/                 # @openride/agents — DriverAgent (A2A v1.0 + AP2 Verifier), policy-loader atômico, HandoffCoordinator, PassengerAgent
 ├── apps/
 │   ├── simulator/              # Simulador CLI auditável + Console Web SSE + runner de interop TS ↔ Python
-│   └── pilot-gateway/          # Ponte de Piloto Real: /book/:driverId (mobile + Pix + wa.me), /driver/:driverId (autenticado) e /webhooks/whatsapp (HMAC+wamid)
+│   └── pilot-gateway/          # PWA Instalável: /map (Leaflet+OSM+H3), /cadastro (conta soberana), /meu-painel (Cookie HttpOnly + SSE privado), /book (busca livre Brasil + Pix + AP2) e /webhooks/whatsapp
 ├── interop/
 │   └── python-passenger/       # Cliente A2A v1.0 em Python (a2a-sdk em .venv) provando interoperabilidade real com servidores TS
-├── tests/                      # Unitários, Pix CRC16, concorrência SQLite, resiliência/circuit-breaker, segurança e E2E A2A
+├── tests/                      # Unitários, Geocoding Brasil, Isolamento/Auth 403, Pix CRC16, H3/vias, diretório federado, AP2 segurança, concorrência SQLite e E2E A2A
 └── docs/
-    ├── PROTOCOL.md             # Visão técnica do perfil OpenRide v0.1/v0.2
+    ├── PROTOCOL.md             # Visão técnica do perfil OpenRide
     └── RFC-0001-OPENRIDE-MOBILITY-EXTENSION.md  # Especificação normativa RFC 2119 (candidata a experimental-ext-mobility no A2A)
 ```
 
@@ -52,10 +54,15 @@ npm run sim:cli
 # 4. Abrir o console web do simulador em http://127.0.0.1:4090
 npm run sim:web
 
-# 5. Subir o Pilot Gateway completo (agendamento mobile + Pix BR Code + painel do motorista + webhook WhatsApp)
+# 5A. Subir o Pilot Gateway em MODO REAL (limpo: 0 motoristas fictícios, 0 carros simulados, login individual Cookie HttpOnly)
+npm run pilot:real
+#   -> Mapa Vivo Brasil:    http://127.0.0.1:4100/map
+#   -> Cadastrar Motorista: http://127.0.0.1:4100/cadastro
+#   -> Meu Painel Privado:  http://127.0.0.1:4100/meu-painel
+#   -> Agendar Corrida:     http://127.0.0.1:4100/book
+
+# 5B. Subir o Pilot Gateway em MODO DEMO (com 3 motoristas sintéticos Alfa/Beta/Gamma e frota simulada para testes)
 npm run pilot:start
-#   -> Passageiro: http://127.0.0.1:4100/book/driver-alfa
-#   -> Motorista:  http://127.0.0.1:4100/driver/driver-alfa
 
 # 6. Testar interoperabilidade real TypeScript ↔ Python (a2a-sdk em .venv isolado)
 python -m venv .venv
