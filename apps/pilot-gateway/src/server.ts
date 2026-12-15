@@ -66,8 +66,9 @@ import { OpenRideBoardService, type OpenRideRequestPublic } from "./open-ride-bo
 import { SlidingWindowRateLimiter } from "./rate-limiter.js";
 import {
   buildRideNavigationLinks,
+  findOpenRidesWithinDriverRadius,
   formatBookingConfirmedDriverMessage,
-  formatOpenRideAlertMessage,
+  formatOpenRidesDigestMessage,
   matchDriversForOpenRide,
   resolveDriverDispatchAnchor,
   type ActiveRideDropoffInfo,
@@ -81,7 +82,7 @@ import {
 import {
   createEmailAlertNotifierFromEnv,
   formatBookingConfirmedDriverEmail,
-  formatOpenRideAlertEmail,
+  formatOpenRidesDigestEmail,
   formatTestAlertEmail,
   normalizeEmailAddress,
   type EmailAlertNotifierPort,
@@ -614,11 +615,178 @@ export async function startPilotGateway(
     };
   };
 
+  const dispatchOpenRidesDigestForDriver = async (input: {
+    driverId: string;
+    srv: RunningDriverAgentServer;
+    pref: ReturnType<typeof auth.getDriverAlertPrefs>;
+    openRequests: OpenRideRequestPublic[];
+    nowMs: number;
+    nowIso: string;
+    ignoreCooldown: boolean;
+  }): Promise<void> => {
+    const { driverId, srv, pref, openRequests, nowMs, nowIso, ignoreCooldown } = input;
+    const hasWa = Boolean(pref.whatsappAlertsEnabled && pref.whatsappE164);
+    const hasEmail = Boolean(pref.emailAlertsEnabled && pref.alertEmail);
+    if ((!hasWa && !hasEmail) || openRequests.length === 0) return;
+
+    if (!ignoreCooldown && pref.minAlertCooldownSec > 0) {
+      const lastSentMs = openRideBoard.getLastAlertSentMs(driverId);
+      if (lastSentMs !== null && nowMs - lastSentMs < pref.minAlertCooldownSec * 1000) {
+        return;
+      }
+    }
+
+    const live = driverLastKnownCoords.get(driverId);
+    const inRadius = findOpenRidesWithinDriverRadius(
+      openRequests,
+      {
+        anchorInput: {
+          baseLocation: {
+            lat: srv.policy.baseLocation.lat,
+            lng: srv.policy.baseLocation.lng,
+            zoneLabel: srv.policy.serviceArea.city,
+          },
+          liveGps: live,
+          activeRide: findActiveRideForDriver(srv),
+          allowBaseFallback: pref.alertFromBaseWhenOffline,
+          nowMs,
+        },
+        alertRadiusKm: pref.alertRadiusKm,
+      },
+      nowMs,
+    );
+    if (inRadius.length === 0) return;
+
+    const waReady = Boolean(hasWa && whatsappAlertNotifier.providerName !== "disabled");
+    const emailReady = Boolean(hasEmail && emailAlertNotifier.providerName !== "disabled");
+    const tasks: Array<Promise<unknown>> = [];
+
+    const runChannel = async (channel: "email" | "whatsapp") => {
+      const providerName =
+        channel === "email" ? emailAlertNotifier.providerName : whatsappAlertNotifier.providerName;
+      const notifiedIds = openRideBoard.listNotifiedRequestIdsForDriver(driverId, channel);
+      const unnotified = inRadius.filter((item) => !notifiedIds.has(item.request.requestId));
+      // Anti-spam invariant: never re-send when every ride in radius was already notified on this channel
+      if (unnotified.length === 0) return;
+
+      const newlyReserved: typeof unnotified = [];
+      for (const item of unnotified) {
+        const reserved = openRideBoard.tryReserveAlertDispatch({
+          requestId: item.request.requestId,
+          driverId,
+          channel,
+          anchorSource: item.anchor.source,
+          distanceKm: item.distanceKm,
+          provider: providerName,
+          nowIso,
+        });
+        if (reserved) newlyReserved.push(item);
+      }
+      if (newlyReserved.length === 0) return;
+
+      if (providerName === "disabled") {
+        const disabledMsg =
+          channel === "email"
+            ? "Provedor de e-mail não configurado (OPENRIDE_EMAIL_PROVIDER=disabled)."
+            : "Provedor WhatsApp não configurado (OPENRIDE_WHATSAPP_PROVIDER=disabled).";
+        const finishedIso = nowFn().toISOString();
+        for (const item of newlyReserved) {
+          openRideBoard.finalizeAlertDispatch({
+            requestId: item.request.requestId,
+            driverId,
+            channel,
+            deliveryStatus: "skipped_disabled",
+            errorMessage: disabledMsg,
+            nowIso: finishedIso,
+          });
+        }
+        return;
+      }
+
+      const itemsForMessage = inRadius.map((item) => ({
+        ...item,
+        isNew: !notifiedIds.has(item.request.requestId),
+      }));
+
+      const result =
+        channel === "email"
+          ? await (async () => {
+              const mail = formatOpenRidesDigestEmail(itemsForMessage, resolvedPublicBaseUrl);
+              return emailAlertNotifier.sendEmailAlert({
+                toEmail: pref.alertEmail!,
+                subject: mail.subject,
+                text: mail.text,
+                html: mail.html,
+              });
+            })()
+          : await (async () => {
+              const text = formatOpenRidesDigestMessage(itemsForMessage, resolvedPublicBaseUrl);
+              return whatsappAlertNotifier.sendTextAlert({
+                toE164: pref.whatsappE164!,
+                text,
+              });
+            })();
+
+      const finishedIso = nowFn().toISOString();
+      for (const item of newlyReserved) {
+        openRideBoard.finalizeAlertDispatch({
+          requestId: item.request.requestId,
+          driverId,
+          channel,
+          deliveryStatus: result.ok ? "sent" : "failed",
+          externalId: result.externalId,
+          errorMessage: result.error,
+          nowIso: finishedIso,
+        });
+      }
+    };
+
+    if (hasEmail && (emailReady || !waReady)) {
+      tasks.push(runChannel("email"));
+    }
+    if (hasWa && (waReady || !emailReady)) {
+      tasks.push(runChannel("whatsapp"));
+    }
+    await Promise.allSettled(tasks);
+  };
+
+  const dispatchPendingOpenRidesForDriver = async (
+    driverId: string,
+    options: { ignoreCooldown?: boolean } = {},
+  ): Promise<void> => {
+    try {
+      const srv = drivers.get(driverId);
+      if (!srv) return; // Strict KYC gate: only active/verified drivers receive alerts
+      const pref = auth.getDriverAlertPrefs(driverId);
+      const hasWa = Boolean(pref.whatsappAlertsEnabled && pref.whatsappE164);
+      const hasEmail = Boolean(pref.emailAlertsEnabled && pref.alertEmail);
+      if (!hasWa && !hasEmail) return;
+
+      const nowMs = nowFn().getTime();
+      const nowIso = new Date(nowMs).toISOString();
+      const openRequests = openRideBoard.listOpenRequests(nowIso);
+      if (openRequests.length === 0) return;
+
+      await dispatchOpenRidesDigestForDriver({
+        driverId,
+        srv,
+        pref,
+        openRequests,
+        nowMs,
+        nowIso,
+        ignoreCooldown: Boolean(options.ignoreCooldown),
+      });
+    } catch {
+      // Never propagate outbound alert errors to approval, prefs save, or GPS pings
+    }
+  };
+
   const dispatchOpenRideAlerts = async (request: OpenRideRequestPublic): Promise<void> => {
     try {
       const nowMs = nowFn().getTime();
       const nowIso = new Date(nowMs).toISOString();
       const enabledPrefs = auth.listAlertEnabledDrivers();
+      const prefsByDriverId = new Map(enabledPrefs.map((p) => [p.driverId, p]));
       const candidates: DriverDispatchCandidate[] = [];
 
       for (const pref of enabledPrefs) {
@@ -655,109 +823,20 @@ export async function startPilotGateway(
       const matches = matchDriversForOpenRide(request, candidates, { nowMs, maxRecipients: 15 });
       if (matches.length === 0) return;
 
+      const allOpenRequests = openRideBoard.listOpenRequests(nowIso);
       const sendOne = async (match: (typeof matches)[number]) => {
-        const waReady = Boolean(
-          match.whatsappAlertsEnabled &&
-            match.whatsappE164 &&
-            whatsappAlertNotifier.providerName !== "disabled",
-        );
-        const emailReady = Boolean(
-          match.emailAlertsEnabled &&
-            match.alertEmail &&
-            emailAlertNotifier.providerName !== "disabled",
-        );
-
-        const tasks: Array<Promise<unknown>> = [];
-
-        if (match.emailAlertsEnabled && match.alertEmail && (emailReady || !waReady)) {
-          tasks.push(
-            (async () => {
-              const reserved = openRideBoard.tryReserveAlertDispatch({
-                requestId: request.requestId,
-                driverId: match.driverId,
-                channel: "email",
-                anchorSource: match.anchor.source,
-                distanceKm: match.distanceKm,
-                provider: emailAlertNotifier.providerName,
-                nowIso,
-              });
-              if (!reserved) return;
-              if (emailAlertNotifier.providerName === "disabled") {
-                openRideBoard.finalizeAlertDispatch({
-                  requestId: request.requestId,
-                  driverId: match.driverId,
-                  channel: "email",
-                  deliveryStatus: "skipped_disabled",
-                  errorMessage:
-                    "Provedor de e-mail não configurado (OPENRIDE_EMAIL_PROVIDER=disabled).",
-                  nowIso: nowFn().toISOString(),
-                });
-                return;
-              }
-              const email = formatOpenRideAlertEmail(request, match, resolvedPublicBaseUrl);
-              const result = await emailAlertNotifier.sendEmailAlert({
-                toEmail: match.alertEmail!,
-                subject: email.subject,
-                text: email.text,
-                html: email.html,
-              });
-              openRideBoard.finalizeAlertDispatch({
-                requestId: request.requestId,
-                driverId: match.driverId,
-                channel: "email",
-                deliveryStatus: result.ok ? "sent" : "failed",
-                externalId: result.externalId,
-                errorMessage: result.error,
-                nowIso: nowFn().toISOString(),
-              });
-            })(),
-          );
-        }
-
-        if (match.whatsappAlertsEnabled && match.whatsappE164 && (waReady || !emailReady)) {
-          tasks.push(
-            (async () => {
-              const reserved = openRideBoard.tryReserveAlertDispatch({
-                requestId: request.requestId,
-                driverId: match.driverId,
-                channel: "whatsapp",
-                anchorSource: match.anchor.source,
-                distanceKm: match.distanceKm,
-                provider: whatsappAlertNotifier.providerName,
-                nowIso,
-              });
-              if (!reserved) return;
-              if (whatsappAlertNotifier.providerName === "disabled") {
-                openRideBoard.finalizeAlertDispatch({
-                  requestId: request.requestId,
-                  driverId: match.driverId,
-                  channel: "whatsapp",
-                  deliveryStatus: "skipped_disabled",
-                  errorMessage:
-                    "Provedor WhatsApp não configurado (OPENRIDE_WHATSAPP_PROVIDER=disabled).",
-                  nowIso: nowFn().toISOString(),
-                });
-                return;
-              }
-              const text = formatOpenRideAlertMessage(request, match, resolvedPublicBaseUrl);
-              const result = await whatsappAlertNotifier.sendTextAlert({
-                toE164: match.whatsappE164!,
-                text,
-              });
-              openRideBoard.finalizeAlertDispatch({
-                requestId: request.requestId,
-                driverId: match.driverId,
-                channel: "whatsapp",
-                deliveryStatus: result.ok ? "sent" : "failed",
-                externalId: result.externalId,
-                errorMessage: result.error,
-                nowIso: nowFn().toISOString(),
-              });
-            })(),
-          );
-        }
-
-        await Promise.allSettled(tasks);
+        const srv = drivers.get(match.driverId);
+        const pref = prefsByDriverId.get(match.driverId);
+        if (!srv || !pref) return;
+        await dispatchOpenRidesDigestForDriver({
+          driverId: match.driverId,
+          srv,
+          pref,
+          openRequests: allOpenRequests,
+          nowMs,
+          nowIso,
+          ignoreCooldown: false,
+        });
       };
 
       // Concurrency cap (5 drivers at a time) so outbound alerts never overload the server
@@ -1382,6 +1461,9 @@ export async function startPilotGateway(
       let runningSrv: RunningDriverAgentServer | undefined;
       if (!requireKyc) {
         runningSrv = await bootAndRegisterDriver(policy);
+        if (input.emailAlertsEnabled === true) {
+          void dispatchPendingOpenRidesForDriver(account.driverId, { ignoreCooldown: true });
+        }
       }
 
       const session = auth.createSession(account.driverId, input.rememberMe);
@@ -1726,6 +1808,10 @@ export async function startPilotGateway(
       },
       nowFn().toISOString(),
     );
+
+    if (saved.emailAlertsEnabled || saved.whatsappAlertsEnabled) {
+      void dispatchPendingOpenRidesForDriver(session.driverId, { ignoreCooldown: true });
+    }
 
     return res.json({
       ok: true,
@@ -2192,6 +2278,7 @@ export async function startPilotGateway(
       });
       saveDriverPolicyAtomic(policyFile, verifiedPolicy);
       await bootAndRegisterDriver(verifiedPolicy);
+      void dispatchPendingOpenRidesForDriver(driverId, { ignoreCooldown: true });
 
       onTrace({
         timestampIso: new Date().toISOString(),
@@ -2669,6 +2756,7 @@ export async function startPilotGateway(
       });
     }
     broadcastTelemetrySnapshot();
+    void dispatchPendingOpenRidesForDriver(session.driverId, { ignoreCooldown: false });
 
     return res.json({
       ok: true,

@@ -5,6 +5,7 @@ import {
   buildRideNavigationLinks,
   describeAnchorSourcePtBr,
   type MatchedDriverAlert,
+  type OpenRideInDriverRadius,
 } from "./dispatch-matcher.js";
 import type { OpenRidePoint, OpenRideRequestPublic } from "./open-ride-board.js";
 
@@ -199,6 +200,112 @@ export function formatOpenRideAlertEmail(
   );
 
   return { subject, text, html };
+}
+
+/**
+ * Unified LGPD-safe email digest listing ALL open rides currently available inside a driver's radius.
+ * Delegates to formatOpenRideAlertEmail when only 1 ride is available.
+ * NEVER includes passenger phone/contact before atomic claim!
+ */
+export function formatOpenRidesDigestEmail(
+  items: OpenRideInDriverRadius[],
+  publicBaseUrl: string,
+  maxListed = 15,
+): { subject: string; text: string; html: string } {
+  if (items.length === 1) {
+    const item = items[0]!;
+    return formatOpenRideAlertEmail(
+      item.request,
+      {
+        driverId: "",
+        displayName: "",
+        whatsappAlertsEnabled: false,
+        emailAlertsEnabled: true,
+        anchor: item.anchor,
+        distanceKm: item.distanceKm,
+      },
+      publicBaseUrl,
+    );
+  }
+
+  const base = publicBaseUrl.replace(/\/+$/, "");
+  const panelUrl = `${base}/meu-painel`;
+  const shown = items.slice(0, maxListed);
+  const remaining = items.length - shown.length;
+  const subject = stripCrlf(
+    `🚗 ${items.length} viagens avulsas disponíveis no seu raio — OpenRide`,
+  );
+
+  const textLines = [
+    `${items.length} viagens avulsas disponíveis no seu raio (OpenRide · 0% taxa)`,
+    "",
+  ];
+  const cardBlocks: string[] = [];
+
+  shown.forEach((item, idx) => {
+    const req = item.request;
+    const claimUrl = `${base}/meu-painel?request=${encodeURIComponent(req.requestId)}`;
+    const anchorLine = describeAnchorSourcePtBr(item.anchor, item.distanceKm);
+    const priceRange = `${formatBrlCents(req.minPriceCents)} a ${formatBrlCents(req.maxPriceCents)}`;
+    const distTxt = `${req.estimatedDistanceKm.toFixed(1).replace(".", ",")} km (${req.estimatedDurationMin} min)`;
+    const when = new Date(req.scheduledAtIso).toLocaleString("pt-BR", {
+      timeZone: "America/Sao_Paulo",
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    const newLabelText = item.isNew ? "[NOVA] " : "";
+    const newBadgeHtml = item.isNew
+      ? '<span style="display:inline-block;padding:2px 8px;border-radius:999px;background:#065f46;color:#a7f3d0;font-size:11px;font-weight:700;margin-right:6px;">NOVA</span>'
+      : "";
+
+    textLines.push(
+      `${idx + 1}. ${newLabelText}${req.pickup.zoneLabel} -> ${req.dropoff.zoneLabel}`,
+      `   Distância até embarque: ${anchorLine}`,
+      `   Trajeto: ~${distTxt} | Faixa: ${priceRange} (100% seu) | Horário: ${when} (Brasília)`,
+      `   Ver e aceitar: ${claimUrl}`,
+      "",
+    );
+
+    cardBlocks.push(
+      '<div style="padding:12px 14px;border:1px solid #243554;border-radius:10px;background:#0f172a;margin-bottom:12px;">',
+      `<div style="font-size:14px;font-weight:700;color:#f8fafc;margin-bottom:6px;">${newBadgeHtml}${idx + 1}. ${escapeHtml(req.pickup.zoneLabel)} → ${escapeHtml(req.dropoff.zoneLabel)}</div>`,
+      `<div style="font-size:13px;color:#cbd5e1;margin-bottom:4px;">📍 ${escapeHtml(anchorLine)} · ~${escapeHtml(distTxt)}</div>`,
+      `<div style="font-size:13px;color:#34d399;font-weight:700;margin-bottom:4px;">💰 ${escapeHtml(priceRange)} (100% seu)</div>`,
+      `<div style="font-size:12px;color:#94a3b8;margin-bottom:10px;">🕒 ${escapeHtml(when)} (Brasília)</div>`,
+      `<a href="${escapeHtml(claimUrl)}" style="display:inline-block;padding:8px 14px;border-radius:7px;background:#10b981;color:#052e16;font-size:13px;font-weight:800;text-decoration:none;">Ver e Aceitar Corrida →</a>`,
+      "</div>",
+    );
+  });
+
+  if (remaining > 0) {
+    textLines.push(`+ ${remaining} outra(s) viagem(ns) aberta(s) no seu painel.`, "");
+    cardBlocks.push(
+      `<p style="margin:6px 0 12px;font-size:12px;color:#94a3b8;">+ ${remaining} outra(s) viagem(ns) aberta(s) aguardando no seu painel.</p>`,
+    );
+  }
+
+  textLines.push(
+    `Ver todas no painel: ${panelUrl}`,
+    "",
+    "Privacidade LGPD: o contato do passageiro só é liberado ao motorista que aceitar primeiro.",
+  );
+
+  const bodyHtml = [
+    `<p style="margin:0 0 14px;color:#cbd5e1;">Listamos abaixo todas as <strong>${items.length} viagens avulsas</strong> disponíveis dentro do seu raio neste momento:</p>`,
+    ...cardBlocks,
+    `<div style="margin-top:14px;text-align:center;"><a href="${escapeHtml(panelUrl)}" style="display:inline-block;padding:11px 22px;border-radius:8px;background:#1e3a8a;color:#e0e7ff;font-weight:700;text-decoration:none;">Abrir Mural Completo no Painel</a></div>`,
+  ].join("");
+
+  const html = renderEmailShell(
+    `${items.length} viagens avulsas disponíveis no seu raio`,
+    "OpenRide · Resumo de Raio · 0% Taxa",
+    bodyHtml,
+    "Privacidade LGPD: o telefone/contato do passageiro só é revelado após você aceitar primeiro. Você pode pausar alertas em /meu-painel.",
+  );
+
+  return { subject, text: textLines.join("\n"), html };
 }
 
 /**

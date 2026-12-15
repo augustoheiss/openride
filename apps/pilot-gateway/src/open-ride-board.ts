@@ -748,6 +748,19 @@ export class OpenRideBoardService {
     return Number.isFinite(ms) ? ms : null;
   }
 
+  listNotifiedRequestIdsForDriver(
+    driverId: string,
+    channel: AlertDeliveryChannel,
+  ): Set<string> {
+    const rows = this.db
+      .prepare(
+        `SELECT request_id FROM open_request_alert_log
+         WHERE driver_id = ? AND channel = ? AND delivery_status IN ('pending', 'sent')`,
+      )
+      .all(driverId, channel) as Array<{ request_id: string }>;
+    return new Set(rows.map((r) => r.request_id));
+  }
+
   listAlertsForRequest(requestId: string): OpenRideAlertLogEntry[] {
     const rows = this.db
       .prepare(

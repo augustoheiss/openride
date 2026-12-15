@@ -9,6 +9,7 @@ import {
   createEmailAlertNotifierFromEnv,
   formatBookingConfirmedDriverEmail,
   formatOpenRideAlertEmail,
+  formatOpenRidesDigestEmail,
   formatTestAlertEmail,
   maskEmailAddress,
   normalizeEmailAddress,
@@ -111,6 +112,63 @@ describe("Onda 8.1 — E-mail Alerts (unit & protocol)", () => {
 
     const testMail = formatTestAlertEmail(15, "https://openride.network");
     expect(testMail.text).toContain("15 km");
+
+    const digest = formatOpenRidesDigestEmail(
+      [
+        {
+          request: {
+            requestId: "orq_d1",
+            passengerId: "p1",
+            passengerName: "P1",
+            hasContact: true,
+            pickup: { lat: -23.56, lng: -46.65, zoneLabel: "Paulista <script>x</script>" },
+            dropoff: { lat: -23.62, lng: -46.65, zoneLabel: "Congonhas" },
+            estimatedDistanceKm: 9,
+            estimatedDurationMin: 20,
+            scheduledAtIso: "2026-12-20T15:00:00.000Z",
+            estimatedEndAtIso: "2026-12-20T15:20:00.000Z",
+            minPriceCents: 4000,
+            maxPriceCents: 6000,
+            status: "OPEN",
+            createdAtIso: "2026-12-20T14:00:00.000Z",
+            expiresAtIso: "2026-12-20T15:15:00.000Z",
+            updatedAtIso: "2026-12-20T14:00:00.000Z",
+          },
+          anchor: { lat: -23.56, lng: -46.65, source: "base_location", label: "São Paulo" },
+          distanceKm: 0.4,
+          isNew: true,
+        },
+        {
+          request: {
+            requestId: "orq_d2",
+            passengerId: "p2",
+            passengerName: "P2",
+            hasContact: false,
+            pickup: { lat: -23.55, lng: -46.66, zoneLabel: "Consolação" },
+            dropoff: { lat: -23.58, lng: -46.68, zoneLabel: "Pinheiros" },
+            estimatedDistanceKm: 5,
+            estimatedDurationMin: 15,
+            scheduledAtIso: "2026-12-20T16:00:00.000Z",
+            estimatedEndAtIso: "2026-12-20T16:15:00.000Z",
+            minPriceCents: 2500,
+            maxPriceCents: 4500,
+            status: "OPEN",
+            createdAtIso: "2026-12-20T14:05:00.000Z",
+            expiresAtIso: "2026-12-20T16:15:00.000Z",
+            updatedAtIso: "2026-12-20T14:05:00.000Z",
+          },
+          anchor: { lat: -23.56, lng: -46.65, source: "base_location", label: "São Paulo" },
+          distanceKm: 1.5,
+          isNew: false,
+        },
+      ],
+      "https://openride.dev",
+    );
+    expect(digest.subject).toContain("2 viagens avulsas");
+    expect(digest.html).not.toContain("<script>");
+    expect(digest.html).toContain("NOVA");
+    expect(digest.text).toContain("orq_d1");
+    expect(digest.text).toContain("orq_d2");
   });
 
   it("sends via ResendEmailNotifier and handles HTTP 422 errors gracefully", async () => {

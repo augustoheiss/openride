@@ -52,6 +52,13 @@ export interface MatchedDriverAlert {
   distanceKm: number;
 }
 
+export interface OpenRideInDriverRadius {
+  request: OpenRideRequestPublic;
+  anchor: DispatchAnchor;
+  distanceKm: number;
+  isNew?: boolean;
+}
+
 export interface RideNavigationLinks {
   /** Turn-by-turn navigation from the driver's current device GPS to the passenger pickup point */
   pickupNavigationUrl: string;
@@ -209,6 +216,45 @@ export function matchDriversForOpenRide(
   return matched.slice(0, maxRecipients);
 }
 
+/**
+ * Finds ALL currently open rides whose pickup falls inside a driver's configured radius,
+ * anchored at active ride dropoff > live GPS > base location. Sorted closest first.
+ */
+export function findOpenRidesWithinDriverRadius(
+  requests: OpenRideRequestPublic[],
+  input: { anchorInput: DriverAnchorInput; alertRadiusKm: number },
+  nowMs: number = Date.now(),
+): OpenRideInDriverRadius[] {
+  const anchor = resolveDriverDispatchAnchor({ ...input.anchorInput, nowMs });
+  if (!anchor) return [];
+
+  const matches: OpenRideInDriverRadius[] = [];
+  for (const req of requests) {
+    if (req.status !== "OPEN") continue;
+    const reqScheduledMs = Date.parse(req.scheduledAtIso);
+    if (
+      anchor.source === "active_ride_dropoff" &&
+      input.anchorInput.activeRide?.estimatedEndAtIso &&
+      Number.isFinite(reqScheduledMs)
+    ) {
+      const activeEndMs = Date.parse(input.anchorInput.activeRide.estimatedEndAtIso);
+      if (Number.isFinite(activeEndMs) && activeEndMs > reqScheduledMs + 20 * 60_000) {
+        continue;
+      }
+    }
+
+    const distanceKm = Number(haversineDistanceKm(anchor, req.pickup).toFixed(2));
+    if (distanceKm > input.alertRadiusKm) continue;
+    matches.push({ request: req, anchor, distanceKm });
+  }
+
+  matches.sort((a, b) => {
+    if (a.distanceKm !== b.distanceKm) return a.distanceKm - b.distanceKm;
+    return Date.parse(b.request.createdAtIso) - Date.parse(a.request.createdAtIso);
+  });
+  return matches;
+}
+
 function formatBrlCents(cents: number): string {
   return `R$ ${(cents / 100).toFixed(2).replace(".", ",")}`;
 }
@@ -256,6 +302,70 @@ export function formatOpenRideAlertMessage(
     "",
     `👉 *Ver e aceitar agora:* ${claimUrl}`,
   ].join("\n");
+}
+
+/**
+ * Unified LGPD-safe WhatsApp digest listing ALL open rides currently available inside a driver's radius.
+ * Delegates to formatOpenRideAlertMessage when only 1 ride is available.
+ * NEVER includes passenger phone/contact before atomic claim!
+ */
+export function formatOpenRidesDigestMessage(
+  items: OpenRideInDriverRadius[],
+  publicBaseUrl: string,
+  maxListed = 15,
+): string {
+  if (items.length === 0) return "";
+  if (items.length === 1) {
+    const item = items[0]!;
+    return formatOpenRideAlertMessage(
+      item.request,
+      {
+        driverId: "",
+        displayName: "",
+        whatsappAlertsEnabled: true,
+        emailAlertsEnabled: false,
+        anchor: item.anchor,
+        distanceKm: item.distanceKm,
+      },
+      publicBaseUrl,
+    );
+  }
+
+  const base = publicBaseUrl.replace(/\/+$/, "");
+  const shown = items.slice(0, maxListed);
+  const remaining = items.length - shown.length;
+  const lines = [
+    `🚗 *${items.length} viagens avulsas disponíveis no seu raio (OpenRide · 0% taxa)*`,
+    "",
+  ];
+
+  shown.forEach((item, idx) => {
+    const req = item.request;
+    const claimUrl = `${base}/meu-painel?request=${encodeURIComponent(req.requestId)}`;
+    const priceRange = `${formatBrlCents(req.minPriceCents)} a ${formatBrlCents(req.maxPriceCents)}`;
+    const anchorLine = describeAnchorSourcePtBr(item.anchor, item.distanceKm);
+    const when = new Date(req.scheduledAtIso).toLocaleString("pt-BR", {
+      timeZone: "America/Sao_Paulo",
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    const newBadge = item.isNew ? "🆕 " : "";
+    lines.push(
+      `*${idx + 1}. ${newBadge}${req.pickup.zoneLabel} → ${req.dropoff.zoneLabel}*`,
+      `📍 ${anchorLine} · ~${req.estimatedDistanceKm.toFixed(1).replace(".", ",")} km (${req.estimatedDurationMin} min)`,
+      `💰 ${priceRange} (100% seu) · 🕒 ${when}`,
+      `👉 ${claimUrl}`,
+      "",
+    );
+  });
+
+  if (remaining > 0) {
+    lines.push(`_+ ${remaining} outra(s) viagem(ns) aberta(s) no seu painel._`, "");
+  }
+  lines.push(`📋 *Ver todas no painel:* ${base}/meu-painel`);
+  return lines.join("\n");
 }
 
 /**
