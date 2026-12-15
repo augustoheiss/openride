@@ -2618,6 +2618,11 @@ export async function startPilotGateway(
   });
 
   app.post("/api/auth/logout", (req, res) => {
+    const session = resolveSessionDriver(req);
+    if (session) {
+      auth.setDriverOnlineState(session.driverId, { online: false });
+      driverLastKnownCoords.delete(session.driverId);
+    }
     auth.revokeSessionFromCookieHeader(req.headers.cookie);
     res.setHeader("Set-Cookie", buildClearSessionCookieHeader());
     return res.json({ ok: true });
@@ -3060,6 +3065,7 @@ export async function startPilotGateway(
       completedRidesCount: srv ? (srv.ledger.countCompletedRides?.(srv.driverId) ?? 0) : 0,
       twoFactor: auth.getTwoFactorStatus(session.driverId, nowFn().getTime()),
       trustedDevices: auth.listTrustedDevices(session.driverId, nowFn().getTime()),
+      onlineState: auth.getDriverOnlineState(session.driverId),
       googleOAuthEnabled: Boolean(googleOAuth),
       policy,
       activeSlots,
@@ -4567,6 +4573,14 @@ export async function startPilotGateway(
     });
   });
 
+  app.get("/api/me/gps/status", requireOwnDriverSession, (req, res) => {
+    const session = getDriverSession(req);
+    return res.json({
+      ok: true,
+      ...auth.getDriverOnlineState(session.driverId),
+    });
+  });
+
   // Authenticated Live GPS Broadcast for the logged-in verified driver (anti-spoofing + auto-syncs active rides!)
   app.post("/api/me/gps", requireOwnDriverSession, async (req, res) => {
     const session = getDriverSession(req);
@@ -4600,12 +4614,19 @@ export async function startPilotGateway(
       ? ((rawHeading % 360) + 360) % 360
       : 0;
 
+    const nowIso = nowFn().toISOString();
     driverLastKnownCoords.set(session.driverId, { lat, lng, updatedAtMs: nowFn().getTime() });
+    const onlineState = auth.setDriverOnlineState(session.driverId, {
+      online: true,
+      lat,
+      lng,
+      nowIso,
+    });
     if (auth.getFinanceCloudSyncEnabled(session.driverId)) {
       try {
         getOrCreateDriverFinanceStore(session.driverId).touchWorkSessionFromGps(
           session.driverId,
-          nowFn().toISOString(),
+          nowIso,
         );
       } catch {
         // Never block live GPS telemetry
@@ -4683,6 +4704,7 @@ export async function startPilotGateway(
     return res.json({
       ok: true,
       online: true,
+      onlineState,
       vehicle,
       syncedActiveBookings: updatedBookingIds,
     });
@@ -4691,6 +4713,7 @@ export async function startPilotGateway(
   app.post("/api/me/gps/offline", requireOwnDriverSession, (req, res) => {
     const session = getDriverSession(req);
     driverLastKnownCoords.delete(session.driverId);
+    auth.setDriverOnlineState(session.driverId, { online: false });
     if (auth.getFinanceCloudSyncEnabled(session.driverId)) {
       try {
         getOrCreateDriverFinanceStore(session.driverId).closeActiveWorkSession(

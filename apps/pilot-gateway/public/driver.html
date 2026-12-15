@@ -353,7 +353,7 @@
             <span class="pill demo" id="driverGpsStatusPill">Offline</span>
           </div>
           <p class="muted" style="margin:8px 0 10px;">
-            Ao ficar <strong>Online</strong>, seu GPS aparece no <a href="/map" target="_blank" rel="noopener">Mapa Vivo</a> (RAM TTL 60s), atualiza o mapa da corrida ativa e contabiliza automaticamente suas horas online para o cálculo exato de <strong>R$/h na Carteira</strong>.
+            Ao ficar <strong>Online</strong>, seu turno permanece ativo mesmo se você sair ou recarregar esta página (só desliga ao clicar em <strong>Ficar Offline</strong> ou sair da conta). Enquanto esta aba ficar aberta, seu GPS aparece ao vivo no <a href="/map" target="_blank" rel="noopener">Mapa Vivo</a>, atualiza a corrida ativa e calcula seu <strong>R$/h na Carteira</strong>.
           </p>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" id="driverLiveGpsBtn" class="green small" onclick="toggleDriverLiveGps()">🟢 Ficar Online (GPS Ao Vivo)</button>
@@ -1348,6 +1348,7 @@
             document.getElementById("kycCard").classList.add("hidden");
           }
           initDriverGpsMap(data.policy.baseLocation, data.agentActive);
+          restorePersistedOnlineState(data.onlineState, data.agentActive);
           const pixStatus = document.getElementById("pixStatus");
           const apiNote = data.hasExternalPixApiConfigured
             ? ` · API Pix externa ativa (${escapeHtml(data.pixApiProvider || "configurada")})`
@@ -2952,22 +2953,23 @@
         msg.textContent = "Você ficou offline — turno salvo na Carteira e carro removido do mapa.";
       }
 
-      async function toggleDriverLiveGps() {
+      function startDriverLiveGpsWatch(opts = {}) {
+        const silentAutoResume = Boolean(opts.silentAutoResume);
         const btn = document.getElementById("driverLiveGpsBtn");
         const msg = document.getElementById("driverGpsMsg");
 
-        if (driverGpsWatchId !== null || driverIsOnline) {
-          await stopDriverLiveGps();
-          return;
-        }
-
         if (!("geolocation" in navigator)) {
-          msg.innerHTML = `<span class="err">Navegador sem suporte a GPS.</span>`;
+          if (!silentAutoResume) {
+            msg.innerHTML = `<span class="err">Navegador sem suporte a GPS.</span>`;
+          }
           return;
         }
+        if (driverGpsWatchId !== null) return;
 
-        btn.textContent = "⏳ Conectando GPS...";
-        msg.textContent = "Solicitando permissão de GPS do dispositivo...";
+        if (!silentAutoResume) {
+          btn.textContent = "⏳ Conectando GPS...";
+          msg.textContent = "Solicitando permissão de GPS do dispositivo...";
+        }
 
         driverGpsWatchId = navigator.geolocation.watchPosition(
           async (pos) => {
@@ -2991,7 +2993,7 @@
             if (ok) {
               btn.textContent = "⏹ Ficar Offline";
               btn.className = "danger small";
-            } else {
+            } else if (!driverIsOnline) {
               if (driverGpsWatchId !== null) {
                 navigator.geolocation.clearWatch(driverGpsWatchId);
                 driverGpsWatchId = null;
@@ -3005,6 +3007,12 @@
               navigator.geolocation.clearWatch(driverGpsWatchId);
               driverGpsWatchId = null;
             }
+            if (driverIsOnline) {
+              btn.textContent = "⏹ Ficar Offline";
+              btn.className = "danger small";
+              msg.innerHTML = `<span class="ok">Online · Turno Ativo</span> — GPS não pôde ser retomado automaticamente neste dispositivo (${escapeHtml(err.message || "permissão pendente")}). Você continua Online até clicar em Ficar Offline.`;
+              return;
+            }
             btn.textContent = "🟢 Ficar Online (GPS Ao Vivo)";
             btn.className = "green small";
             const httpsHint =
@@ -3015,6 +3023,40 @@
           },
           { enableHighAccuracy: true, maximumAge: 3000, timeout: 10000 },
         );
+      }
+
+      function restorePersistedOnlineState(onlineState, agentActive) {
+        if (!agentActive || !onlineState || !onlineState.online) return;
+        driverIsOnline = true;
+        const btn = document.getElementById("driverLiveGpsBtn");
+        const pill = document.getElementById("driverGpsStatusPill");
+        const msg = document.getElementById("driverGpsMsg");
+        btn.textContent = "⏹ Ficar Offline";
+        btn.className = "danger small";
+        pill.className = "pill";
+        pill.textContent = "Online · Turno Ativo";
+        if (typeof onlineState.lastLat === "number" && typeof onlineState.lastLng === "number") {
+          lastDriverCoords = {
+            lat: onlineState.lastLat,
+            lng: onlineState.lastLng,
+            speedKmh: 0,
+            headingDeg: 0,
+            accuracy: 30,
+          };
+          renderDriverGpsMarker(onlineState.lastLat, onlineState.lastLng, 30, "Online · Turno Ativo");
+          msg.innerHTML = `<span class="ok">Online · Turno Ativo</span> · retomando GPS ao vivo (${onlineState.lastLat.toFixed(5)}, ${onlineState.lastLng.toFixed(5)})...`;
+        } else {
+          msg.innerHTML = `<span class="ok">Online · Turno Ativo</span> · retomando GPS ao vivo...`;
+        }
+        startDriverLiveGpsWatch({ silentAutoResume: true });
+      }
+
+      async function toggleDriverLiveGps() {
+        if (driverGpsWatchId !== null || driverIsOnline) {
+          await stopDriverLiveGps();
+          return;
+        }
+        startDriverLiveGpsWatch({ silentAutoResume: false });
       }
 
       async function sendBasePositionOnline() {
@@ -3028,9 +3070,21 @@
         }
       }
 
-      window.addEventListener("pagehide", () => {
-        if (driverIsOnline && authMode === "cookie" && navigator.sendBeacon) {
-          navigator.sendBeacon("/api/me/gps/offline");
+      // Keep the driver Online across page reloads/navigation (only explicit 'Ficar Offline' or logout ends the shift).
+      // When returning to this tab while Online, immediately refresh live GPS so the car stays live on /map!
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible" && driverIsOnline && authMode === "cookie") {
+          if (driverGpsWatchId === null) {
+            startDriverLiveGpsWatch({ silentAutoResume: true });
+          } else if (lastDriverCoords) {
+            pushAuthenticatedDriverGps(
+              lastDriverCoords.lat,
+              lastDriverCoords.lng,
+              lastDriverCoords.speedKmh,
+              lastDriverCoords.headingDeg,
+              lastDriverCoords.accuracy,
+            );
+          }
         }
       });
 

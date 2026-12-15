@@ -213,13 +213,27 @@ describe("Onda 6 — GPS Ao Vivo Autenticado, Sincronização de Corrida Ativa &
       headers: { Cookie: driverCookie },
     });
     const dashJson = (await dashRes.json()) as {
+      onlineState?: { online: boolean; onlineSinceIso?: string; lastLat?: number; lastLng?: number };
       trackings: Array<{ bookingId: string; driverLat: number; driverLng: number }>;
     };
+    expect(dashJson.onlineState?.online).toBe(true);
+    expect(dashJson.onlineState?.onlineSinceIso).toBeTruthy();
+    expect(dashJson.onlineState?.lastLat).toBeCloseTo(-23.588, 3);
+    expect(dashJson.onlineState?.lastLng).toBeCloseTo(-46.656, 3);
+
+    const statusGpsRes = await fetch(`${gw.url}/api/me/gps/status`, {
+      headers: { Cookie: driverCookie },
+    });
+    expect(statusGpsRes.status).toBe(200);
+    const statusGpsJson = (await statusGpsRes.json()) as { online: boolean; lastLat?: number };
+    expect(statusGpsJson.online).toBe(true);
+    expect(statusGpsJson.lastLat).toBeCloseTo(-23.588, 3);
+
     const trk = dashJson.trackings.find((t) => t.bookingId === bookingId);
     expect(trk?.driverLat).toBeCloseTo(-23.588, 3);
     expect(trk?.driverLng).toBeCloseTo(-46.656, 3);
 
-    // 8. Going offline removes the driver immediately from /map
+    // 8. Going offline removes the driver immediately from /map and clears persisted online state
     const offRes = await fetch(`${gw.url}/api/me/gps/offline`, {
       method: "POST",
       headers: { Cookie: driverCookie },
@@ -228,6 +242,12 @@ describe("Onda 6 — GPS Ao Vivo Autenticado, Sincronização de Corrida Ativa &
     const offJson = (await offRes.json()) as { online: boolean; removed: boolean };
     expect(offJson.online).toBe(false);
     expect(offJson.removed).toBe(true);
+
+    const statusOfflineJson = (await (
+      await fetch(`${gw.url}/api/me/gps/status`, { headers: { Cookie: driverCookie } })
+    ).json()) as { online: boolean; lastLat?: number };
+    expect(statusOfflineJson.online).toBe(false);
+    expect(statusOfflineJson.lastLat).toBeUndefined();
 
     const snapOffline = (await (await fetch(`${gw.url}/api/telemetry/snapshot`)).json()) as {
       totals: { activeVehicles: number };

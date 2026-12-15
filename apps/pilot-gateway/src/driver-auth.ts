@@ -735,6 +735,21 @@ export class DriverAuthService {
     if (!accountColNames.has("twofa_backup_codes_json")) {
       this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN twofa_backup_codes_json TEXT;`);
     }
+    if (!accountColNames.has("is_online")) {
+      this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN is_online INTEGER NOT NULL DEFAULT 0;`);
+    }
+    if (!accountColNames.has("online_since_iso")) {
+      this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN online_since_iso TEXT;`);
+    }
+    if (!accountColNames.has("last_gps_lat")) {
+      this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN last_gps_lat REAL;`);
+    }
+    if (!accountColNames.has("last_gps_lng")) {
+      this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN last_gps_lng REAL;`);
+    }
+    if (!accountColNames.has("last_gps_updated_at_iso")) {
+      this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN last_gps_updated_at_iso TEXT;`);
+    }
     this.db.exec(
       `CREATE UNIQUE INDEX IF NOT EXISTS idx_driver_accounts_google_sub
        ON driver_accounts (google_sub)
@@ -2734,6 +2749,93 @@ export class DriverAuthService {
     if (!rawToken) return;
     const tokenHash = hashSessionToken(rawToken);
     this.db.prepare(`DELETE FROM passenger_sessions WHERE token_hash = ?`).run(tokenHash);
+  }
+
+  setDriverOnlineState(
+    driverId: string,
+    input: { online: boolean; lat?: number; lng?: number; nowIso?: string },
+  ): {
+    online: boolean;
+    onlineSinceIso?: string;
+    lastLat?: number;
+    lastLng?: number;
+    lastUpdatedAtIso?: string;
+  } {
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    if (input.online) {
+      const hasCoords =
+        typeof input.lat === "number" &&
+        Number.isFinite(input.lat) &&
+        typeof input.lng === "number" &&
+        Number.isFinite(input.lng);
+      this.db
+        .prepare(
+          `UPDATE driver_accounts
+           SET is_online = 1,
+               online_since_iso = COALESCE(online_since_iso, ?),
+               last_gps_lat = CASE WHEN ? THEN ? ELSE last_gps_lat END,
+               last_gps_lng = CASE WHEN ? THEN ? ELSE last_gps_lng END,
+               last_gps_updated_at_iso = CASE WHEN ? THEN ? ELSE last_gps_updated_at_iso END
+           WHERE driver_id = ?`,
+        )
+        .run(
+          nowIso,
+          hasCoords ? 1 : 0,
+          hasCoords ? input.lat! : null,
+          hasCoords ? 1 : 0,
+          hasCoords ? input.lng! : null,
+          hasCoords ? 1 : 0,
+          nowIso,
+          driverId,
+        );
+    } else {
+      this.db
+        .prepare(
+          `UPDATE driver_accounts
+           SET is_online = 0,
+               online_since_iso = NULL,
+               last_gps_lat = NULL,
+               last_gps_lng = NULL,
+               last_gps_updated_at_iso = NULL
+           WHERE driver_id = ?`,
+        )
+        .run(driverId);
+    }
+    return this.getDriverOnlineState(driverId);
+  }
+
+  getDriverOnlineState(driverId: string): {
+    online: boolean;
+    onlineSinceIso?: string;
+    lastLat?: number;
+    lastLng?: number;
+    lastUpdatedAtIso?: string;
+  } {
+    const row = this.db
+      .prepare(
+        `SELECT is_online, online_since_iso, last_gps_lat, last_gps_lng, last_gps_updated_at_iso
+         FROM driver_accounts
+         WHERE driver_id = ?`,
+      )
+      .get(driverId) as
+      | {
+          is_online: number;
+          online_since_iso: string | null;
+          last_gps_lat: number | null;
+          last_gps_lng: number | null;
+          last_gps_updated_at_iso: string | null;
+        }
+      | undefined;
+    if (!row || row.is_online !== 1) {
+      return { online: false };
+    }
+    return {
+      online: true,
+      onlineSinceIso: row.online_since_iso ?? undefined,
+      lastLat: typeof row.last_gps_lat === "number" ? row.last_gps_lat : undefined,
+      lastLng: typeof row.last_gps_lng === "number" ? row.last_gps_lng : undefined,
+      lastUpdatedAtIso: row.last_gps_updated_at_iso ?? undefined,
+    };
   }
 
   close(): void {
