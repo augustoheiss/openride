@@ -4,10 +4,10 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { normalizeZone, type GeocodedPlace, type GeocodingPort } from "@openride/protocol";
 
-export type NoCardMapsProviderId = "here" | "geoapify" | "locationiq";
+export type NoCardMapsProviderId = "tomtom" | "geoapify" | "locationiq";
 
 export const NO_CARD_MAPS_PROVIDERS_PRIORITY: readonly NoCardMapsProviderId[] = [
-  "here",
+  "tomtom",
   "geoapify",
   "locationiq",
 ] as const;
@@ -47,7 +47,7 @@ export interface NoCardProviderConfig {
 }
 
 export interface MapsGuardrailConfig {
-  here?: NoCardProviderConfig;
+  tomtom?: NoCardProviderConfig;
   geoapify?: NoCardProviderConfig;
   locationiq?: NoCardProviderConfig;
   /** Start with 100% free OSM/ViaCEP/OSRM only (ignores external keys until admin turns off) */
@@ -85,19 +85,19 @@ export interface MapsProviderDescriptor {
 }
 
 export const NO_CARD_PROVIDER_CATALOG: Record<NoCardMapsProviderId, MapsProviderDescriptor> = {
-  here: {
-    id: "here",
+  tomtom: {
+    id: "tomtom",
     rank: 1,
-    displayName: "HERE Maps (Limited Plan)",
+    displayName: "TomTom (Evaluation · Sem Cartão)",
     requiresCreditCard: false,
-    freeTierSummary: "Sem cartão · até 1.000 req/dia (guardrail padrão: 800/dia · 20.000/mês)",
-    defaultDailyCap: 800,
-    defaultMonthlyCap: 20_000,
-    attributionText: "Busca de endereços: HERE",
-    attributionUrl: "https://legal.here.com/terms",
-    supportsRoutingFallback: false,
+    freeTierSummary: "Sem cartão · 2.500 req/dia grátis (guardrail padrão: 2.000/dia · 55.000/mês)",
+    defaultDailyCap: 2000,
+    defaultMonthlyCap: 55_000,
+    attributionText: "Busca & Rotas: © TomTom",
+    attributionUrl: "https://www.tomtom.com/",
+    supportsRoutingFallback: true,
     termsNote:
-      "Usado exclusivamente para busca/autocomplete de endereço (nunca para rastreio de veículos em tempo real, respeitando o Limited Plan).",
+      "Base comercial automotiva no Brasil (números de porta, condomínios, hospitais e POIs) + fallback de rota com trânsito caso o OSRM falhe.",
   },
   geoapify: {
     id: "geoapify",
@@ -244,10 +244,10 @@ export function resolveMapsGuardrailConfigFromEnv(): MapsGuardrailConfig {
   const unlockRaw = process.env.OPENRIDE_MAPS_REQUIRE_ADMIN_UNLOCK?.trim().toLowerCase();
 
   return {
-    here: {
-      apiKey: process.env.OPENRIDE_HERE_API_KEY?.trim() || undefined,
-      dailyCap: parsePositiveIntEnv("OPENRIDE_HERE_DAILY_CAP"),
-      monthlyCap: parsePositiveIntEnv("OPENRIDE_HERE_MONTHLY_CAP"),
+    tomtom: {
+      apiKey: process.env.OPENRIDE_TOMTOM_API_KEY?.trim() || undefined,
+      dailyCap: parsePositiveIntEnv("OPENRIDE_TOMTOM_DAILY_CAP"),
+      monthlyCap: parsePositiveIntEnv("OPENRIDE_TOMTOM_MONTHLY_CAP"),
     },
     geoapify: {
       apiKey: process.env.OPENRIDE_GEOAPIFY_API_KEY?.trim() || undefined,
@@ -319,7 +319,7 @@ function isDirectCoordsOrMapsUrlQuery(cleaned: string): boolean {
 
 export interface RoutePreviewResult {
   ok: true;
-  provider: "osrm" | "geoapify-routing" | "direct-fallback";
+  provider: "osrm" | "tomtom-routing" | "geoapify-routing" | "direct-fallback";
   cached: boolean;
   distanceKm: number;
   durationMin: number;
@@ -1039,7 +1039,7 @@ export class MapsBudgetGovernor {
         .prepare(`UPDATE maps_geocode_cache SET hits = hits + 1 WHERE cache_key = ?`)
         .run(cacheKey);
       if (
-        row.provider === "here" ||
+        row.provider === "tomtom" ||
         row.provider === "geoapify" ||
         row.provider === "locationiq"
       ) {
@@ -1134,18 +1134,23 @@ export class MapsBudgetGovernor {
       this.db
         .prepare(`UPDATE maps_route_cache SET hits = hits + 1 WHERE cache_key = ?`)
         .run(cacheKey);
-      if (row.provider === "geoapify-routing") {
+      if (row.provider === "tomtom-routing") {
+        this.incrementCounter("tomtom", "day", getDayKey(now), { cacheHits: 1 });
+        this.incrementCounter("tomtom", "month", getMonthKey(now), { cacheHits: 1 });
+      } else if (row.provider === "geoapify-routing") {
         this.incrementCounter("geoapify", "day", getDayKey(now), { cacheHits: 1 });
         this.incrementCounter("geoapify", "month", getMonthKey(now), { cacheHits: 1 });
       }
       return {
         ok: true,
         provider:
-          row.provider === "geoapify-routing"
-            ? "geoapify-routing"
-            : row.provider === "osrm"
-              ? "osrm"
-              : "direct-fallback",
+          row.provider === "tomtom-routing"
+            ? "tomtom-routing"
+            : row.provider === "geoapify-routing"
+              ? "geoapify-routing"
+              : row.provider === "osrm"
+                ? "osrm"
+                : "direct-fallback",
         cached: true,
         distanceKm: row.distance_km,
         durationMin: row.duration_min,
@@ -1301,8 +1306,8 @@ export class MapsBudgetGovernor {
       },
       cascadeOrder: [
         "0. Cache SQLite persistente (R$ 0)",
-        "1. HERE Maps Limited Plan (sem cartão · busca de endereços)",
-        "2. Geoapify Free Tier (sem cartão · busca + fallback de rota)",
+        "1. TomTom Evaluation (sem cartão · endereços, números de porta, POIs + fallback rota)",
+        "2. Geoapify Free Tier (sem cartão · busca multi-fonte + fallback de rota)",
         "3. LocationIQ Free Tier (sem cartão · busca OSM gerenciada)",
         "4. OSM + ViaCEP + Photon + Nominatim + OSRM (100% gratuito, sem chave, sempre ativo)",
       ],
@@ -1343,10 +1348,10 @@ export interface GuardedGeocodeResponse {
 }
 
 function getAttributionForProvider(provider: string): { text: string; url?: string } | null {
-  if (provider === "here" || provider === "here-free") {
+  if (provider === "tomtom" || provider === "tomtom-free") {
     return {
-      text: NO_CARD_PROVIDER_CATALOG.here.attributionText,
-      url: NO_CARD_PROVIDER_CATALOG.here.attributionUrl,
+      text: NO_CARD_PROVIDER_CATALOG.tomtom.attributionText,
+      url: NO_CARD_PROVIDER_CATALOG.tomtom.attributionUrl,
     };
   }
   if (provider === "geoapify" || provider === "geoapify-free") {
@@ -1497,7 +1502,7 @@ export class GuardedCascadeGeocoder implements GeocodingPort {
     query: string,
     limit: number,
   ): Promise<GeocodedPlace[]> {
-    if (provider === "here") return this.queryHere(query, limit);
+    if (provider === "tomtom") return this.queryTomTom(query, limit);
     if (provider === "geoapify") return this.queryGeoapify(query, limit);
     return this.queryLocationIq(query, limit);
   }
@@ -1535,62 +1540,67 @@ export class GuardedCascadeGeocoder implements GeocodingPort {
     }
   }
 
-  private async queryHere(query: string, limit: number): Promise<GeocodedPlace[]> {
-    const cfg = this.governor.getProviderConfig("here");
+  private async queryTomTom(query: string, limit: number): Promise<GeocodedPlace[]> {
+    const cfg = this.governor.getProviderConfig("tomtom");
     const apiKey = cfg.apiKey?.trim();
     if (!apiKey) return [];
 
-    // Use HERE Geocode v1 directly (single call, always returns exact lat/lng + structured BR address,
-    // strictly for one-shot address search, never fleet tracking!)
-    const base = (cfg.geocodeBaseUrl || cfg.baseUrl || "https://geocode.search.hereapi.com").replace(
-      /\/+$/,
-      "",
-    );
+    // TomTom Search API v2 (Fuzzy Search): handles Brazilian street numbers, neighborhoods, and commercial POIs
+    const base = (cfg.geocodeBaseUrl || cfg.baseUrl || "https://api.tomtom.com").replace(/\/+$/, "");
     const params = new URLSearchParams({
-      q: query,
-      in: "countryCode:BRA",
-      lang: "pt-BR",
+      key: apiKey,
+      countrySet: "BR",
+      language: "pt-BR",
       limit: String(limit),
-      apiKey,
+      typeahead: "true",
     });
-    const payload = (await this.fetchJsonStrict(`${base}/v1/geocode?${params.toString()}`)) as {
-      items?: Array<{
-        title?: string;
-        position?: { lat?: number; lng?: number };
+    const encodedQuery = encodeURIComponent(query);
+    const payload = (await this.fetchJsonStrict(
+      `${base}/search/2/search/${encodedQuery}.json?${params.toString()}`,
+    )) as {
+      results?: Array<{
+        type?: string;
+        poi?: { name?: string };
+        position?: { lat?: number; lon?: number };
         address?: {
-          label?: string;
-          street?: string;
-          houseNumber?: string;
-          district?: string;
-          city?: string;
-          stateCode?: string;
-          state?: string;
+          streetName?: string;
+          streetNumber?: string;
+          municipalitySubdivision?: string;
+          municipality?: string;
+          countrySubdivisionCode?: string;
+          countrySubdivision?: string;
+          freeformAddress?: string;
         };
       }>;
     };
 
-    const items = Array.isArray(payload.items) ? payload.items : [];
+    const items = Array.isArray(payload.results) ? payload.results : [];
     const results: GeocodedPlace[] = [];
     for (const item of items) {
       const lat = Number(item.position?.lat);
-      const lng = Number(item.position?.lng);
+      const lng = Number(item.position?.lon);
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
       const addr = item.address ?? {};
-      const city = addr.city?.trim() || undefined;
-      const state = normalizeBrUf(addr.stateCode || addr.state);
-      const streetPart = [addr.street, addr.houseNumber].filter(Boolean).join(", ");
-      const zoneLabel = normalizeZone(
-        [streetPart || addr.district || item.title, city].filter(Boolean).join(", ") || query,
-      );
-      const label = (addr.label || item.title || zoneLabel).trim();
+      const city = addr.municipality?.trim() || undefined;
+      const state = normalizeBrUf(addr.countrySubdivisionCode || addr.countrySubdivision);
+      const streetPart = [addr.streetName, addr.streetNumber].filter(Boolean).join(", ");
+      const primary =
+        item.poi?.name?.trim() ||
+        streetPart ||
+        addr.municipalitySubdivision?.trim() ||
+        addr.freeformAddress?.trim();
+      const zoneLabel = normalizeZone([primary, city].filter(Boolean).join(", ") || query);
+      const rawLabel = item.poi?.name?.trim()
+        ? [item.poi.name.trim(), addr.freeformAddress?.trim()].filter(Boolean).join(" — ")
+        : addr.freeformAddress?.trim() || zoneLabel;
       results.push({
-        label,
+        label: rawLabel,
         zoneLabel,
         lat,
         lng,
         city,
         state,
-        source: "here-free",
+        source: "tomtom-free",
       });
     }
     return results.slice(0, limit);
@@ -1789,7 +1799,75 @@ export class GuardedRoutePreviewService {
       // Fall through cleanly
     }
 
-    // 2. Secondary No-Card Fallback: Geoapify Routing (ONLY if configured & allowed by guardrail)
+    // 2A. Secondary No-Card Fallback: TomTom Routing (with traffic) ONLY if OSRM failed & TomTom is active under guardrail
+    const tomtomGate = this.governor.tryConsumeCall("tomtom");
+    if (tomtomGate.allowed) {
+      try {
+        const cfg = this.governor.getProviderConfig("tomtom");
+        const apiKey = cfg.apiKey?.trim();
+        if (apiKey) {
+          const base = (cfg.routingBaseUrl || cfg.baseUrl || "https://api.tomtom.com").replace(
+            /\/+$/,
+            "",
+          );
+          const params = new URLSearchParams({
+            key: apiKey,
+            travelMode: "car",
+            traffic: "true",
+          });
+          const resp = await this.fetchImpl(
+            `${base}/routing/1/calculateRoute/${fromLat},${fromLng}:${toLat},${toLng}/json?${params.toString()}`,
+            {
+              headers: { Accept: "application/json" },
+              signal: AbortSignal.timeout(this.timeoutMs),
+            },
+          );
+          const text = await resp.text();
+          if (!resp.ok) {
+            this.governor.recordProviderFailure("tomtom", {
+              httpStatus: resp.status,
+              errorText: text,
+            });
+          } else {
+            const data = JSON.parse(text) as {
+              routes?: Array<{
+                summary?: { lengthInMeters?: number; travelTimeInSeconds?: number };
+                legs?: Array<{ points?: Array<{ latitude?: number; longitude?: number }> }>;
+              }>;
+            };
+            const first = data.routes?.[0];
+            const distM = first?.summary?.lengthInMeters;
+            const timeSec = first?.summary?.travelTimeInSeconds;
+            const pts = first?.legs?.[0]?.points ?? [];
+            const coordinates: Array<[number, number]> = pts
+              .filter(
+                (p): p is { latitude: number; longitude: number } =>
+                  typeof p.latitude === "number" && typeof p.longitude === "number",
+              )
+              .map((p) => [p.latitude, p.longitude]);
+
+            if (typeof distM === "number" && typeof timeSec === "number" && coordinates.length >= 2) {
+              this.governor.recordProviderSuccess("tomtom");
+              const result: Omit<RoutePreviewResult, "cached"> = {
+                ok: true,
+                provider: "tomtom-routing",
+                distanceKm: Number(Math.max(0.1, distM / 1000).toFixed(2)),
+                durationMin: Math.max(1, Math.round(timeSec / 60)),
+                coordinates,
+              };
+              this.governor.setCachedRoute(fromLat, fromLng, toLat, toLng, result);
+              return { ...result, cached: false };
+            }
+          }
+        }
+      } catch (err) {
+        this.governor.recordProviderFailure("tomtom", {
+          errorText: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    // 2B. Tertiary No-Card Fallback: Geoapify Routing (ONLY if configured & allowed by guardrail)
     const gate = this.governor.tryConsumeCall("geoapify");
     if (gate.allowed) {
       try {

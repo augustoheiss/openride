@@ -1176,7 +1176,10 @@
 
           if (res.ok && data.ok && Array.isArray(data.coordinates) && data.coordinates.length >= 2) {
             lastRouteCoordinates = data.coordinates;
-            const isRoadRoute = data.provider === "osrm" || data.provider === "geoapify-routing";
+            const isRoadRoute =
+              data.provider === "osrm" ||
+              data.provider === "tomtom-routing" ||
+              data.provider === "geoapify-routing";
             const line = L.polyline(data.coordinates, {
               color: "#38bdf8",
               weight: isRoadRoute ? 5 : 4,
@@ -1188,9 +1191,11 @@
             const providerTxt =
               data.provider === "osrm"
                 ? "Rota pelas ruas (OSRM)"
-                : data.provider === "geoapify-routing"
-                  ? "Rota pelas ruas (Geoapify Free)"
-                  : "Prévia direta";
+                : data.provider === "tomtom-routing"
+                  ? "Rota pelas ruas (TomTom c/ trânsito)"
+                  : data.provider === "geoapify-routing"
+                    ? "Rota pelas ruas (Geoapify Free)"
+                    : "Prévia direta";
             badge.innerHTML = `<strong style="color:var(--accent);">${providerTxt}:</strong> ${formatBrl(data.distanceKm)} km · ~${data.durationMin} min`;
             if (!userEditedPrice && Number.isFinite(data.distanceKm) && data.distanceKm > 0) {
               const suggestedBase = Math.max(15, Math.round((8 + data.distanceKm * 2.6 + data.durationMin * 0.45) / 5) * 5);

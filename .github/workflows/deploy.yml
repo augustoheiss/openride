@@ -173,7 +173,7 @@ jobs:
           VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
           OPENRIDE_REVIEWER_ALERT_EMAIL: ${{ secrets.OPENRIDE_REVIEWER_ALERT_EMAIL }}
           OPENRIDE_INVITE_CODE: ${{ secrets.OPENRIDE_INVITE_CODE }}
-          OPENRIDE_HERE_API_KEY: ${{ secrets.OPENRIDE_HERE_API_KEY }}
+          OPENRIDE_TOMTOM_API_KEY: ${{ secrets.OPENRIDE_TOMTOM_API_KEY }}
           OPENRIDE_GEOAPIFY_API_KEY: ${{ secrets.OPENRIDE_GEOAPIFY_API_KEY }}
           OPENRIDE_LOCATIONIQ_API_KEY: ${{ secrets.OPENRIDE_LOCATIONIQ_API_KEY }}
         run: |
@@ -228,7 +228,7 @@ jobs:
 
           REVIEWER_EMAIL_B64="${1:-}"
           INVITE_CODE_B64="${2:-}"
-          HERE_KEY_B64="${3:-}"
+          TOMTOM_KEY_B64="${3:-}"
           GEOAPIFY_KEY_B64="${4:-}"
           LOCATIONIQ_KEY_B64="${5:-}"
           if [ -f deploy/.env ]; then
@@ -269,7 +269,7 @@ jobs:
                 fi
               fi
             }
-            sync_optional_key "OPENRIDE_HERE_API_KEY" "${HERE_KEY_B64}"
+            sync_optional_key "OPENRIDE_TOMTOM_API_KEY" "${TOMTOM_KEY_B64}"
             sync_optional_key "OPENRIDE_GEOAPIFY_API_KEY" "${GEOAPIFY_KEY_B64}"
             sync_optional_key "OPENRIDE_LOCATIONIQ_API_KEY" "${LOCATIONIQ_KEY_B64}"
           fi
@@ -327,13 +327,13 @@ jobs:
 
           REVIEWER_EMAIL_B64="$(printf '%s' "${OPENRIDE_REVIEWER_ALERT_EMAIL:-}" | base64 | tr -d '\r\n')"
           INVITE_CODE_B64="$(printf '%s' "${OPENRIDE_INVITE_CODE:-}" | base64 | tr -d '\r\n')"
-          HERE_KEY_B64="$(printf '%s' "${OPENRIDE_HERE_API_KEY:-}" | base64 | tr -d '\r\n')"
+          TOMTOM_KEY_B64="$(printf '%s' "${OPENRIDE_TOMTOM_API_KEY:-}" | base64 | tr -d '\r\n')"
           GEOAPIFY_KEY_B64="$(printf '%s' "${OPENRIDE_GEOAPIFY_API_KEY:-}" | base64 | tr -d '\r\n')"
           LOCATIONIQ_KEY_B64="$(printf '%s' "${OPENRIDE_LOCATIONIQ_API_KEY:-}" | base64 | tr -d '\r\n')"
           SSH_EXIT=0
           for attempt in 1 2 3; do
             set +e
-            ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15 "${SSH_USER}@${VPS_HOST}" "bash -s -- '${REVIEWER_EMAIL_B64}' '${INVITE_CODE_B64}' '${HERE_KEY_B64}' '${GEOAPIFY_KEY_B64}' '${LOCATIONIQ_KEY_B64}'" < /tmp/openride-vps-deploy.sh
+            ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15 "${SSH_USER}@${VPS_HOST}" "bash -s -- '${REVIEWER_EMAIL_B64}' '${INVITE_CODE_B64}' '${TOMTOM_KEY_B64}' '${GEOAPIFY_KEY_B64}' '${LOCATIONIQ_KEY_B64}'" < /tmp/openride-vps-deploy.sh
             SSH_EXIT=$?
             set -e
             if [ "${SSH_EXIT}" -eq 0 ]; then

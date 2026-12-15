@@ -38,8 +38,8 @@ afterEach(async () => {
   }
 });
 
-describe("Onda 12 — Guardrail de Mapas Custo Zero (Sem Cartão: HERE -> Geoapify -> LocationIQ -> OSM Free)", () => {
-  it("prioritizes HERE -> Geoapify -> LocationIQ -> OSM Free, uses SQLite cache, locks on quota/402/429 with email alerts, never errors in prod, and requires explicit admin unlock", async () => {
+describe("Onda 12 — Guardrail de Mapas Custo Zero (Sem Cartão: TomTom -> Geoapify -> LocationIQ -> OSM Free)", () => {
+  it("prioritizes TomTom -> Geoapify -> LocationIQ -> OSM Free, uses SQLite cache, locks on quota/402/429 with email alerts, never errors in prod, and requires explicit admin unlock", async () => {
     const dataDir = makeTempDir("openride-wave12-maps-");
     const sentEmails: EmailAlertSendInput[] = [];
     const mockEmailNotifier: EmailAlertNotifierPort = {
@@ -58,22 +58,45 @@ describe("Onda 12 — Guardrail de Mapas Custo Zero (Sem Cartão: HERE -> Geoapi
     const mockFetch: typeof fetch = async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
 
-      if (url.includes("hereapi.com")) {
-        callLog.push({ provider: "here", url });
+      if (url.includes("api.tomtom.com/search/2/search")) {
+        callLog.push({ provider: "tomtom-search", url });
         return new Response(
           JSON.stringify({
-            items: [
+            results: [
               {
-                title: "Rua XV de Novembro, 123, Centro, Curitiba, PR",
-                position: { lat: -25.4301, lng: -49.2712 },
+                type: "Point Address",
+                position: { lat: -25.4301, lon: -49.2712 },
                 address: {
-                  label: "Rua XV de Novembro, 123, Centro, Curitiba - PR",
-                  street: "Rua XV de Novembro",
-                  houseNumber: "123",
-                  district: "Centro",
-                  city: "Curitiba",
-                  stateCode: "PR",
+                  streetName: "Rua XV de Novembro",
+                  streetNumber: "123",
+                  municipalitySubdivision: "Centro",
+                  municipality: "Curitiba",
+                  countrySubdivisionCode: "PR",
+                  freeformAddress: "Rua XV de Novembro, 123 - Centro, Curitiba - PR",
                 },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.includes("api.tomtom.com/routing/1/calculateRoute")) {
+        callLog.push({ provider: "tomtom-routing", url });
+        return new Response(
+          JSON.stringify({
+            routes: [
+              {
+                summary: { lengthInMeters: 5800, travelTimeInSeconds: 660 },
+                legs: [
+                  {
+                    points: [
+                      { latitude: -25.4301, longitude: -49.2712 },
+                      { latitude: -25.4362, longitude: -49.2804 },
+                      { latitude: -25.4422, longitude: -49.2896 },
+                    ],
+                  },
+                ],
               },
             ],
           }),
@@ -200,7 +223,7 @@ describe("Onda 12 — Guardrail de Mapas Custo Zero (Sem Cartão: HERE -> Geoapi
       osrmBaseUrl: "https://osrm-mock.local",
       geocoder: new OsmBrazilGeocoder({ offlineOnly: true }),
       mapsGuardrail: {
-        here: { apiKey: "here-free-no-card-key-123", dailyCap: 2, monthlyCap: 50 },
+        tomtom: { apiKey: "tomtom-eval-no-card-key-123", dailyCap: 2, monthlyCap: 50 },
         geoapify: { apiKey: "geoapify-free-no-card-key-123", dailyCap: 10, monthlyCap: 100 },
         locationiq: { apiKey: "locationiq-free-no-card-key-123", dailyCap: 10, monthlyCap: 100 },
         requireExplicitAdminUnlock: true,
@@ -233,45 +256,53 @@ describe("Onda 12 — Guardrail de Mapas Custo Zero (Sem Cartão: HERE -> Geoapi
     expect(initStatus.policy.googleMapsDisabledByPolicy).toBe(true);
     expect(initStatus.policy.zeroCreditCardPolicy).toBe(true);
     expect(initStatus.policy.requireExplicitAdminUnlock).toBe(true);
-    expect(initStatus.providers.map((p) => p.provider)).toEqual(["here", "geoapify", "locationiq"]);
+    expect(initStatus.providers.map((p) => p.provider)).toEqual(["tomtom", "geoapify", "locationiq"]);
 
-    // 2. First search uses Tier 1 (HERE) — consumes 1/2 daily calls
+    // 2. First search uses Tier 1 (TomTom) — consumes 1/2 daily calls
     const geo1 = await jsonBody<{
       places: Array<{ source: string; city?: string }>;
       providerUsed: string;
       cached: boolean;
       attribution: { text: string } | null;
     }>(await fetch(`${gw.url}/api/public/geocode?q=${encodeURIComponent("Rua XV de Novembro 123 Curitiba")}`));
-    expect(geo1.providerUsed).toBe("here");
+    expect(geo1.providerUsed).toBe("tomtom");
     expect(geo1.cached).toBe(false);
-    expect(geo1.places[0]?.source).toBe("here-free");
-    expect(geo1.attribution?.text).toContain("HERE");
-    expect(callLog.filter((c) => c.provider === "here").length).toBe(1);
+    expect(geo1.places[0]?.source).toBe("tomtom-free");
+    expect(geo1.attribution?.text).toContain("TomTom");
+    expect(callLog.filter((c) => c.provider === "tomtom-search").length).toBe(1);
 
     // 3. Repeat identical query -> served from persistent SQLite cache with ZERO external HTTP calls!
     const geo1Cached = await jsonBody<{ providerUsed: string; cached: boolean }>(
       await fetch(`${gw.url}/api/public/geocode?q=${encodeURIComponent("Rua XV de Novembro 123 Curitiba")}`),
     );
     expect(geo1Cached.cached).toBe(true);
-    expect(geo1Cached.providerUsed).toBe("here");
-    expect(callLog.filter((c) => c.provider === "here").length).toBe(1);
+    expect(geo1Cached.providerUsed).toBe("tomtom");
+    expect(callLog.filter((c) => c.provider === "tomtom-search").length).toBe(1);
 
     // 4. Direct lat,lng query -> handled by free local parser, ZERO external provider quota consumed!
     const directRes = await jsonBody<{ places: Array<{ source: string }>; providerUsed: string }>(
       await fetch(`${gw.url}/api/public/geocode?q=${encodeURIComponent("-25.4422, -49.2896")}`),
     );
     expect(directRes.places.length).toBe(1);
-    expect(callLog.filter((c) => c.provider === "here").length).toBe(1);
+    expect(callLog.filter((c) => c.provider === "tomtom-search").length).toBe(1);
 
-    // 5. Second unique query uses HERE (2/2 daily cap -> triggers 80%+ warning email!)
-    const geo2 = await jsonBody<{ providerUsed: string }>(
-      await fetch(`${gw.url}/api/public/geocode?q=${encodeURIComponent("Praca Tiradentes Curitiba")}`),
+    // 5. Route preview when OSRM fails (503) -> uses TomTom Routing (consumes 2/2 daily calls + triggers 80%+ warning!) and caches in SQLite
+    const route1 = await jsonBody<{ ok: boolean; provider: string; cached: boolean; distanceKm: number }>(
+      await fetch(`${gw.url}/api/public/route-preview?fromLat=-25.4301&fromLng=-49.2712&toLat=-25.4422&toLng=-49.2896`),
     );
-    expect(geo2.providerUsed).toBe("here");
-    expect(callLog.filter((c) => c.provider === "here").length).toBe(2);
+    expect(route1.ok).toBe(true);
+    expect(route1.provider).toBe("tomtom-routing");
+    expect(route1.cached).toBe(false);
+    expect(route1.distanceKm).toBe(5.8);
     expect(sentEmails.some((m) => m.subject.includes("80%"))).toBe(true);
 
-    // 6. Third unique query -> HERE hits 100% daily cap -> BLOCKED pre-flight (0 HTTP calls to HERE!),
+    const route1Cached = await jsonBody<{ ok: boolean; provider: string; cached: boolean }>(
+      await fetch(`${gw.url}/api/public/route-preview?fromLat=-25.4301&fromLng=-49.2712&toLat=-25.4422&toLng=-49.2896`),
+    );
+    expect(route1Cached.cached).toBe(true);
+    expect(callLog.filter((c) => c.provider === "tomtom-routing").length).toBe(1);
+
+    // 6. Next unique search -> TomTom hits 100% daily cap (2/2) -> BLOCKED pre-flight (0 HTTP calls to TomTom!),
     // sends clear block email, and seamlessly cascades to Tier 2 (Geoapify) with ZERO error!
     const geo3 = await jsonBody<{
       places: Array<{ source: string }>;
@@ -281,23 +312,16 @@ describe("Onda 12 — Guardrail de Mapas Custo Zero (Sem Cartão: HERE -> Geoapi
     expect(geo3.providerUsed).toBe("geoapify");
     expect(geo3.places[0]?.source).toBe("geoapify-free");
     expect(geo3.attribution?.text).toContain("Geoapify");
-    expect(callLog.filter((c) => c.provider === "here").length).toBe(2); // STILL 2 — never exceeded cap!
-    expect(sentEmails.some((m) => m.subject.includes("BLOQUEIO AUTOMÁTICO") && m.text.includes("HERE"))).toBe(true);
+    expect(callLog.filter((c) => c.provider.startsWith("tomtom")).length).toBe(2); // STILL 2 — never exceeded cap!
+    expect(sentEmails.some((m) => m.subject.includes("BLOQUEIO AUTOMÁTICO") && m.text.includes("TomTom"))).toBe(true);
 
-    // 7. Route preview when OSRM fails (503) -> seamlessly falls back to Geoapify Routing + caches in SQLite
-    const route1 = await jsonBody<{ ok: boolean; provider: string; cached: boolean; distanceKm: number }>(
-      await fetch(`${gw.url}/api/public/route-preview?fromLat=-25.4301&fromLng=-49.2712&toLat=-25.4422&toLng=-49.2896`),
+    // 7. Route preview for another pair while OSRM is down & TomTom locked -> falls back to Geoapify Routing!
+    const route2 = await jsonBody<{ ok: boolean; provider: string; distanceKm: number }>(
+      await fetch(`${gw.url}/api/public/route-preview?fromLat=-25.4301&fromLng=-49.2712&toLat=-25.5000&toLng=-49.2000`),
     );
-    expect(route1.ok).toBe(true);
-    expect(route1.provider).toBe("geoapify-routing");
-    expect(route1.cached).toBe(false);
-    expect(route1.distanceKm).toBe(6.4);
-
-    const route1Cached = await jsonBody<{ ok: boolean; provider: string; cached: boolean }>(
-      await fetch(`${gw.url}/api/public/route-preview?fromLat=-25.4301&fromLng=-49.2712&toLat=-25.4422&toLng=-49.2896`),
-    );
-    expect(route1Cached.cached).toBe(true);
-    expect(callLog.filter((c) => c.provider === "geoapify-routing").length).toBe(1);
+    expect(route2.ok).toBe(true);
+    expect(route2.provider).toBe("geoapify-routing");
+    expect(route2.distanceKm).toBe(6.4);
 
     // 8. Simulate sudden API plan change on Geoapify (HTTP 402 Payment Required) ->
     // IMMEDIATELY locks Geoapify as LOCKED_BILLING_OR_API_CHANGE, emails admin, cascades to Tier 3 (LocationIQ) with ZERO prod error!
@@ -334,20 +358,20 @@ describe("Onda 12 — Guardrail de Mapas Custo Zero (Sem Cartão: HERE -> Geoapi
       providers: Array<{ provider: string; status: string; lockedReason: string | null }>;
     }>(await fetch(`${gw.url}/api/admin/maps/status`, { headers: { Cookie: adminCookie } }));
     const byId = Object.fromEntries(statusAfterLocks.providers.map((p) => [p.provider, p]));
-    expect(byId.here?.status).toBe("LOCKED_QUOTA");
+    expect(byId.tomtom?.status).toBe("LOCKED_QUOTA");
     expect(byId.geoapify?.status).toBe("LOCKED_BILLING_OR_API_CHANGE");
     expect(byId.locationiq?.status).toBe("LOCKED_BILLING_OR_API_CHANGE");
 
     // 11. Admin unlock MUST require explicit permission (confirmExplicitPermission=true)
-    const denyUnlockRes = await fetch(`${gw.url}/api/admin/maps/providers/here/approve`, {
+    const denyUnlockRes = await fetch(`${gw.url}/api/admin/maps/providers/tomtom/approve`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Cookie: adminCookie },
       body: JSON.stringify({ confirmExplicitPermission: false, dailyCap: 10 }),
     });
     expect(denyUnlockRes.status).toBe(400);
 
-    // Explicit approval unlocks HERE with updated dailyCap=10 -> next unique search uses HERE again!
-    const okUnlockRes = await fetch(`${gw.url}/api/admin/maps/providers/here/approve`, {
+    // Explicit approval unlocks TomTom with updated dailyCap=10 -> next unique search uses TomTom again!
+    const okUnlockRes = await fetch(`${gw.url}/api/admin/maps/providers/tomtom/approve`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Cookie: adminCookie },
       body: JSON.stringify({ confirmExplicitPermission: true, dailyCap: 10, adminNote: "Cota gratuita validada" }),
@@ -357,7 +381,7 @@ describe("Onda 12 — Guardrail de Mapas Custo Zero (Sem Cartão: HERE -> Geoapi
     const geo7 = await jsonBody<{ providerUsed: string }>(
       await fetch(`${gw.url}/api/public/geocode?q=${encodeURIComponent("Rua Mateus Leme 500 Curitiba")}`),
     );
-    expect(geo7.providerUsed).toBe("here");
+    expect(geo7.providerUsed).toBe("tomtom");
 
     // 12. Global Free-Only Kill Switch immediately stops all external calls and keeps production 100% green!
     const killSwitchRes = await fetch(`${gw.url}/api/admin/maps/mode`, {
@@ -379,7 +403,7 @@ describe("Onda 12 — Guardrail de Mapas Custo Zero (Sem Cartão: HERE -> Geoapi
     );
     expect(geoFreeOnly.places.length).toBeGreaterThan(0);
     expect(geoFreeOnly.places[0]?.source).toBe("local-fallback");
-    expect(callLog.filter((c) => c.provider === "here").length).toBe(3); // unchanged!
+    expect(callLog.filter((c) => c.provider.startsWith("tomtom")).length).toBe(3); // unchanged!
     expect(callLog.length).toBe(callsBeforeFreeOnly);
 
     // Route preview falls back to Haversine cleanly when OSRM is down & global free-only is on

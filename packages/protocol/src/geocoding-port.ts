@@ -6,7 +6,7 @@ export interface GeocodedPlace {
   city?: string;
   state?: string;
   source:
-    | "here-free"
+    | "tomtom-free"
     | "geoapify-free"
     | "locationiq-free"
     | "nominatim-osm"

@@ -879,7 +879,7 @@ export async function startPilotGateway(
     (options.legalForum ?? process.env.OPENRIDE_LEGAL_FORUM ?? "").trim() ||
     "Foro do domicílio do consumidor (quando aplicável, Art. 101, I, CDC) ou foro competente conforme a legislação brasileira.";
 
-  // Wave 12: Zero-Card Maps Guardrail + SQLite Persistent Cache + 3-Tier Cascade (HERE -> Geoapify -> LocationIQ -> OSM Free)
+  // Wave 12: Zero-Card Maps Guardrail + SQLite Persistent Cache + 3-Tier Cascade (TomTom -> Geoapify -> LocationIQ -> OSM Free)
   // If tests explicitly inject options.geocoder without options.mapsGuardrail, keep external providers unconfigured so tests stay 100% offline.
   const effectiveMapsGuardrailCfg: MapsGuardrailConfig =
     options.mapsGuardrail !== undefined
@@ -3926,7 +3926,7 @@ export async function startPilotGateway(
     const rawProvider = String(req.params.provider ?? "").trim().toLowerCase();
     if (!(NO_CARD_MAPS_PROVIDERS_PRIORITY as readonly string[]).includes(rawProvider)) {
       return res.status(400).json({
-        error: "Provedor inválido. Provedores sem-cartão permitidos: here, geoapify, locationiq.",
+        error: "Provedor inválido. Provedores sem-cartão permitidos: tomtom, geoapify, locationiq.",
       });
     }
     const confirmExplicitPermission = req.body?.confirmExplicitPermission === true;
@@ -3957,7 +3957,7 @@ export async function startPilotGateway(
     const rawProvider = String(req.params.provider ?? "").trim().toLowerCase();
     if (!(NO_CARD_MAPS_PROVIDERS_PRIORITY as readonly string[]).includes(rawProvider)) {
       return res.status(400).json({
-        error: "Provedor inválido. Provedores sem-cartão permitidos: here, geoapify, locationiq.",
+        error: "Provedor inválido. Provedores sem-cartão permitidos: tomtom, geoapify, locationiq.",
       });
     }
     const reason = typeof req.body?.reason === "string" ? req.body.reason.slice(0, 200) : undefined;
