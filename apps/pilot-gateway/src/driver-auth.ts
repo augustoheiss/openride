@@ -54,6 +54,32 @@ export interface StoredDriverAccount {
   pixKey?: string;
 }
 
+export interface DriverAlertPreferences {
+  driverId: string;
+  whatsappE164?: string;
+  whatsappMasked?: string;
+  whatsappAlertsEnabled: boolean;
+  alertRadiusKm: number;
+  alertFromBaseWhenOffline: boolean;
+  minAlertCooldownSec: number;
+  updatedAtIso?: string;
+}
+
+export interface UpsertDriverAlertPrefsInput {
+  whatsappE164?: string | null;
+  whatsappAlertsEnabled: boolean;
+  alertRadiusKm: number;
+  alertFromBaseWhenOffline?: boolean;
+  minAlertCooldownSec?: number;
+}
+
+function maskPhoneE164(e164?: string): string | undefined {
+  if (!e164) return undefined;
+  const digits = e164.replace(/\D/g, "");
+  if (digits.length < 8) return "***";
+  return `+${digits.slice(0, 4)} •••••-${digits.slice(-4)}`;
+}
+
 function hashPassword(password: string): { salt: string; hash: string } {
   const salt = crypto.randomBytes(16).toString("hex");
   const hash = crypto.scryptSync(password, salt, 64).toString("hex");
@@ -327,6 +353,17 @@ export class DriverAuthService {
         token_hash TEXT PRIMARY KEY,
         created_at_iso TEXT NOT NULL,
         expires_at_iso TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS driver_alert_prefs (
+        driver_id TEXT PRIMARY KEY,
+        whatsapp_e164_enc TEXT,
+        whatsapp_alerts_enabled INTEGER NOT NULL DEFAULT 0,
+        alert_radius_km REAL NOT NULL DEFAULT 10,
+        alert_from_base_when_offline INTEGER NOT NULL DEFAULT 1,
+        min_alert_cooldown_sec INTEGER NOT NULL DEFAULT 60,
+        updated_at_iso TEXT NOT NULL,
+        FOREIGN KEY (driver_id) REFERENCES driver_accounts(driver_id) ON DELETE CASCADE
       );
 
       CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON driver_sessions (expires_at_iso);
@@ -826,6 +863,143 @@ export class DriverAuthService {
     if (!rawToken) return;
     const tokenHash = hashSessionToken(rawToken);
     this.db.prepare(`DELETE FROM reviewer_sessions WHERE token_hash = ?`).run(tokenHash);
+  }
+
+  // ------------------------------------------------------------------
+  // Driver WhatsApp Dispatch Alert Preferences (encrypted at rest!)
+  // ------------------------------------------------------------------
+  private decodeAlertPrefRow(row: {
+    driver_id: string;
+    whatsapp_e164_enc: string | null;
+    whatsapp_alerts_enabled: number;
+    alert_radius_km: number;
+    alert_from_base_when_offline: number;
+    min_alert_cooldown_sec: number;
+    updated_at_iso: string;
+  }): DriverAlertPreferences {
+    const plainPhone =
+      row.whatsapp_e164_enc && this.tokenEncryptionKey
+        ? decryptSecretToken(row.whatsapp_e164_enc, this.tokenEncryptionKey)
+        : (row.whatsapp_e164_enc ?? undefined);
+    return {
+      driverId: row.driver_id,
+      whatsappE164: plainPhone || undefined,
+      whatsappMasked: maskPhoneE164(plainPhone || undefined),
+      whatsappAlertsEnabled: row.whatsapp_alerts_enabled === 1,
+      alertRadiusKm: Number(row.alert_radius_km) || 10,
+      alertFromBaseWhenOffline: row.alert_from_base_when_offline === 1,
+      minAlertCooldownSec: Number.isFinite(Number(row.min_alert_cooldown_sec))
+        ? Math.max(0, Number(row.min_alert_cooldown_sec))
+        : 60,
+      updatedAtIso: row.updated_at_iso,
+    };
+  }
+
+  getDriverAlertPrefs(driverId: string): DriverAlertPreferences {
+    const row = this.db
+      .prepare(
+        `SELECT driver_id, whatsapp_e164_enc, whatsapp_alerts_enabled, alert_radius_km,
+                alert_from_base_when_offline, min_alert_cooldown_sec, updated_at_iso
+         FROM driver_alert_prefs WHERE driver_id = ?`,
+      )
+      .get(driverId) as
+      | {
+          driver_id: string;
+          whatsapp_e164_enc: string | null;
+          whatsapp_alerts_enabled: number;
+          alert_radius_km: number;
+          alert_from_base_when_offline: number;
+          min_alert_cooldown_sec: number;
+          updated_at_iso: string;
+        }
+      | undefined;
+
+    if (!row) {
+      return {
+        driverId,
+        whatsappAlertsEnabled: false,
+        alertRadiusKm: 10,
+        alertFromBaseWhenOffline: true,
+        minAlertCooldownSec: 60,
+      };
+    }
+    return this.decodeAlertPrefRow(row);
+  }
+
+  upsertDriverAlertPrefs(
+    driverId: string,
+    input: UpsertDriverAlertPrefsInput,
+    nowIso: string = new Date().toISOString(),
+  ): DriverAlertPreferences {
+    const existing = this.getDriverAlertPrefs(driverId);
+    const nextPhone =
+      input.whatsappE164 === undefined
+        ? existing.whatsappE164
+        : input.whatsappE164 === null || input.whatsappE164.trim() === ""
+          ? undefined
+          : input.whatsappE164.trim();
+
+    const storedPhone = nextPhone
+      ? this.tokenEncryptionKey
+        ? encryptSecretToken(nextPhone, this.tokenEncryptionKey)
+        : nextPhone
+      : null;
+
+    const clampedRadiusKm = Math.max(1, Math.min(80, Number(input.alertRadiusKm) || 10));
+    const fromBase = input.alertFromBaseWhenOffline ?? existing.alertFromBaseWhenOffline;
+    const cooldownSec = Math.max(
+      0,
+      Math.min(3600, Math.round(input.minAlertCooldownSec ?? existing.minAlertCooldownSec)),
+    );
+
+    this.db
+      .prepare(
+        `INSERT INTO driver_alert_prefs (
+           driver_id, whatsapp_e164_enc, whatsapp_alerts_enabled, alert_radius_km,
+           alert_from_base_when_offline, min_alert_cooldown_sec, updated_at_iso
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(driver_id) DO UPDATE SET
+           whatsapp_e164_enc = excluded.whatsapp_e164_enc,
+           whatsapp_alerts_enabled = excluded.whatsapp_alerts_enabled,
+           alert_radius_km = excluded.alert_radius_km,
+           alert_from_base_when_offline = excluded.alert_from_base_when_offline,
+           min_alert_cooldown_sec = excluded.min_alert_cooldown_sec,
+           updated_at_iso = excluded.updated_at_iso`,
+      )
+      .run(
+        driverId,
+        storedPhone,
+        input.whatsappAlertsEnabled && Boolean(nextPhone) ? 1 : 0,
+        clampedRadiusKm,
+        fromBase ? 1 : 0,
+        cooldownSec,
+        nowIso,
+      );
+
+    return this.getDriverAlertPrefs(driverId);
+  }
+
+  listAlertEnabledDrivers(): DriverAlertPreferences[] {
+    const rows = this.db
+      .prepare(
+        `SELECT driver_id, whatsapp_e164_enc, whatsapp_alerts_enabled, alert_radius_km,
+                alert_from_base_when_offline, min_alert_cooldown_sec, updated_at_iso
+         FROM driver_alert_prefs
+         WHERE whatsapp_alerts_enabled = 1 AND whatsapp_e164_enc IS NOT NULL`,
+      )
+      .all() as Array<{
+      driver_id: string;
+      whatsapp_e164_enc: string | null;
+      whatsapp_alerts_enabled: number;
+      alert_radius_km: number;
+      alert_from_base_when_offline: number;
+      min_alert_cooldown_sec: number;
+      updated_at_iso: string;
+    }>;
+
+    return rows
+      .map((r) => this.decodeAlertPrefRow(r))
+      .filter((p) => Boolean(p.whatsappE164 && p.whatsappAlertsEnabled));
   }
 
   close(): void {

@@ -199,6 +199,39 @@
         <div id="driverGpsMap"></div>
       </section>
 
+      <section class="card hidden" id="whatsappAlertsCard">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <h2 style="margin:0;">📲 Alertas Automáticos no WhatsApp (Viagens Avulsas)</h2>
+          <span class="pill demo" id="waProviderPill">Configurando...</span>
+        </div>
+        <p class="muted" style="margin:8px 0 10px;">
+          Receba aviso no seu WhatsApp sempre que um passageiro solicitar uma viagem avulsa dentro do seu raio (e também a confirmação com os <strong>2 links do Google Maps</strong> ao aceitar e quando o Pix confirmar). Se você já estiver em viagem no OpenRide, calculamos o raio a partir do <strong>ponto final onde vai entregar o passageiro atual</strong>.
+        </p>
+        <div class="grid-2">
+          <div>
+            <label for="waAlertPhone">Seu WhatsApp com DDD (cifrado em AES-256-GCM · nunca público)</label>
+            <input id="waAlertPhone" placeholder="Ex.: (11) 99999-8888" autocomplete="tel" />
+          </div>
+          <div>
+            <label for="waAlertRadiusKm">Raio máximo para receber alertas (km)</label>
+            <input id="waAlertRadiusKm" type="number" min="1" max="80" step="1" value="10" />
+          </div>
+        </div>
+        <label class="check-row">
+          <input id="waAlertsEnabled" type="checkbox" />
+          <span>Ativar envio automático de alertas de viagens avulsas e confirmações no meu WhatsApp</span>
+        </label>
+        <label class="check-row">
+          <input id="waAlertFromBase" type="checkbox" checked />
+          <span>Quando eu estiver sem GPS aberto, calcular o raio a partir da minha região base cadastrada</span>
+        </label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+          <button type="button" class="green small" onclick="saveWhatsAppAlertPrefs()">Salvar Preferências de Alerta</button>
+          <button type="button" class="secondary small" onclick="sendWhatsAppAlertTest()">Enviar Teste no Meu WhatsApp</button>
+        </div>
+        <div id="waAlertMsg" class="muted" style="margin-top:8px;"></div>
+      </section>
+
       <section class="card hidden" id="alertsCard">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
           <h2 style="margin:0;">Central de Notificações Ao Vivo (SSE Privado)</h2>
@@ -433,6 +466,7 @@
         document.getElementById("driverHeaderCard").classList.add("hidden");
         document.getElementById("kycCard").classList.add("hidden");
         document.getElementById("liveGpsCard").classList.add("hidden");
+        document.getElementById("whatsappAlertsCard").classList.add("hidden");
         document.getElementById("alertsCard").classList.add("hidden");
         document.getElementById("peersCard").classList.add("hidden");
         document.getElementById("pixCard").classList.add("hidden");
@@ -463,7 +497,11 @@
 
         if (authMode === "cookie") {
           document.getElementById("liveGpsCard").classList.remove("hidden");
+          document.getElementById("whatsappAlertsCard").classList.remove("hidden");
           document.getElementById("pixCard").classList.remove("hidden");
+          if (data.alertPrefs) {
+            renderWhatsAppAlertPrefs(data.alertPrefs, data.whatsappProvider);
+          }
           if (data.agentActive) {
             document.getElementById("peersCard").classList.remove("hidden");
             document.getElementById("openRequestsCard").classList.remove("hidden");
@@ -502,6 +540,7 @@
         } else {
           document.getElementById("kycCard").classList.add("hidden");
           document.getElementById("liveGpsCard").classList.add("hidden");
+          document.getElementById("whatsappAlertsCard").classList.add("hidden");
           document.getElementById("peersCard").classList.add("hidden");
           document.getElementById("pixCard").classList.add("hidden");
           document.getElementById("openRequestsCard").classList.add("hidden");
@@ -586,6 +625,14 @@
               const contactMeta = rawContact
                 ? `<div style="font-size:0.82rem;margin-top:3px;color:var(--green);">Contato do passageiro: <strong>${escapeHtml(rawContact)}</strong>${contactDigits.length >= 10 ? ` · <a href="https://wa.me/${escapeHtml(contactDigits)}" target="_blank" rel="noopener">Abrir WhatsApp ↗</a>` : ""}</div>`
                 : "";
+              const navLinks = trk?.navigationLinks;
+              const mapsLinksMeta =
+                !isManual && navLinks
+                  ? `<div class="or-maps-links-row">
+                      <a class="or-maps-link-btn" href="${escapeHtml(navLinks.pickupNavigationUrl)}" target="_blank" rel="noopener">📍 Ir até Embarque / GPS (Maps ↗)</a>
+                      <a class="or-maps-link-btn primary-route" href="${escapeHtml(navLinks.fullRouteUrl)}" target="_blank" rel="noopener">🗺️ Rota Completa A → B (Maps ↗)</a>
+                    </div>`
+                  : "";
 
               const boardingBadge =
                 !isManual && s.bookingId
@@ -617,7 +664,7 @@
               }
 
               return `<div class="slot">
-                <div>${badge}${boardingBadge} · ${escapeHtml(s.startAtIso)} → ${escapeHtml(s.endAtIso)} · <code>${escapeHtml(s.bookingId || s.slotId)}</code> (${escapeHtml(s.passengerId)})${payMeta}${routeMeta}${contactMeta}</div>
+                <div>${badge}${boardingBadge} · ${escapeHtml(s.startAtIso)} → ${escapeHtml(s.endAtIso)} · <code>${escapeHtml(s.bookingId || s.slotId)}</code> (${escapeHtml(s.passengerId)})${payMeta}${routeMeta}${contactMeta}${mapsLinksMeta}</div>
                 ${actionsHtml}
               </div>`;
             })
@@ -897,6 +944,18 @@
       }
 
       async function cancelDriverBooking(bookingId) {
+        const confirmed = window.openrideConfirmModal
+          ? await window.openrideConfirmModal({
+              title: "Confirmar cancelamento da corrida",
+              message:
+                `Tem certeza que deseja cancelar a corrida ${bookingId}? O passageiro será avisado e, caso exista pagamento antecipado via API Pix, o estorno de 100% será disparado automaticamente.`,
+              confirmLabel: "Sim, cancelar corrida",
+              cancelLabel: "Voltar e manter corrida",
+              danger: true,
+            })
+          : window.confirm(`Tem certeza que deseja cancelar a corrida ${bookingId}?`);
+        if (!confirmed) return;
+
         const msg = document.getElementById("bookingActionMsg");
         const res = await fetch(`/api/me/bookings/${encodeURIComponent(bookingId)}/cancel`, {
           method: "POST",
@@ -1351,24 +1410,102 @@
         await loadDashboard();
       }
 
+      function renderWhatsAppAlertPrefs(prefs, provider) {
+        const phoneInput = document.getElementById("waAlertPhone");
+        const radiusInput = document.getElementById("waAlertRadiusKm");
+        const enabledCheck = document.getElementById("waAlertsEnabled");
+        const fromBaseCheck = document.getElementById("waAlertFromBase");
+        const pill = document.getElementById("waProviderPill");
+        if (phoneInput && prefs.whatsappE164 && !phoneInput.value) {
+          phoneInput.value = prefs.whatsappE164;
+        }
+        if (radiusInput) radiusInput.value = String(prefs.alertRadiusKm ?? 10);
+        if (enabledCheck) enabledCheck.checked = Boolean(prefs.whatsappAlertsEnabled);
+        if (fromBaseCheck) fromBaseCheck.checked = prefs.alertFromBaseWhenOffline !== false;
+        if (pill) {
+          if (provider === "meta_cloud") {
+            pill.className = "pill";
+            pill.textContent = "WhatsApp Oficial (Meta Cloud API)";
+          } else if (provider === "evolution_api") {
+            pill.className = "pill";
+            pill.textContent = "WhatsApp Ativo (Evolution API)";
+          } else {
+            pill.className = "pill demo";
+            pill.textContent = "WhatsApp aguardando .env no servidor";
+          }
+        }
+      }
+
+      async function saveWhatsAppAlertPrefs() {
+        const msg = document.getElementById("waAlertMsg");
+        msg.className = "muted";
+        msg.textContent = "Salvando preferências de alerta...";
+        const res = await fetch("/api/me/alerts", {
+          method: "PUT",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            whatsapp: document.getElementById("waAlertPhone").value.trim(),
+            alertRadiusKm: Number(document.getElementById("waAlertRadiusKm").value || 10),
+            whatsappAlertsEnabled: document.getElementById("waAlertsEnabled").checked,
+            alertFromBaseWhenOffline: document.getElementById("waAlertFromBase").checked,
+          }),
+        });
+        const data = await res.json();
+        if (res.ok && data.prefs) {
+          renderWhatsAppAlertPrefs(data.prefs, data.whatsappProvider);
+          msg.innerHTML = `<span class="ok">Preferências salvas! Raio de ${escapeHtml(data.prefs.alertRadiusKm)} km${data.prefs.whatsappAlertsEnabled ? ` · alertas ativos (${escapeHtml(data.prefs.whatsappMasked || "")})` : " · alertas pausados"}.</span>`;
+          if (window.openrideToast) window.openrideToast("Preferências de WhatsApp salvas!", "success");
+          await loadOpenRequests();
+        } else {
+          msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Erro ao salvar preferências.")}</span>`;
+        }
+      }
+
+      async function sendWhatsAppAlertTest() {
+        const msg = document.getElementById("waAlertMsg");
+        msg.className = "muted";
+        msg.textContent = "Enviando mensagem de teste no seu WhatsApp...";
+        const res = await fetch("/api/me/alerts/test", {
+          method: "POST",
+          credentials: "same-origin",
+        });
+        const data = await res.json();
+        msg.innerHTML = res.ok
+          ? `<span class="ok">Mensagem de teste enviada via ${escapeHtml(data.provider)}! Confira seu WhatsApp.</span>`
+          : `<span class="err">${escapeHtml(data.error || "Não foi possível enviar teste.")}</span>`;
+      }
+
       async function loadOpenRequests() {
         if (authMode !== "cookie") return;
         const list = document.getElementById("openRequestsList");
         if (!list) return;
+        const highlightedReqId = new URLSearchParams(location.search).get("request");
         try {
           const res = await fetch("/api/me/open-requests", { credentials: "same-origin" });
           if (!res.ok) return;
           const data = await res.json();
           const items = data.openRequests || [];
           if (items.length === 0) {
-            list.innerHTML = "Nenhum pedido aberto no momento.";
+            list.innerHTML = highlightedReqId
+              ? "Nenhum pedido aberto no momento (o pedido do link pode já ter sido aceito por outro motorista)."
+              : "Nenhum pedido aberto no momento.";
             return;
           }
+          const anchorSourceLabels = {
+            active_ride_dropoff: "ponto final da sua corrida atual",
+            live_gps: "seu GPS atual",
+            base_location: "sua região base",
+          };
           list.innerHTML = items
             .map((r) => {
               const minBrl = (r.minPriceCents / 100).toFixed(2);
               const maxBrl = (r.maxPriceCents / 100).toFixed(2);
               const floorBrl = (r.driverMinFloorCents / 100).toFixed(2).replace(".", ",");
+              const anchorDesc = anchorSourceLabels[r.anchorSource] || "sua posição";
+              const radiusPill = r.withinAlertRadius
+                ? `<span class="pill" style="font-size:0.72rem;">✓ No seu raio (${r.deadheadKm.toFixed(1).replace(".", ",")} km de ${escapeHtml(anchorDesc)})</span>`
+                : `<span class="pill demo" style="font-size:0.72rem;">${r.deadheadKm.toFixed(1).replace(".", ",")} km de ${escapeHtml(anchorDesc)}</span>`;
               const marginBadge = r.belowFloor
                 ? `<div style="margin-top:4px;color:var(--amber);font-size:0.82rem;font-weight:600;">⚠ ${escapeHtml(r.floorWarning || `Abaixo do seu piso estimado (R$ ${floorBrl}) — você decide se aceita.`)}</div>`
                 : `<div style="margin-top:4px;color:var(--green);font-size:0.82rem;font-weight:600;">✓ Dentro do seu piso (piso estimado R$ ${floorBrl})</div>`;
@@ -1376,15 +1513,22 @@
                 ? `<div style="margin-top:4px;color:var(--err, #f87171);font-size:0.82rem;font-weight:600;">⚠ Conflito com um horário já ocupado na sua agenda.</div>`
                 : "";
               const reqIdEsc = escapeHtml(r.requestId);
+              const isHighlighted = highlightedReqId && r.requestId === highlightedReqId;
+              const highlightStyle = isHighlighted
+                ? "border:2px solid var(--green);box-shadow:0 0 0 3px rgba(52,211,153,0.22);"
+                : "";
               return `
-                <div class="slot" style="flex-direction:column;align-items:stretch;gap:8px;">
+                <div class="slot" id="openReq-${reqIdEsc}" style="flex-direction:column;align-items:stretch;gap:8px;${highlightStyle}">
                   <div>
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                       <strong>${escapeHtml(r.pickup.zoneLabel)} → ${escapeHtml(r.dropoff.zoneLabel)}</strong>
-                      <span class="pill">R$ ${escapeHtml(minBrl.replace(".", ","))} – R$ ${escapeHtml(maxBrl.replace(".", ","))}</span>
+                      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                        ${radiusPill}
+                        <span class="pill">R$ ${escapeHtml(minBrl.replace(".", ","))} – R$ ${escapeHtml(maxBrl.replace(".", ","))}</span>
+                      </div>
                     </div>
                     <div class="muted" style="font-size:0.82rem;margin-top:3px;">
-                      Passageiro: <strong>${escapeHtml(r.passengerName)}</strong> · ${r.estimatedDistanceKm.toFixed(2).replace(".", ",")} km · ~${r.estimatedDurationMin} min · Deslocamento até embarque: ${r.deadheadKm.toFixed(1).replace(".", ",")} km · ${escapeHtml(new Date(r.scheduledAtIso).toLocaleString("pt-BR"))}
+                      Passageiro: <strong>${escapeHtml(r.passengerName)}</strong> · ${r.estimatedDistanceKm.toFixed(2).replace(".", ",")} km · ~${r.estimatedDurationMin} min · ${escapeHtml(new Date(r.scheduledAtIso).toLocaleString("pt-BR"))}
                     </div>
                     ${r.notes ? `<div class="muted" style="font-size:0.81rem;margin-top:2px;">Obs.: ${escapeHtml(r.notes)}</div>` : ""}
                     ${marginBadge}
@@ -1399,6 +1543,10 @@
               `;
             })
             .join("");
+          if (highlightedReqId) {
+            const target = document.getElementById(`openReq-${highlightedReqId}`);
+            if (target) target.scrollIntoView({ behavior: "smooth", block: "center" });
+          }
         } catch {
           // ignore transient fetch errors
         }
@@ -1422,7 +1570,13 @@
         const data = await res.json();
         if (res.ok && data.ok) {
           const contactNote = data.passengerContact ? ` · Contato: ${escapeHtml(data.passengerContact)}` : "";
-          msg.innerHTML = `<span class="ok">Corrida ${escapeHtml(data.bookingId)} aceita (Embarque ${escapeHtml(data.boardingCode)}) por R$ ${(data.acceptedFareCents / 100).toFixed(2).replace(".", ",")}${contactNote}</span>`;
+          const navHtml = data.navigationLinks
+            ? `<div class="or-maps-links-row">
+                <a class="or-maps-link-btn" href="${escapeHtml(data.navigationLinks.pickupNavigationUrl)}" target="_blank" rel="noopener">📍 Ir até Embarque / GPS (Maps ↗)</a>
+                <a class="or-maps-link-btn primary-route" href="${escapeHtml(data.navigationLinks.fullRouteUrl)}" target="_blank" rel="noopener">🗺️ Rota Completa A → B (Maps ↗)</a>
+              </div>`
+            : "";
+          msg.innerHTML = `<span class="ok">Corrida ${escapeHtml(data.bookingId)} aceita (Embarque ${escapeHtml(data.boardingCode)}) por R$ ${(data.acceptedFareCents / 100).toFixed(2).replace(".", ",")}${contactNote}</span>${navHtml}`;
           if (window.openrideToast) window.openrideToast(`Corrida aceita! Embarque ${data.boardingCode}`, "success");
           await loadDashboard();
         } else {

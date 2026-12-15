@@ -58,12 +58,57 @@ describe("Onda 3.5 — Modo Real, Auth Individual (Cookie HttpOnly), Isolamento 
     const snap = (await snapRes.json()) as {
       mode: string;
       simulatorRunning: boolean;
+      corridors: unknown[];
       totals: { activeVehicles: number; totalPassesToday: number };
     };
     expect(snap.mode).toBe("real");
     expect(snap.simulatorRunning).toBe(false);
+    expect(snap.corridors).toEqual([]);
     expect(snap.totals.activeVehicles).toBe(0);
     expect(snap.totals.totalPassesToday).toBe(0);
+
+    // Dynamic H3 road X-Ray starts honestly as sem_dados and updates after live ping
+    const beforeIntel = (await (
+      await fetch(`${gw.url}/api/telemetry/point?lat=-23.5614&lng=-46.6559&radiusRings=3`)
+    ).json()) as {
+      nearbyVehiclesInH3Disk: number;
+      passedTodayInH3Disk: number;
+      avgSpeedKmhInH3Disk: number | null;
+      trafficLevel: string;
+      corridor: unknown;
+    };
+    expect(beforeIntel.trafficLevel).toBe("sem_dados");
+    expect(beforeIntel.avgSpeedKmhInH3Disk).toBeNull();
+    expect(beforeIntel.corridor).toBeNull();
+
+    const pingRes = await fetch(`${gw.url}/api/telemetry/ping`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ephemeralId: "eph-real-sp-check",
+        lat: -23.5614,
+        lng: -46.6559,
+        speedKmh: 42,
+        headingDeg: 90,
+        status: "available",
+      }),
+    });
+    expect(pingRes.status).toBe(200);
+
+    const afterIntel = (await (
+      await fetch(`${gw.url}/api/telemetry/point?lat=-23.5614&lng=-46.6559&radiusRings=3`)
+    ).json()) as {
+      nearbyVehiclesInH3Disk: number;
+      passedTodayInH3Disk: number;
+      avgSpeedKmhInH3Disk: number | null;
+      trafficLevel: string;
+      corridor: unknown;
+    };
+    expect(afterIntel.nearbyVehiclesInH3Disk).toBe(1);
+    expect(afterIntel.passedTodayInH3Disk).toBe(1);
+    expect(afterIntel.avgSpeedKmhInH3Disk).toBe(42);
+    expect(afterIntel.trafficLevel).toBe("fluido");
+    expect(afterIntel.corridor).toBeNull();
 
     const toggleRes = await fetch(`${gw.url}/api/telemetry/sim/toggle`, { method: "POST" });
     expect(toggleRes.status).toBe(403);

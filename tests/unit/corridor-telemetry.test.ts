@@ -121,4 +121,55 @@ describe("Onda 3 Fatia 3.0 — @openride/telemetry (Uber H3 + Road Corridor Inte
     expect(intel.corridor?.activeNow).toBeGreaterThanOrEqual(1);
     expect(intel.nearbyVehiclesInH3Disk).toBeGreaterThanOrEqual(1);
   });
+
+  it("supports corridor-free real mode with H3 daily pass aggregation across any Brazilian road", () => {
+    const engine = new TelemetryEngine({
+      dbPath: ":memory:",
+      corridors: [],
+      pingTtlMs: 60_000,
+      passDedupWindowMs: 600_000,
+    });
+    engines.push(engine);
+    const now = Date.parse("2026-12-15T14:00:00Z");
+
+    const emptySnap = engine.getSnapshot(now);
+    expect(emptySnap.corridors).toEqual([]);
+    expect(emptySnap.totals.totalPassesToday).toBe(0);
+
+    const emptyIntel = engine.queryPointIntelligence({ lat: -23.5614, lng: -46.6559 }, undefined, 3, now);
+    expect(emptyIntel.nearbyVehiclesInH3Disk).toBe(0);
+    expect(emptyIntel.passedTodayInH3Disk).toBe(0);
+    expect(emptyIntel.avgSpeedKmhInH3Disk).toBeNull();
+    expect(emptyIntel.trafficLevel).toBe("sem_dados");
+    expect(emptyIntel.corridor).toBeNull();
+
+    // Two rapid pings from same car on Av. Paulista count as 1 pass today (dedup!)
+    engine.ingestPing(
+      { ephemeralId: "eph-sp-1", lat: -23.5614, lng: -46.6559, speedKmh: 34, headingDeg: 90, status: "available" },
+      now,
+    );
+    engine.ingestPing(
+      { ephemeralId: "eph-sp-1", lat: -23.5614, lng: -46.6559, speedKmh: 34, headingDeg: 90, status: "available" },
+      now + 15_000,
+    );
+
+    const snap = engine.getSnapshot(now + 20_000);
+    expect(snap.corridors).toEqual([]);
+    expect(snap.totals.totalPassesToday).toBe(1);
+
+    const spIntel = engine.queryPointIntelligence({ lat: -23.5614, lng: -46.6559 }, undefined, 3, now + 20_000);
+    expect(spIntel.nearbyVehiclesInH3Disk).toBe(1);
+    expect(spIntel.availableVehiclesInH3Disk).toBe(1);
+    expect(spIntel.passedTodayInH3Disk).toBe(1);
+    expect(spIntel.avgSpeedKmhInH3Disk).toBe(34);
+    expect(spIntel.trafficLevel).toBe("moderado");
+    expect(spIntel.corridor).toBeNull();
+
+    // Far away location still reports sem_dados honestly
+    const farIntel = engine.queryPointIntelligence({ lat: -15.7939, lng: -47.8828 }, undefined, 3, now + 20_000);
+    expect(farIntel.nearbyVehiclesInH3Disk).toBe(0);
+    expect(farIntel.passedTodayInH3Disk).toBe(0);
+    expect(farIntel.avgSpeedKmhInH3Disk).toBeNull();
+    expect(farIntel.trafficLevel).toBe("sem_dados");
+  });
 });

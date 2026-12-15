@@ -1723,6 +1723,63 @@ dialog.or-dialog::backdrop {
   border-color: rgba(239, 68, 68, 0.5);
 }
 
+.or-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.or-confirm-actions button {
+  width: auto;
+  margin: 0;
+  min-width: 130px;
+}
+
+.or-maps-links-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.or-maps-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--accent);
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.or-maps-link-btn:hover {
+  border-color: var(--accent);
+  text-decoration: none;
+}
+
+.or-maps-link-btn.primary-route {
+  border-color: rgba(52, 211, 153, 0.45);
+  color: var(--green);
+}
+
+@media (max-width: 640px) {
+  .kpi-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+  }
+  .kpi-bar .kpi {
+    padding: 9px 10px !important;
+  }
+  .kpi-bar .kpi .val {
+    font-size: 1.1rem !important;
+  }
+}
+
 @keyframes or-toast-in {
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }

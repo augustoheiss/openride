@@ -79,6 +79,22 @@ export interface H3CellTelemetrySummary {
   demandSupplyRatio: number;
 }
 
+export interface PointRoadIntelligence {
+  h3Cell: string;
+  dayKey: string;
+  radiusRings: number;
+  approxRadiusMeters: number;
+  nearbyVehiclesInH3Disk: number;
+  availableVehiclesInH3Disk: number;
+  onTripVehiclesInH3Disk: number;
+  passedTodayInH3Disk: number;
+  avgSpeedKmhInH3Disk: number | null;
+  demandLastHourInH3Disk: number;
+  trafficLevel: "sem_dados" | "fluido" | "moderado" | "lento";
+  corridor: CorridorTelemetrySummary | null;
+  directionLabel: string | null;
+}
+
 export interface TelemetrySnapshot {
   generatedAtIso: string;
   dayKey: string;
@@ -181,6 +197,23 @@ export class TelemetryEngine {
         quote_count INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (hour_key, h3_cell)
       );
+
+      CREATE TABLE IF NOT EXISTS h3_daily_stats (
+        day_key TEXT NOT NULL,
+        h3_cell TEXT NOT NULL,
+        passed_count INTEGER NOT NULL DEFAULT 0,
+        speed_sum REAL NOT NULL DEFAULT 0,
+        speed_samples INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (day_key, h3_cell)
+      );
+
+      CREATE TABLE IF NOT EXISTS h3_passes_dedup (
+        day_key TEXT NOT NULL,
+        h3_cell TEXT NOT NULL,
+        ephemeral_id TEXT NOT NULL,
+        last_counted_ms INTEGER NOT NULL,
+        PRIMARY KEY (day_key, h3_cell, ephemeral_id)
+      );
     `);
   }
 
@@ -228,12 +261,45 @@ export class TelemetryEngine {
       expiresAtMs: nowMs + this.pingTtlMs,
     });
 
-    if (match) {
-      const dayKey = getBrtDayKey(nowMs);
-      const corridorId = match.corridor.id;
+    const dayKey = getBrtDayKey(nowMs);
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const h3Dedup = this.db
+        .prepare(
+          `SELECT last_counted_ms FROM h3_passes_dedup
+           WHERE day_key = ? AND h3_cell = ? AND ephemeral_id = ?`,
+        )
+        .get(dayKey, h3Cell, ping.ephemeralId) as { last_counted_ms: number } | undefined;
 
-      this.db.exec("BEGIN IMMEDIATE;");
-      try {
+      const shouldIncrementH3Pass =
+        !h3Dedup || nowMs - h3Dedup.last_counted_ms >= this.passDedupWindowMs;
+
+      if (shouldIncrementH3Pass) {
+        this.db
+          .prepare(
+            `INSERT INTO h3_passes_dedup (day_key, h3_cell, ephemeral_id, last_counted_ms)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(day_key, h3_cell, ephemeral_id)
+             DO UPDATE SET last_counted_ms = excluded.last_counted_ms`,
+          )
+          .run(dayKey, h3Cell, ping.ephemeralId, nowMs);
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO h3_daily_stats (day_key, h3_cell, passed_count, speed_sum, speed_samples)
+           VALUES (?, ?, ?, ?, 1)
+           ON CONFLICT(day_key, h3_cell)
+           DO UPDATE SET
+             passed_count = passed_count + ?,
+             speed_sum = speed_sum + excluded.speed_sum,
+             speed_samples = speed_samples + 1`,
+        )
+        .run(dayKey, h3Cell, shouldIncrementH3Pass ? 1 : 0, ping.speedKmh, shouldIncrementH3Pass ? 1 : 0);
+
+      if (match) {
+        const corridorId = match.corridor.id;
+
         const dedup = this.db
           .prepare(
             `SELECT last_counted_ms FROM corridor_passes_dedup
@@ -266,12 +332,12 @@ export class TelemetryEngine {
                speed_samples = speed_samples + 1`,
           )
           .run(dayKey, corridorId, shouldIncrementPass ? 1 : 0, ping.speedKmh, shouldIncrementPass ? 1 : 0);
-
-        this.db.exec("COMMIT;");
-      } catch (err) {
-        this.db.exec("ROLLBACK;");
-        throw err;
       }
+
+      this.db.exec("COMMIT;");
+    } catch (err) {
+      this.db.exec("ROLLBACK;");
+      throw err;
     }
 
     return view;
@@ -445,7 +511,16 @@ export class TelemetryEngine {
     });
 
     const availableVehicles = activeVehicles.filter((v) => v.status === "available").length;
-    const totalPassesToday = corridors.reduce((sum, c) => sum + c.passedToday, 0);
+    const totalPassesToday =
+      this.corridors.length > 0
+        ? corridors.reduce((sum, c) => sum + c.passedToday, 0)
+        : Number(
+            (
+              this.db
+                .prepare(`SELECT COALESCE(SUM(passed_count), 0) AS total FROM h3_daily_stats WHERE day_key = ?`)
+                .get(dayKey) as { total: number } | undefined
+            )?.total ?? 0,
+          );
 
     return {
       generatedAtIso: new Date(nowMs).toISOString(),
@@ -470,23 +545,77 @@ export class TelemetryEngine {
     headingDeg?: number,
     radiusRings = 2,
     nowMs: number = Date.now(),
-  ): {
-    h3Cell: string;
-    nearbyVehiclesInH3Disk: number;
-    corridor: CorridorTelemetrySummary | null;
-    directionLabel: string | null;
-  } {
+  ): PointRoadIntelligence {
     const snap = this.getSnapshot(nowMs);
     const h3Cell = latLngToCell(point.lat, point.lng, this.h3Resolution);
-    const disk = new Set(gridDisk(h3Cell, radiusRings));
-    const nearbyVehiclesInH3Disk = snap.activeVehicles.filter((v) => disk.has(v.h3Cell)).length;
+    const rings = Math.max(1, Math.min(5, Math.round(radiusRings)));
+    const diskCells = gridDisk(h3Cell, rings);
+    const disk = new Set(diskCells);
+
+    const nearbyVehicles = snap.activeVehicles.filter((v) => disk.has(v.h3Cell));
+    const nearbyVehiclesInH3Disk = nearbyVehicles.length;
+    const availableVehiclesInH3Disk = nearbyVehicles.filter((v) => v.status === "available").length;
+    const onTripVehiclesInH3Disk = nearbyVehiclesInH3Disk - availableVehiclesInH3Disk;
+
+    const placeholders = diskCells.map(() => "?").join(", ");
+    const statsRow = this.db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(passed_count), 0) AS passed_total,
+           COALESCE(SUM(speed_sum), 0) AS speed_sum,
+           COALESCE(SUM(speed_samples), 0) AS speed_samples
+         FROM h3_daily_stats
+         WHERE day_key = ? AND h3_cell IN (${placeholders})`,
+      )
+      .get(snap.dayKey, ...diskCells) as
+      | { passed_total: number; speed_sum: number; speed_samples: number }
+      | undefined;
+
+    const passedTodayInH3Disk = Number(statsRow?.passed_total ?? 0);
+    const speedSum = Number(statsRow?.speed_sum ?? 0);
+    const speedSamples = Number(statsRow?.speed_samples ?? 0);
+
+    let avgSpeedKmhInH3Disk: number | null = null;
+    if (nearbyVehiclesInH3Disk > 0) {
+      avgSpeedKmhInH3Disk = Number(
+        (nearbyVehicles.reduce((acc, v) => acc + v.speedKmh, 0) / nearbyVehiclesInH3Disk).toFixed(1),
+      );
+    } else if (speedSamples > 0) {
+      avgSpeedKmhInH3Disk = Number((speedSum / speedSamples).toFixed(1));
+    }
+
+    const demandLastHourInH3Disk = snap.h3Cells.reduce(
+      (sum, cell) => (disk.has(cell.cellId) ? sum + cell.quoteDemandLastHour : sum),
+      0,
+    );
+
+    const trafficLevel: "sem_dados" | "fluido" | "moderado" | "lento" =
+      avgSpeedKmhInH3Disk === null || (nearbyVehiclesInH3Disk === 0 && passedTodayInH3Disk === 0)
+        ? "sem_dados"
+        : avgSpeedKmhInH3Disk >= 38
+          ? "fluido"
+          : avgSpeedKmhInH3Disk >= 22
+            ? "moderado"
+            : "lento";
+
+    // H3 Res-9 cell center-to-center distance is ~348m; ring span approx = rings * 350m
+    const approxRadiusMeters = rings * 350;
 
     const match = matchPointToCorridor(point, headingDeg, this.corridors);
     const corridor = match ? (snap.corridors.find((c) => c.id === match.corridor.id) ?? null) : null;
 
     return {
       h3Cell,
+      dayKey: snap.dayKey,
+      radiusRings: rings,
+      approxRadiusMeters,
       nearbyVehiclesInH3Disk,
+      availableVehiclesInH3Disk,
+      onTripVehiclesInH3Disk,
+      passedTodayInH3Disk,
+      avgSpeedKmhInH3Disk,
+      demandLastHourInH3Disk,
+      trafficLevel,
       corridor,
       directionLabel: match?.directionLabel ?? null,
     };

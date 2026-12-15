@@ -150,6 +150,9 @@
         <div id="inviteCodeWrap" class="hidden" style="margin-bottom:12px;">
           <label for="inviteCode">Código de Convite do Piloto (obrigatório)</label>
           <input id="inviteCode" placeholder="Informe o código de convite recebido do operador" />
+          <div class="muted" style="margin-top:4px;font-size:0.8rem;">
+            Esta rede piloto é fechada para motoristas convidados. Peça seu código diretamente ao coordenador do piloto.
+          </div>
         </div>
 
         <h2>1. Sua Conta Privada</h2>
@@ -171,6 +174,7 @@
         <label for="baseQuery">Digite sua cidade, endereço, CEP, lat/lng ou cole um link do Google Maps</label>
         <div class="search-row">
           <input id="baseQuery" placeholder="Ex.: Avenida Paulista, São Paulo, SP · ou -23.5614, -46.6559" />
+          <button type="button" class="inline-btn" id="baseGpsBtn" style="background:var(--green-strong);border-color:var(--green);color:#fff;">📍 Meu GPS</button>
           <button type="button" class="secondary inline-btn" id="searchBaseBtn">Buscar</button>
           <button type="button" class="secondary inline-btn" id="openBaseMapsBtn" title="Abrir busca no Google Maps">Maps ↗</button>
         </div>
@@ -233,11 +237,11 @@
         </div>
 
         <label class="check-row">
-          <input id="hasEar" type="checkbox" checked />
+          <input id="hasEar" type="checkbox" required />
           <span>Declaro possuir CNH com observação EAR (Exerce Atividade Remunerada)</span>
         </label>
         <label class="check-row">
-          <input id="hasAppInsurance" type="checkbox" checked />
+          <input id="hasAppInsurance" type="checkbox" />
           <span>Declaro possuir Seguro APP ativo para passageiros</span>
         </label>
         <label class="check-row">
@@ -328,6 +332,33 @@
           `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`,
           "_blank",
           "noopener",
+        );
+      });
+
+      document.getElementById("baseGpsBtn").addEventListener("click", () => {
+        const btn = document.getElementById("baseGpsBtn");
+        const resolvedEl = document.getElementById("baseResolved");
+        if (!("geolocation" in navigator)) {
+          resolvedEl.textContent = "Navegador sem suporte a GPS.";
+          return;
+        }
+        btn.disabled = true;
+        btn.textContent = "⏳ GPS...";
+        resolvedEl.textContent = "Obtendo sua localização GPS atual...";
+        navigator.geolocation.getCurrentPosition(
+          async (pos) => {
+            const coords = `${pos.coords.latitude.toFixed(6)}, ${pos.coords.longitude.toFixed(6)}`;
+            document.getElementById("baseQuery").value = coords;
+            await searchBasePlaces(coords);
+            btn.disabled = false;
+            btn.textContent = "📍 Meu GPS";
+          },
+          (err) => {
+            btn.disabled = false;
+            btn.textContent = "📍 Meu GPS";
+            resolvedEl.textContent = `Não foi possível ler seu GPS (${err.message || "permissão negada"}). Digite sua cidade ou endereço.`;
+          },
+          { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 },
         );
       });
 

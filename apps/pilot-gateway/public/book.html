@@ -222,7 +222,7 @@
       <section class="card" id="bookingCard">
         <h2>Detalhes do Agendamento</h2>
         <label for="passengerName">Seu nome / apelido</label>
-        <input id="passengerName" value="Passageiro Piloto" />
+        <input id="passengerName" placeholder="Ex.: Maria Silva" autocomplete="name" />
 
         <label for="pickupInput">Origem (endereço, CEP, lat/lng ou link do Google Maps)</label>
         <div class="search-row">
@@ -352,6 +352,10 @@
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;">
             <button type="button" id="passengerLiveGpsBtn" class="secondary small" onclick="togglePassengerLiveGps()">📍 Mostrar meu GPS no mapa</button>
             <span id="passengerLiveGpsMsg" class="muted" style="font-size:0.8rem;"></span>
+          </div>
+          <div id="receiptMapsLinks" class="or-maps-links-row hidden">
+            <a id="receiptPickupMapsLink" class="or-maps-link-btn" target="_blank" rel="noopener">📍 Local de Embarque (Maps ↗)</a>
+            <a id="receiptFullRouteMapsLink" class="or-maps-link-btn primary-route" target="_blank" rel="noopener">🗺️ Rota Completa A → B (Maps ↗)</a>
           </div>
           <div id="liveRideMap"></div>
         </div>
@@ -1327,6 +1331,18 @@
 
       async function cancelOpenRequest() {
         if (!currentOpenRequest || !currentOpenRequestToken) return;
+        const confirmed = window.openrideConfirmModal
+          ? await window.openrideConfirmModal({
+              title: "Confirmar cancelamento do pedido",
+              message:
+                "Tem certeza que deseja cancelar este pedido aberto? Os motoristas deixarão de vê-lo no mural (nenhuma cobrança foi gerada).",
+              confirmLabel: "Sim, cancelar pedido",
+              cancelLabel: "Manter pedido",
+              danger: true,
+            })
+          : window.confirm("Tem certeza que deseja cancelar este pedido aberto?");
+        if (!confirmed) return;
+
         const btn = document.getElementById("cancelOpenReqBtn");
         const msgEl = document.getElementById("openRequestMsg");
         btn.disabled = true;
@@ -1438,6 +1454,24 @@
         }
         const waUrl = `https://wa.me/?text=${encodeURIComponent(data.whatsappShareText || "")}`;
         document.getElementById("waShareBtn").href = waUrl;
+        const mapsRow = document.getElementById("receiptMapsLinks");
+        const navLinks =
+          data.navigationLinks ||
+          (selectedPickup
+            ? {
+                pickupNavigationUrl: `https://www.google.com/maps/dir/?api=1&destination=${selectedPickup.lat.toFixed(6)},${selectedPickup.lng.toFixed(6)}&travelmode=driving`,
+                fullRouteUrl: selectedDropoff
+                  ? `https://www.google.com/maps/dir/?api=1&origin=${selectedPickup.lat.toFixed(6)},${selectedPickup.lng.toFixed(6)}&destination=${selectedDropoff.lat.toFixed(6)},${selectedDropoff.lng.toFixed(6)}&travelmode=driving`
+                  : `https://www.google.com/maps/dir/?api=1&destination=${selectedPickup.lat.toFixed(6)},${selectedPickup.lng.toFixed(6)}&travelmode=driving`,
+              }
+            : null);
+        if (mapsRow && navLinks) {
+          document.getElementById("receiptPickupMapsLink").href = navLinks.pickupNavigationUrl;
+          document.getElementById("receiptFullRouteMapsLink").href = navLinks.fullRouteUrl;
+          mapsRow.classList.remove("hidden");
+        } else if (mapsRow) {
+          mapsRow.classList.add("hidden");
+        }
         document.getElementById("quoteCard").classList.add("hidden");
         document.getElementById("receiptCard").classList.remove("hidden");
         updateSafetyDialogContent();
@@ -1753,6 +1787,18 @@
 
       async function cancelMyBooking() {
         if (!currentReceipt || !currentCancelToken) return;
+        const confirmed = window.openrideConfirmModal
+          ? await window.openrideConfirmModal({
+              title: "Confirmar cancelamento da corrida",
+              message:
+                "Você tem certeza que deseja cancelar esta corrida confirmada? O horário do motorista será liberado e, caso tenha pago antecipadamente via API Pix, o estorno seguirá a regra da corrida.",
+              confirmLabel: "Sim, cancelar corrida",
+              cancelLabel: "Voltar e manter corrida",
+              danger: true,
+            })
+          : window.confirm("Tem certeza que deseja cancelar esta corrida?");
+        if (!confirmed) return;
+
         const box = document.getElementById("cancelResultBox");
         const btn = document.getElementById("cancelRideBtn");
         btn.disabled = true;

@@ -96,6 +96,96 @@
     }
   };
 
+  window.openrideGetPublicConfig = function () {
+    if (!window.__openridePublicConfigPromise) {
+      window.__openridePublicConfigPromise = fetch("/api/public/config")
+        .then((r) => (r.ok ? r.json() : {}))
+        .catch(() => ({}));
+    }
+    return window.__openridePublicConfigPromise;
+  };
+
+  /**
+   * 2-step accessible confirmation modal so drivers & passengers never cancel a ride by accident.
+   */
+  window.openrideConfirmModal = function (opts) {
+    const title = String(opts?.title || "Confirmar ação");
+    const message = String(opts?.message || "Tem certeza que deseja continuar?");
+    const confirmLabel = String(opts?.confirmLabel || "Confirmar");
+    const cancelLabel = String(opts?.cancelLabel || "Voltar");
+    const danger = opts?.danger !== false;
+
+    return new Promise((resolve) => {
+      let dialog = document.getElementById("orConfirmDialog");
+      if (!dialog) {
+        dialog = document.createElement("dialog");
+        dialog.id = "orConfirmDialog";
+        dialog.className = "or-dialog";
+        dialog.setAttribute("aria-modal", "true");
+        dialog.innerHTML = `
+          <div class="or-dialog-head">
+            <h2 id="orConfirmTitle" style="margin:0;font-size:1.05rem;"></h2>
+            <button type="button" class="secondary small" id="orConfirmCloseX" aria-label="Fechar">✕</button>
+          </div>
+          <p id="orConfirmMessage" class="muted" style="margin:12px 0 18px;line-height:1.5;"></p>
+          <div class="or-confirm-actions">
+            <button type="button" class="secondary" id="orConfirmCancelBtn"></button>
+            <button type="button" id="orConfirmOkBtn"></button>
+          </div>
+        `;
+        document.body.appendChild(dialog);
+      }
+
+      const titleEl = dialog.querySelector("#orConfirmTitle");
+      const msgEl = dialog.querySelector("#orConfirmMessage");
+      const cancelBtn = dialog.querySelector("#orConfirmCancelBtn");
+      const okBtn = dialog.querySelector("#orConfirmOkBtn");
+      const closeX = dialog.querySelector("#orConfirmCloseX");
+
+      titleEl.textContent = title;
+      msgEl.textContent = message;
+      cancelBtn.textContent = cancelLabel;
+      okBtn.textContent = confirmLabel;
+      okBtn.className = danger ? "danger" : "green";
+
+      let settled = false;
+      const finish = (val) => {
+        if (settled) return;
+        settled = true;
+        cancelBtn.removeEventListener("click", onCancel);
+        closeX.removeEventListener("click", onCancel);
+        okBtn.removeEventListener("click", onOk);
+        dialog.removeEventListener("cancel", onDialogCancel);
+        dialog.removeEventListener("click", onBackdrop);
+        if (dialog.open) dialog.close();
+        resolve(val);
+      };
+
+      const onCancel = () => finish(false);
+      const onOk = () => finish(true);
+      const onDialogCancel = (ev) => {
+        ev.preventDefault();
+        finish(false);
+      };
+      const onBackdrop = (ev) => {
+        if (ev.target === dialog) finish(false);
+      };
+
+      cancelBtn.addEventListener("click", onCancel);
+      closeX.addEventListener("click", onCancel);
+      okBtn.addEventListener("click", onOk);
+      dialog.addEventListener("cancel", onDialogCancel);
+      dialog.addEventListener("click", onBackdrop);
+
+      if (typeof dialog.showModal === "function") {
+        dialog.showModal();
+        cancelBtn.focus();
+      } else {
+        finish(window.confirm(`${title}\n\n${message}`));
+      }
+    });
+  };
+
   // Apply immediately
   applyTheme(getStoredTheme());
 
@@ -151,14 +241,15 @@
 
     const supportNav = document.getElementById("navSupportLink");
     if (supportNav && supportNav.classList.contains("hidden")) {
-      fetch("/api/public/config")
-        .then((r) => r.json())
-        .then((cfg) => {
-          if (cfg && cfg.supportPixEnabled) {
-            supportNav.classList.remove("hidden");
-          }
-        })
-        .catch(() => {});
+      window.openrideGetPublicConfig().then((cfg) => {
+        if (cfg && cfg.supportPixEnabled) {
+          supportNav.classList.remove("hidden");
+        }
+      });
+    }
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
   });
 })();

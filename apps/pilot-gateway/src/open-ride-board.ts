@@ -5,6 +5,18 @@ import { DatabaseSync } from "node:sqlite";
 
 export type OpenRideRequestStatus = "OPEN" | "CLAIMED" | "CANCELLED" | "EXPIRED";
 
+export interface OpenRideAlertLogEntry {
+  requestId: string;
+  driverId: string;
+  anchorSource: "active_ride_dropoff" | "live_gps" | "base_location";
+  distanceKm: number;
+  provider: string;
+  deliveryStatus: "pending" | "sent" | "failed" | "skipped_disabled";
+  externalId?: string;
+  errorMessage?: string;
+  sentAtIso: string;
+}
+
 export interface OpenRidePoint {
   lat: number;
   lng: number;
@@ -230,6 +242,22 @@ export class OpenRideBoardService {
         ON open_ride_requests (passenger_id, status);
       CREATE INDEX IF NOT EXISTS idx_open_requests_driver_booking
         ON open_ride_requests (claimed_by_driver_id, booking_id);
+
+      CREATE TABLE IF NOT EXISTS open_request_alert_log (
+        request_id TEXT NOT NULL,
+        driver_id TEXT NOT NULL,
+        anchor_source TEXT NOT NULL,
+        distance_km REAL NOT NULL,
+        provider TEXT NOT NULL,
+        delivery_status TEXT NOT NULL,
+        external_id TEXT,
+        error_message TEXT,
+        sent_at_iso TEXT NOT NULL,
+        PRIMARY KEY (request_id, driver_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_open_alert_log_driver_sent
+        ON open_request_alert_log (driver_id, sent_at_iso);
     `);
   }
 
@@ -610,6 +638,103 @@ export class OpenRideBoardService {
       }
     }
     return result;
+  }
+
+  tryReserveAlertDispatch(input: {
+    requestId: string;
+    driverId: string;
+    anchorSource: "active_ride_dropoff" | "live_gps" | "base_location";
+    distanceKm: number;
+    provider: string;
+    nowIso?: string;
+  }): boolean {
+    const sentAtIso = input.nowIso ?? new Date().toISOString();
+    const res = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO open_request_alert_log (
+           request_id, driver_id, anchor_source, distance_km, provider, delivery_status, sent_at_iso
+         ) VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
+      )
+      .run(
+        input.requestId,
+        input.driverId,
+        input.anchorSource,
+        input.distanceKm,
+        input.provider,
+        sentAtIso,
+      );
+    return Number(res.changes) > 0;
+  }
+
+  finalizeAlertDispatch(input: {
+    requestId: string;
+    driverId: string;
+    deliveryStatus: "sent" | "failed" | "skipped_disabled";
+    externalId?: string;
+    errorMessage?: string;
+    nowIso?: string;
+  }): void {
+    this.db
+      .prepare(
+        `UPDATE open_request_alert_log
+         SET delivery_status = ?, external_id = ?, error_message = ?, sent_at_iso = ?
+         WHERE request_id = ? AND driver_id = ?`,
+      )
+      .run(
+        input.deliveryStatus,
+        input.externalId ?? null,
+        input.errorMessage ? input.errorMessage.slice(0, 240) : null,
+        input.nowIso ?? new Date().toISOString(),
+        input.requestId,
+        input.driverId,
+      );
+  }
+
+  getLastAlertSentMs(driverId: string): number | null {
+    const row = this.db
+      .prepare(
+        `SELECT sent_at_iso FROM open_request_alert_log
+         WHERE driver_id = ? AND delivery_status IN ('pending', 'sent')
+         ORDER BY sent_at_iso DESC LIMIT 1`,
+      )
+      .get(driverId) as { sent_at_iso: string } | undefined;
+    if (!row) return null;
+    const ms = Date.parse(row.sent_at_iso);
+    return Number.isFinite(ms) ? ms : null;
+  }
+
+  listAlertsForRequest(requestId: string): OpenRideAlertLogEntry[] {
+    const rows = this.db
+      .prepare(
+        `SELECT request_id, driver_id, anchor_source, distance_km, provider,
+                delivery_status, external_id, error_message, sent_at_iso
+         FROM open_request_alert_log
+         WHERE request_id = ?
+         ORDER BY distance_km ASC`,
+      )
+      .all(requestId) as Array<{
+      request_id: string;
+      driver_id: string;
+      anchor_source: "active_ride_dropoff" | "live_gps" | "base_location";
+      distance_km: number;
+      provider: string;
+      delivery_status: "pending" | "sent" | "failed" | "skipped_disabled";
+      external_id: string | null;
+      error_message: string | null;
+      sent_at_iso: string;
+    }>;
+
+    return rows.map((r) => ({
+      requestId: r.request_id,
+      driverId: r.driver_id,
+      anchorSource: r.anchor_source,
+      distanceKm: r.distance_km,
+      provider: r.provider,
+      deliveryStatus: r.delivery_status,
+      externalId: r.external_id ?? undefined,
+      errorMessage: r.error_message ?? undefined,
+      sentAtIso: r.sent_at_iso,
+    }));
   }
 
   close(): void {
