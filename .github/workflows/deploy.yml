@@ -176,6 +176,7 @@ jobs:
           OPENRIDE_TOMTOM_API_KEY: ${{ secrets.OPENRIDE_TOMTOM_API_KEY }}
           OPENRIDE_GEOAPIFY_API_KEY: ${{ secrets.OPENRIDE_GEOAPIFY_API_KEY }}
           OPENRIDE_LOCATIONIQ_API_KEY: ${{ secrets.OPENRIDE_LOCATIONIQ_API_KEY }}
+          OPENRIDE_REVIEWER_PASSWORD: ${{ secrets.OPENRIDE_REVIEWER_PASSWORD }}
         run: |
           set -euo pipefail
 
@@ -231,6 +232,7 @@ jobs:
           TOMTOM_KEY_B64="${3:-}"
           GEOAPIFY_KEY_B64="${4:-}"
           LOCATIONIQ_KEY_B64="${5:-}"
+          REVIEWER_PASS_B64="${6:-}"
           if [ -f deploy/.env ]; then
             if [ -n "${REVIEWER_EMAIL_B64}" ]; then
               REVIEWER_EMAIL="$(printf '%s' "${REVIEWER_EMAIL_B64}" | base64 -d 2>/dev/null | tr -d '\r\n' || true)"
@@ -272,6 +274,15 @@ jobs:
             sync_optional_key "OPENRIDE_TOMTOM_API_KEY" "${TOMTOM_KEY_B64}"
             sync_optional_key "OPENRIDE_GEOAPIFY_API_KEY" "${GEOAPIFY_KEY_B64}"
             sync_optional_key "OPENRIDE_LOCATIONIQ_API_KEY" "${LOCATIONIQ_KEY_B64}"
+            if [ -n "${REVIEWER_PASS_B64}" ]; then
+              REV_PASS="$(printf '%s' "${REVIEWER_PASS_B64}" | base64 -d 2>/dev/null | tr -d '\r\n' || true)"
+              if [ -n "${REV_PASS}" ] && printf '%s' "${REV_PASS}" | grep -Eq '^[A-Za-z0-9._:@/+=-]{12,256}$'; then
+                grep -v '^OPENRIDE_REVIEWER_PASSWORD=' deploy/.env > deploy/.env.tmp || true
+                printf 'OPENRIDE_REVIEWER_PASSWORD=%s\n' "${REV_PASS}" >> deploy/.env.tmp
+                mv deploy/.env.tmp deploy/.env
+                echo "Synced OPENRIDE_REVIEWER_PASSWORD into deploy/.env (masked)."
+              fi
+            fi
           fi
 
           docker compose "${COMPOSE_ARGS[@]}" up -d --build openride backup
@@ -330,10 +341,11 @@ jobs:
           TOMTOM_KEY_B64="$(printf '%s' "${OPENRIDE_TOMTOM_API_KEY:-}" | base64 | tr -d '\r\n')"
           GEOAPIFY_KEY_B64="$(printf '%s' "${OPENRIDE_GEOAPIFY_API_KEY:-}" | base64 | tr -d '\r\n')"
           LOCATIONIQ_KEY_B64="$(printf '%s' "${OPENRIDE_LOCATIONIQ_API_KEY:-}" | base64 | tr -d '\r\n')"
+          REVIEWER_PASS_B64="$(printf '%s' "${OPENRIDE_REVIEWER_PASSWORD:-}" | base64 | tr -d '\r\n')"
           SSH_EXIT=0
           for attempt in 1 2 3; do
             set +e
-            ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15 "${SSH_USER}@${VPS_HOST}" "bash -s -- '${REVIEWER_EMAIL_B64}' '${INVITE_CODE_B64}' '${TOMTOM_KEY_B64}' '${GEOAPIFY_KEY_B64}' '${LOCATIONIQ_KEY_B64}'" < /tmp/openride-vps-deploy.sh
+            ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15 "${SSH_USER}@${VPS_HOST}" "bash -s -- '${REVIEWER_EMAIL_B64}' '${INVITE_CODE_B64}' '${TOMTOM_KEY_B64}' '${GEOAPIFY_KEY_B64}' '${LOCATIONIQ_KEY_B64}' '${REVIEWER_PASS_B64}'" < /tmp/openride-vps-deploy.sh
             SSH_EXIT=$?
             set -e
             if [ "${SSH_EXIT}" -eq 0 ]; then
