@@ -1,0 +1,556 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#070b14" />
+    <title>OpenRide — Central Ao Vivo (MSN &amp; Logs)</title>
+    <link rel="icon" href="/favicon.ico" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="stylesheet" href="/assets/openride-ui.css" />
+    <style>
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+      }
+      .central-shell {
+        max-width: 560px;
+        margin: 0 auto;
+        padding: 14px;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      @keyframes msn-shake {
+        0%, 100% { transform: translate(0, 0) rotate(0deg); }
+        12% { transform: translate(-8px, -4px) rotate(-0.6deg); }
+        25% { transform: translate(8px, 4px) rotate(0.6deg); }
+        37% { transform: translate(-7px, 3px) rotate(-0.5deg); }
+        50% { transform: translate(7px, -3px) rotate(0.5deg); }
+        62% { transform: translate(-5px, 2px) rotate(-0.3deg); }
+        75% { transform: translate(5px, -2px) rotate(0.3deg); }
+        88% { transform: translate(-3px, 1px) rotate(0deg); }
+      }
+      .msn-shaking {
+        animation: msn-shake 0.55s ease-in-out 2;
+      }
+      .central-head {
+        background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(56, 189, 248, 0.08));
+        border: 1px solid var(--border-strong);
+        border-radius: 14px;
+        padding: 12px 14px;
+      }
+      .status-dot {
+        display: inline-block;
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        margin-right: 6px;
+        vertical-align: middle;
+      }
+      .status-dot.on {
+        background: #10b981;
+        box-shadow: 0 0 10px #10b981;
+      }
+      .status-dot.off {
+        background: #64748b;
+      }
+      .toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 10px;
+      }
+      .filter-bar {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .filter-chip {
+        padding: 5px 10px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--bg-subtle);
+        color: var(--text-soft);
+        font-size: 0.78rem;
+        cursor: pointer;
+        width: auto;
+        margin: 0;
+      }
+      .filter-chip.active {
+        border-color: var(--accent);
+        background: rgba(16, 185, 129, 0.18);
+        color: var(--text);
+        font-weight: 700;
+      }
+      .feed-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        flex: 1;
+      }
+      .log-item {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-left: 4px solid var(--accent);
+        border-radius: 12px;
+        padding: 10px 12px;
+      }
+      .log-item.cat-nudge {
+        border-left-color: #f59e0b;
+        background: rgba(245, 158, 11, 0.1);
+      }
+      .log-item.cat-chat_message {
+        border-left-color: #38bdf8;
+      }
+      .log-item.cat-status_offline {
+        border-left-color: #64748b;
+      }
+      .log-item.cat-direct_proposal,
+      .log-item.cat-open_ride_model_match {
+        border-left-color: #a855f7;
+      }
+      .log-meta {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        font-size: 0.74rem;
+        color: var(--muted);
+        margin-bottom: 4px;
+      }
+      .channel-tags {
+        display: flex;
+        gap: 4px;
+        flex-wrap: wrap;
+        margin-top: 6px;
+      }
+      .ch-tag {
+        font-size: 0.68rem;
+        padding: 2px 6px;
+        border-radius: 6px;
+        background: rgba(148, 163, 184, 0.14);
+        color: var(--text-soft);
+      }
+      .ch-tag.push {
+        background: rgba(16, 185, 129, 0.18);
+        color: #6ee7b7;
+      }
+      .ch-tag.email {
+        background: rgba(56, 189, 248, 0.18);
+        color: #7dd3fc;
+      }
+      .ch-tag.whatsapp {
+        background: rgba(34, 197, 94, 0.18);
+        color: #86efac;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="centralShell" class="central-shell">
+      <div class="central-head">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div>
+            <div style="font-weight:800;font-size:1.05rem;">🔔 OpenRide · Central Ao Vivo</div>
+            <div id="centralStatusLine" class="muted" style="font-size:0.8rem;margin-top:2px;">
+              <span class="status-dot off"></span>Conectando...
+            </div>
+          </div>
+          <a href="/meu-painel" target="_blank" rel="noopener" class="cta-link" style="font-size:0.78rem;padding:6px 10px;">Painel Completo ↗</a>
+        </div>
+
+        <div class="toolbar">
+          <button type="button" id="centralOnlineBtn" class="green small" style="width:auto;margin:0;" onclick="toggleCentralOnline()">🟢 Ficar Online</button>
+          <button type="button" id="centralPushBtn" class="secondary small" style="width:auto;margin:0;" onclick="enableCentralWebPush()">🔔 Ativar Push (Aba Fechada)</button>
+          <button type="button" id="centralSoundBtn" class="secondary small" style="width:auto;margin:0;" onclick="toggleCentralSound()">🔊 Som ON</button>
+          <button type="button" id="centralTestBtn" class="secondary small" style="width:auto;margin:0;" onclick="sendCentralTestNudge()">👋 Testar MSN</button>
+        </div>
+        <div id="centralActionMsg" class="muted" style="font-size:0.78rem;margin-top:8px;"></div>
+      </div>
+
+      <div id="centralAuthBox" class="card hidden" style="text-align:center;">
+        <h3 style="margin-top:0;">Faça login para abrir sua Central Ao Vivo</h3>
+        <p class="muted">Entre no painel do motorista e depois volte ou recarregue esta janela.</p>
+        <a href="/meu-painel" class="btn green" style="display:inline-block;width:auto;">Ir para /meu-painel →</a>
+      </div>
+
+      <div id="centralMain" class="hidden" style="display:flex;flex-direction:column;gap:10px;flex:1;">
+        <div class="filter-bar" id="centralFilterBar">
+          <button type="button" class="filter-chip active" data-filter="all">Tudo</button>
+          <button type="button" class="filter-chip" data-filter="rides">Pedidos (Raio / Modelo / Direta)</button>
+          <button type="button" class="filter-chip" data-filter="chat">Chat &amp; 👋 MSN</button>
+          <button type="button" class="filter-chip" data-filter="shift">Turno Online/Offline</button>
+        </div>
+
+        <div id="centralFeedList" class="feed-list">
+          <div class="muted" style="font-size:0.84rem;text-align:center;padding:24px 8px;">Carregando logs ao vivo...</div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      let allLogs = [];
+      let activeFilter = "all";
+      let onlineState = { online: false };
+      let soundEnabled = localStorage.getItem("openride_central_sound") !== "off";
+      let feedEvt = null;
+      let vapidPublicKey = null;
+      let titleFlashTimer = null;
+      const BASE_TITLE = "OpenRide — Central Ao Vivo (MSN & Logs)";
+
+      function escapeHtml(str) {
+        return String(str ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function urlBase64ToUint8Array(base64String) {
+        const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+        const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+        const rawData = atob(base64);
+        const output = new Uint8Array(rawData.length);
+        for (let i = 0; i < rawData.length; i++) output[i] = rawData.charCodeAt(i);
+        return output;
+      }
+
+      function playMsnSound(isNudge) {
+        if (!soundEnabled) return;
+        try {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtx) return;
+          const ctx = new AudioCtx();
+          const now = ctx.currentTime;
+          const notes = isNudge ? [520, 660, 520, 740, 520] : [587.33, 880];
+          notes.forEach((freq, idx) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = isNudge ? "triangle" : "sine";
+            osc.frequency.setValueAtTime(freq, now + idx * 0.085);
+            gain.gain.setValueAtTime(0.001, now + idx * 0.085);
+            gain.gain.exponentialRampToValueAtTime(isNudge ? 0.18 : 0.12, now + idx * 0.085 + 0.015);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.085 + 0.14);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now + idx * 0.085);
+            osc.stop(now + idx * 0.085 + 0.15);
+          });
+          setTimeout(() => ctx.close().catch(() => {}), 800);
+        } catch {
+          // ignore autoplay restriction before first interaction
+        }
+      }
+
+      function triggerMsnNudgeEffect(bannerText) {
+        const shell = document.getElementById("centralShell");
+        if (shell) {
+          shell.classList.remove("msn-shaking");
+          void shell.offsetWidth;
+          shell.classList.add("msn-shaking");
+        }
+        playMsnSound(true);
+        if (navigator.vibrate) navigator.vibrate([220, 80, 220, 80, 320]);
+        flashTabTitle(bannerText || "👋 CHAMANDO ATENÇÃO!");
+      }
+
+      function flashTabTitle(alertTitle) {
+        if (titleFlashTimer) clearInterval(titleFlashTimer);
+        let toggle = false;
+        let ticks = 0;
+        titleFlashTimer = setInterval(() => {
+          toggle = !toggle;
+          document.title = toggle ? alertTitle : BASE_TITLE;
+          ticks += 1;
+          if (ticks >= 16 || !document.hidden) {
+            if (ticks >= 16) {
+              clearInterval(titleFlashTimer);
+              titleFlashTimer = null;
+              document.title = BASE_TITLE;
+            }
+          }
+        }, 700);
+      }
+
+      window.addEventListener("focus", () => {
+        if (titleFlashTimer) {
+          clearInterval(titleFlashTimer);
+          titleFlashTimer = null;
+        }
+        document.title = BASE_TITLE;
+      });
+
+      function updateSoundButton() {
+        const btn = document.getElementById("centralSoundBtn");
+        if (btn) btn.textContent = soundEnabled ? "🔊 Som ON" : "🔇 Mudo";
+      }
+
+      function toggleCentralSound() {
+        soundEnabled = !soundEnabled;
+        localStorage.setItem("openride_central_sound", soundEnabled ? "on" : "off");
+        updateSoundButton();
+        if (soundEnabled) playMsnSound(false);
+      }
+
+      function renderOnlineHeader(state, pushCount) {
+        onlineState = state || { online: false };
+        const line = document.getElementById("centralStatusLine");
+        const btn = document.getElementById("centralOnlineBtn");
+        const pushBtn = document.getElementById("centralPushBtn");
+        if (onlineState.online) {
+          const sinceTxt = onlineState.onlineSinceIso
+            ? ` desde ${new Date(onlineState.onlineSinceIso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`
+            : "";
+          line.innerHTML = `<span class="status-dot on"></span><strong style="color:#34d399;">Online · Turno Ativo</strong>${escapeHtml(sinceTxt)} <span class="muted">(permanece online mesmo se fechar a aba)</span>`;
+          btn.textContent = "⏹ Ficar Offline";
+          btn.className = "danger small";
+        } else {
+          line.innerHTML = `<span class="status-dot off"></span>Offline · clique em Ficar Online para iniciar turno`;
+          btn.textContent = "🟢 Ficar Online";
+          btn.className = "green small";
+        }
+        if (pushBtn && typeof pushCount === "number") {
+          pushBtn.textContent =
+            pushCount > 0 ? `🔔 Push Ativo (${pushCount} disp.)` : "🔔 Ativar Push (Aba Fechada)";
+        }
+      }
+
+      function matchesFilter(rec) {
+        if (activeFilter === "all") return true;
+        if (activeFilter === "rides") {
+          return [
+            "open_ride_radius",
+            "open_ride_model_match",
+            "direct_proposal",
+            "trusted_network_ride",
+            "booking_confirmed",
+            "pix_confirmed",
+            "boarding_confirmed",
+          ].includes(rec.category);
+        }
+        if (activeFilter === "chat") {
+          return rec.category === "chat_message" || rec.category === "nudge";
+        }
+        if (activeFilter === "shift") {
+          return rec.category === "status_online" || rec.category === "status_offline" || rec.category === "kyc_update";
+        }
+        return true;
+      }
+
+      function renderFeed() {
+        const list = document.getElementById("centralFeedList");
+        const visible = allLogs.filter(matchesFilter);
+        if (visible.length === 0) {
+          list.innerHTML = `<div class="muted" style="font-size:0.84rem;text-align:center;padding:28px 10px;">Nenhum registro neste filtro ainda. Assim que chegar um pedido no seu raio, do seu modelo de carro, mensagem ou alerta por e-mail, aparece aqui ao vivo!</div>`;
+          return;
+        }
+        const chNames = {
+          central: "Central",
+          web_push: "Push Navegador",
+          email: "E-mail",
+          whatsapp: "WhatsApp",
+        };
+        list.innerHTML = visible
+          .map((rec) => {
+            const timeStr = new Date(rec.createdAtIso).toLocaleString("pt-BR", {
+              day: "2-digit",
+              month: "2-digit",
+              hour: "2-digit",
+              minute: "2-digit",
+              second: "2-digit",
+            });
+            const channels = Array.isArray(rec.channels) ? rec.channels : [];
+            const chHtml = channels
+              .map((c) => {
+                const cls = c === "web_push" ? "push" : c === "email" ? "email" : c === "whatsapp" ? "whatsapp" : "";
+                return `<span class="ch-tag ${cls}">${escapeHtml(chNames[c] || c)}</span>`;
+              })
+              .join("");
+            const actionHref = typeof rec.url === "string" && rec.url.startsWith("/") ? rec.url : "/meu-painel";
+            return `
+              <div class="log-item cat-${escapeHtml(rec.category)}">
+                <div class="log-meta">
+                  <span>${escapeHtml(timeStr)}</span>
+                  ${rec.badge ? `<span class="pill" style="font-size:0.68rem;padding:2px 7px;">${escapeHtml(rec.badge)}</span>` : ""}
+                </div>
+                <div style="font-weight:700;font-size:0.9rem;margin-bottom:3px;">${escapeHtml(rec.title)}</div>
+                <div style="font-size:0.83rem;color:var(--text-soft);line-height:1.4;">${escapeHtml(rec.body)}</div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;">
+                  <div class="channel-tags">${chHtml}</div>
+                  <a href="${escapeHtml(actionHref)}" target="_blank" rel="noopener" style="font-size:0.76rem;color:var(--accent);text-decoration:none;font-weight:700;">Abrir →</a>
+                </div>
+              </div>
+            `;
+          })
+          .join("");
+      }
+
+      async function toggleCentralOnline() {
+        const msg = document.getElementById("centralActionMsg");
+        if (onlineState.online) {
+          msg.textContent = "Encerrando turno...";
+          const res = await fetch("/api/me/gps/offline", { method: "POST", credentials: "same-origin" });
+          if (res.ok) {
+            renderOnlineHeader({ online: false });
+            msg.textContent = "Você ficou Offline.";
+          }
+          return;
+        }
+        if (!("geolocation" in navigator)) {
+          msg.innerHTML = `<span class="err">Navegador sem suporte a GPS.</span>`;
+          return;
+        }
+        msg.textContent = "Obtendo GPS para ficar Online...";
+        navigator.geolocation.getCurrentPosition(
+          async (pos) => {
+            const res = await fetch("/api/me/gps", {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                lat: pos.coords.latitude,
+                lng: pos.coords.longitude,
+                speedKmh: 0,
+                headingDeg: 0,
+              }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível ficar online.")}</span>`;
+              return;
+            }
+            renderOnlineHeader(data.onlineState || { online: true });
+            msg.innerHTML = `<span class="ok">Online! Você continua ativo mesmo se fechar esta aba.</span>`;
+          },
+          (err) => {
+            msg.innerHTML = `<span class="err">Permissão de GPS indisponível (${escapeHtml(err.message || "negada")}).</span>`;
+          },
+          { enableHighAccuracy: true, timeout: 10000 },
+        );
+      }
+
+      async function enableCentralWebPush() {
+        const msg = document.getElementById("centralActionMsg");
+        if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+          msg.innerHTML = `<span class="err">Este navegador não suporta Web Push em segundo plano. No iPhone, adicione o site à Tela Inicial primeiro.</span>`;
+          return;
+        }
+        try {
+          msg.textContent = "Solicitando permissão de notificações...";
+          const perm = await Notification.requestPermission();
+          if (perm !== "granted") {
+            msg.innerHTML = `<span class="err">Permissão de notificação negada no navegador.</span>`;
+            return;
+          }
+          if (!vapidPublicKey) {
+            const r = await fetch("/api/public/push/vapid-key");
+            const d = await r.json();
+            vapidPublicKey = d.publicKey;
+          }
+          const reg = await navigator.serviceWorker.register("/sw.js");
+          await navigator.serviceWorker.ready;
+          let sub = await reg.pushManager.getSubscription();
+          if (!sub) {
+            sub = await reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+            });
+          }
+          const saveRes = await fetch("/api/me/push/subscribe", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ subscription: sub.toJSON() }),
+          });
+          const saveData = await saveRes.json();
+          if (!saveRes.ok) {
+            msg.innerHTML = `<span class="err">${escapeHtml(saveData.error || "Erro ao registrar Web Push.")}</span>`;
+            return;
+          }
+          renderOnlineHeader(onlineState, saveData.pushSubscriptionsCount);
+          msg.innerHTML = `<span class="ok">Notificações Push ativadas! Você receberá alertas mesmo com a aba fechada.</span>`;
+          playMsnSound(false);
+        } catch (err) {
+          msg.innerHTML = `<span class="err">${escapeHtml(err instanceof Error ? err.message : "Erro ao ativar Push.")}</span>`;
+        }
+      }
+
+      async function sendCentralTestNudge() {
+        const msg = document.getElementById("centralActionMsg");
+        msg.textContent = "Disparando alerta de teste...";
+        const res = await fetch("/api/me/push/test", { method: "POST", credentials: "same-origin" });
+        const data = await res.json();
+        if (!res.ok) {
+          msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Falha no teste.")}</span>`;
+          return;
+        }
+        msg.innerHTML = `<span class="ok">Teste enviado! (Web Push entregues: ${data.pushSent || 0})</span>`;
+      }
+
+      document.getElementById("centralFilterBar").addEventListener("click", (ev) => {
+        const btn = ev.target instanceof Element ? ev.target.closest("button[data-filter]") : null;
+        if (!btn) return;
+        activeFilter = btn.getAttribute("data-filter") || "all";
+        document.querySelectorAll(".filter-chip").forEach((el) => el.classList.toggle("active", el === btn));
+        renderFeed();
+      });
+
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.addEventListener("message", (event) => {
+          if (event.data?.type === "OPENRIDE_WEB_PUSH" && event.data?.payload?.nudge) {
+            triggerMsnNudgeEffect(event.data.payload.title);
+          }
+        });
+      }
+
+      async function bootstrapCentral() {
+        updateSoundButton();
+        const res = await fetch("/api/me/live-feed?limit=80", { credentials: "same-origin" });
+        if (!res.ok) {
+          document.getElementById("centralAuthBox").classList.remove("hidden");
+          document.getElementById("centralStatusLine").textContent = "Sessão não autenticada.";
+          return;
+        }
+        const data = await res.json();
+        vapidPublicKey = data.vapidPublicKey || null;
+        allLogs = data.logs || [];
+        document.getElementById("centralMain").classList.remove("hidden");
+        renderOnlineHeader(data.onlineState, data.pushSubscriptionsCount);
+        renderFeed();
+
+        feedEvt = new EventSource("/api/me/live-feed/stream");
+        feedEvt.onmessage = (e) => {
+          try {
+            const ev = JSON.parse(e.data);
+            if (ev.onlineState) renderOnlineHeader(ev.onlineState);
+            if (ev.type === "snapshot" && Array.isArray(ev.logs)) {
+              allLogs = ev.logs;
+              renderFeed();
+              return;
+            }
+            if ((ev.type === "log" || ev.type === "nudge") && ev.record) {
+              if (!allLogs.some((l) => l.logId === ev.record.logId)) {
+                allLogs.unshift(ev.record);
+                if (allLogs.length > 200) allLogs.pop();
+                renderFeed();
+              }
+              if (ev.type === "nudge" || ev.record.nudge) {
+                triggerMsnNudgeEffect(ev.record.title);
+              } else {
+                playMsnSound(false);
+                flashTabTitle(`🔔 ${ev.record.title}`);
+              }
+            }
+          } catch {
+            // ignore malformed event
+          }
+        };
+      }
+
+      bootstrapCentral();
+    </script>
+  </body>
+</html>

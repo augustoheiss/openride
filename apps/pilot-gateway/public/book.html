@@ -45,6 +45,17 @@
         padding: 12px;
         background: var(--bg-subtle);
       }
+      @keyframes msn-shake {
+        0%, 100% { transform: translate(0, 0); }
+        15% { transform: translate(-7px, -3px); }
+        30% { transform: translate(7px, 3px); }
+        45% { transform: translate(-6px, 2px); }
+        60% { transform: translate(6px, -2px); }
+        75% { transform: translate(-4px, 1px); }
+      }
+      .msn-shaking {
+        animation: msn-shake 0.55s ease-in-out 2;
+      }
       #routeMap {
         width: 100%;
         height: 290px;
@@ -613,10 +624,15 @@
         </div>
 
         <div id="rideChatWrap" class="hidden" style="margin-top:16px;padding-top:14px;border-top:1px dashed var(--border);">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
             <strong style="font-size:0.94rem;">💬 Chat Privado com o Motorista</strong>
-            <button type="button" class="secondary small" style="width:auto;margin:0;" onclick="loadPassengerChat()">Atualizar</button>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" id="paxPushBtn" class="secondary small" style="width:auto;margin:0;" onclick="enablePassengerBookingPush()">🔔 Avisar no Navegador</button>
+              <button type="button" id="paxNudgeBtn" class="secondary small" style="width:auto;margin:0;" onclick="sendPassengerBookingNudge()" title="Chamar atenção do motorista (estilo MSN)">👋 Chamar Atenção</button>
+              <button type="button" class="secondary small" style="width:auto;margin:0;" onclick="loadPassengerChat()">Atualizar</button>
+            </div>
           </div>
+          <div id="paxPushMsg" class="muted" style="font-size:0.76rem;margin-bottom:6px;"></div>
           <div id="rideChatMessages" class="chat-box">
             <div class="muted" style="font-size:0.82rem;">Nenhuma mensagem ainda. Combine o ponto exato de encontro aqui.</div>
           </div>
@@ -882,10 +898,15 @@
       }
 
       function renderLiveTrackingUpdate(snap) {
+        if (snap.eventType === "nudge") {
+          triggerPassengerMsnNudge(`👋 ${snap.fromName || "Motorista"} ${snap.message || "chamou sua atenção!"}`);
+          return;
+        }
         if (snap.eventType === "chat_message" && snap.message) {
           if (!chatMessagesCache.some((m) => m.messageId === snap.message.messageId)) {
             chatMessagesCache.push(snap.message);
             renderPassengerChatMessages();
+            if (snap.message.senderRole === "driver") playPassengerMsnSound(false);
           }
           return;
         }
@@ -2272,6 +2293,134 @@
         } catch {
           btn.disabled = false;
           badge.innerHTML = `<span class="error">Erro de rede ao confirmar embarque.</span>`;
+        }
+      }
+
+      function playPassengerMsnSound(isNudge) {
+        try {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtx) return;
+          const ctx = new AudioCtx();
+          const now = ctx.currentTime;
+          const notes = isNudge ? [520, 660, 520, 740, 520] : [587.33, 880];
+          notes.forEach((freq, idx) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = isNudge ? "triangle" : "sine";
+            osc.frequency.setValueAtTime(freq, now + idx * 0.085);
+            gain.gain.setValueAtTime(0.001, now + idx * 0.085);
+            gain.gain.exponentialRampToValueAtTime(isNudge ? 0.18 : 0.11, now + idx * 0.085 + 0.015);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.085 + 0.14);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now + idx * 0.085);
+            osc.stop(now + idx * 0.085 + 0.15);
+          });
+          setTimeout(() => ctx.close().catch(() => {}), 800);
+        } catch {
+          // ignore
+        }
+      }
+
+      function triggerPassengerMsnNudge(text) {
+        document.body.classList.remove("msn-shaking");
+        void document.body.offsetWidth;
+        document.body.classList.add("msn-shaking");
+        playPassengerMsnSound(true);
+        if (navigator.vibrate) navigator.vibrate([220, 80, 220, 80, 320]);
+        if (window.openrideToast) window.openrideToast(text, "info");
+      }
+
+      function paxUrlBase64ToUint8Array(base64String) {
+        const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+        const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+        const rawData = atob(base64);
+        const output = new Uint8Array(rawData.length);
+        for (let i = 0; i < rawData.length; i++) output[i] = rawData.charCodeAt(i);
+        return output;
+      }
+
+      async function enablePassengerBookingPush() {
+        const msg = document.getElementById("paxPushMsg");
+        const btn = document.getElementById("paxPushBtn");
+        if (!currentReceipt || !currentCancelToken) return;
+        if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+          if (msg) msg.innerHTML = `<span class="error">Este navegador não suporta notificações Push em segundo plano.</span>`;
+          return;
+        }
+        try {
+          if (msg) msg.textContent = "Ativando avisos no navegador...";
+          const perm = await Notification.requestPermission();
+          if (perm !== "granted") {
+            if (msg) msg.innerHTML = `<span class="error">Permissão de notificação negada.</span>`;
+            return;
+          }
+          const keyRes = await fetch("/api/public/push/vapid-key");
+          const keyData = await keyRes.json();
+          const reg = await navigator.serviceWorker.register("/sw.js");
+          await navigator.serviceWorker.ready;
+          let sub = await reg.pushManager.getSubscription();
+          if (!sub) {
+            sub = await reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: paxUrlBase64ToUint8Array(keyData.publicKey),
+            });
+          }
+          const saveRes = await fetch(
+            `/api/public/bookings/${encodeURIComponent(currentReceipt.providerDriverId)}/${encodeURIComponent(currentReceipt.bookingId)}/push/subscribe`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                cancelToken: currentCancelToken,
+                subscription: sub.toJSON(),
+              }),
+            },
+          );
+          if (!saveRes.ok) {
+            const d = await saveRes.json().catch(() => ({}));
+            if (msg) msg.innerHTML = `<span class="error">${escapeHtml(d.error || "Não foi possível ativar notificações.")}</span>`;
+            return;
+          }
+          if (btn) btn.textContent = "🔔 Avisos Ativos";
+          if (msg) msg.innerHTML = `<span class="ok">Pronto! Você receberá alertas do motorista mesmo com a aba fechada.</span>`;
+          playPassengerMsnSound(false);
+        } catch (err) {
+          if (msg) msg.innerHTML = `<span class="error">${escapeHtml(err instanceof Error ? err.message : "Erro ao ativar Push.")}</span>`;
+        }
+      }
+
+      async function sendPassengerBookingNudge() {
+        if (!currentReceipt || !currentCancelToken) return;
+        const btn = document.getElementById("paxNudgeBtn");
+        if (btn) btn.disabled = true;
+        try {
+          const res = await fetch(
+            `/api/public/bookings/${encodeURIComponent(currentReceipt.providerDriverId)}/${encodeURIComponent(currentReceipt.bookingId)}/nudge`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                cancelToken: currentCancelToken,
+                senderLabel: loggedInPassenger?.displayName || document.getElementById("passengerName")?.value?.trim() || "Passageiro",
+                message: "chamou sua atenção na corrida!",
+              }),
+            },
+          );
+          const data = await res.json();
+          if (!res.ok) {
+            if (window.openrideToast) window.openrideToast(data.error || "Aguarde antes de chamar atenção novamente.", "error");
+            return;
+          }
+          if (data.message && !chatMessagesCache.some((m) => m.messageId === data.message.messageId)) {
+            chatMessagesCache.push(data.message);
+            renderPassengerChatMessages();
+          }
+          if (window.openrideToast) window.openrideToast("👋 Atenção do motorista chamada (MSN + Push)!", "success");
+        } finally {
+          setTimeout(() => {
+            if (btn) btn.disabled = false;
+          }, 3000);
         }
       }
 

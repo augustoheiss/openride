@@ -39,6 +39,17 @@
     <script src="/assets/openride-ui.js"></script>
     <script type="module" src="/assets/openride-local-wallet.js"></script>
     <style>
+      @keyframes msn-shake {
+        0%, 100% { transform: translate(0, 0); }
+        15% { transform: translate(-7px, -3px); }
+        30% { transform: translate(7px, 3px); }
+        45% { transform: translate(-6px, 2px); }
+        60% { transform: translate(6px, -2px); }
+        75% { transform: translate(-4px, 1px); }
+      }
+      .msn-shaking {
+        animation: msn-shake 0.55s ease-in-out 2;
+      }
       details.dev-box {
         margin-top: 14px;
         padding-top: 12px;
@@ -357,9 +368,16 @@
           </p>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" id="driverLiveGpsBtn" class="green small" onclick="toggleDriverLiveGps()">🟢 Ficar Online (GPS Ao Vivo)</button>
+            <button type="button" id="driverCentralBtn" class="secondary small" onclick="openLiveCentralWindow()">🪟 Central Ao Vivo (MSN &amp; Logs)</button>
+            <button type="button" id="driverWebPushBtn" class="secondary small" onclick="enableDriverWebPush()">🔔 Push (Aba Fechada)</button>
             <button type="button" id="driverBaseGpsBtn" class="secondary small hidden" onclick="sendBasePositionOnline()">Usar Posição Base (Teste Demo)</button>
             <a href="/map" target="_blank" rel="noopener" class="cta-link" style="background:var(--bg-subtle);border-color:var(--border-strong);color:var(--accent);">Abrir Mapa Vivo ↗</a>
           </div>
+          <label style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:0.8rem;color:var(--muted);cursor:pointer;">
+            <input type="checkbox" id="autoOpenCentralCheck" style="width:auto;margin:0;" />
+            <span>Abrir a janela <strong>Central Ao Vivo (Logs &amp; Mensagens)</strong> automaticamente ao clicar em Ficar Online</span>
+          </label>
+          <div id="driverPushStatusMsg" class="muted" style="margin-top:4px;font-size:0.78rem;"></div>
           <div id="driverGpsMsg" class="muted" style="margin-top:8px;">Você está offline no mapa.</div>
           <div id="driverGpsMap"></div>
         </section>
@@ -1009,8 +1027,9 @@
       <div id="driverChatMessages" class="chat-box">
         <div class="muted" style="font-size:0.82rem;">Carregando mensagens...</div>
       </div>
-      <form id="driverChatForm" style="display:flex;gap:8px;">
-        <input id="driverChatInput" maxlength="500" placeholder="Escreva para o passageiro..." style="margin:0;flex:1;" />
+      <form id="driverChatForm" style="display:flex;gap:8px;flex-wrap:wrap;">
+        <input id="driverChatInput" maxlength="500" placeholder="Escreva para o passageiro..." style="margin:0;flex:1;min-width:160px;" />
+        <button type="button" id="driverChatNudgeBtn" class="secondary small" style="margin:0;width:auto;" onclick="sendDriverBookingNudge()" title="Chamar atenção do passageiro (estilo MSN)">👋 Chamar Atenção</button>
         <button type="submit" class="green small" style="margin:0;width:auto;">Enviar</button>
       </form>
     </dialog>
@@ -2802,7 +2821,11 @@
               );
             }
           }
+          if (ev.data?.eventType === "nudge") {
+            triggerDriverMsnNudge(ev.summary || "👋 Passageiro chamou sua atenção!");
+          }
           if (ev.data?.eventType === "chat_message" && ev.data?.message) {
+            playDriverMsnSound(false);
             if (activeChatBookingId && ev.data.bookingId === activeChatBookingId) {
               if (!driverChatMessagesCache.some((m) => m.messageId === ev.data.message.messageId)) {
                 driverChatMessagesCache.push(ev.data.message);
@@ -3051,10 +3074,144 @@
         startDriverLiveGpsWatch({ silentAutoResume: true });
       }
 
+      function playDriverMsnSound(isNudge) {
+        try {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtx) return;
+          const ctx = new AudioCtx();
+          const now = ctx.currentTime;
+          const notes = isNudge ? [520, 660, 520, 740, 520] : [587.33, 880];
+          notes.forEach((freq, idx) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = isNudge ? "triangle" : "sine";
+            osc.frequency.setValueAtTime(freq, now + idx * 0.085);
+            gain.gain.setValueAtTime(0.001, now + idx * 0.085);
+            gain.gain.exponentialRampToValueAtTime(isNudge ? 0.18 : 0.11, now + idx * 0.085 + 0.015);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.085 + 0.14);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now + idx * 0.085);
+            osc.stop(now + idx * 0.085 + 0.15);
+          });
+          setTimeout(() => ctx.close().catch(() => {}), 800);
+        } catch {
+          // ignore autoplay block
+        }
+      }
+
+      function triggerDriverMsnNudge(summaryText) {
+        document.body.classList.remove("msn-shaking");
+        void document.body.offsetWidth;
+        document.body.classList.add("msn-shaking");
+        playDriverMsnSound(true);
+        if (navigator.vibrate) navigator.vibrate([220, 80, 220, 80, 320]);
+        if (window.openrideToast) window.openrideToast(summaryText || "👋 Chamando atenção!", "info");
+      }
+
+      function openLiveCentralWindow() {
+        const win = window.open("/central", "openride_central_ao_vivo", "width=460,height=720,resizable=yes,scrollbars=yes");
+        if (win) win.focus();
+      }
+
+      function urlBase64ToUint8Array(base64String) {
+        const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+        const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+        const rawData = atob(base64);
+        const output = new Uint8Array(rawData.length);
+        for (let i = 0; i < rawData.length; i++) output[i] = rawData.charCodeAt(i);
+        return output;
+      }
+
+      async function enableDriverWebPush() {
+        const msg = document.getElementById("driverPushStatusMsg");
+        const btn = document.getElementById("driverWebPushBtn");
+        if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+          if (msg) msg.innerHTML = `<span class="err">Navegador sem suporte a Web Push em segundo plano.</span>`;
+          return;
+        }
+        try {
+          if (msg) msg.textContent = "Ativando notificações em segundo plano...";
+          const perm = await Notification.requestPermission();
+          if (perm !== "granted") {
+            if (msg) msg.innerHTML = `<span class="err">Permissão de notificação negada no navegador.</span>`;
+            return;
+          }
+          const keyRes = await fetch("/api/public/push/vapid-key");
+          const keyData = await keyRes.json();
+          const reg = await navigator.serviceWorker.register("/sw.js");
+          await navigator.serviceWorker.ready;
+          let sub = await reg.pushManager.getSubscription();
+          if (!sub) {
+            sub = await reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
+            });
+          }
+          const saveRes = await fetch("/api/me/push/subscribe", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ subscription: sub.toJSON() }),
+          });
+          const saveData = await saveRes.json();
+          if (!saveRes.ok) {
+            if (msg) msg.innerHTML = `<span class="err">${escapeHtml(saveData.error || "Erro ao salvar Push.")}</span>`;
+            return;
+          }
+          if (btn) btn.textContent = `🔔 Push Ativo (${saveData.pushSubscriptionsCount || 1})`;
+          if (msg) msg.innerHTML = `<span class="ok">Notificações Push ativas! Você receberá alertas de corridas e chat mesmo com a aba fechada.</span>`;
+          playDriverMsnSound(false);
+        } catch (err) {
+          if (msg) msg.innerHTML = `<span class="err">${escapeHtml(err instanceof Error ? err.message : "Erro ao ativar Push.")}</span>`;
+        }
+      }
+
+      async function sendDriverBookingNudge() {
+        if (!activeChatBookingId) return;
+        const btn = document.getElementById("driverChatNudgeBtn");
+        if (btn) btn.disabled = true;
+        try {
+          const res = await fetch(`/api/me/bookings/${encodeURIComponent(activeChatBookingId)}/nudge`, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ message: "chamou sua atenção na corrida!" }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            if (window.openrideToast) window.openrideToast(data.error || "Aguarde antes de chamar atenção novamente.", "error");
+            return;
+          }
+          if (data.message && !driverChatMessagesCache.some((m) => m.messageId === data.message.messageId)) {
+            driverChatMessagesCache.push(data.message);
+            renderDriverChatMessages();
+          }
+          if (window.openrideToast) window.openrideToast("👋 Atenção chamada (MSN + Push enviado)!", "success");
+        } finally {
+          setTimeout(() => {
+            if (btn) btn.disabled = false;
+          }, 3000);
+        }
+      }
+
+      (function initAutoOpenCentralPref() {
+        const chk = document.getElementById("autoOpenCentralCheck");
+        if (!chk) return;
+        chk.checked = localStorage.getItem("openride_auto_open_central") !== "false";
+        chk.addEventListener("change", () => {
+          localStorage.setItem("openride_auto_open_central", chk.checked ? "true" : "false");
+        });
+      })();
+
       async function toggleDriverLiveGps() {
         if (driverGpsWatchId !== null || driverIsOnline) {
           await stopDriverLiveGps();
           return;
+        }
+        const autoOpen = document.getElementById("autoOpenCentralCheck")?.checked !== false;
+        if (autoOpen) {
+          openLiveCentralWindow();
         }
         startDriverLiveGpsWatch({ silentAutoResume: false });
       }

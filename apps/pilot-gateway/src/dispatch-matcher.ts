@@ -38,6 +38,8 @@ export interface DriverDispatchCandidate {
   whatsappAlertsEnabled?: boolean;
   alertEmail?: string;
   emailAlertsEnabled?: boolean;
+  /** True when the driver is currently Online or has browser Web Push / Live Central active */
+  liveCentralOrPushEnabled?: boolean;
   alertRadiusKm: number;
   minAlertCooldownSec: number;
   lastAlertSentMs: number | null;
@@ -272,7 +274,8 @@ export function matchDriversForOpenRide(
 
     const hasWhatsApp = Boolean(c.whatsappE164 && c.whatsappAlertsEnabled !== false);
     const hasEmail = Boolean(c.alertEmail && c.emailAlertsEnabled);
-    if (!hasWhatsApp && !hasEmail) continue;
+    const hasLivePush = Boolean(c.liveCentralOrPushEnabled);
+    if (!hasWhatsApp && !hasEmail && !hasLivePush) continue;
 
     // Anti-spam cooldown per driver (skip cooldown for direct/priority target so client isn't ignored)
     if (

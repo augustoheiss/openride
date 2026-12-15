@@ -83,6 +83,11 @@ import { AvatarValidationError, DriverAvatarStore } from "./avatar-store.js";
 import { RideChatService } from "./ride-chat.js";
 import { RecommendationService } from "./recommendations.js";
 import {
+  LiveNotificationService,
+  type LiveActivityCategory,
+  type LiveNotificationServiceOptions,
+} from "./live-notifications.js";
+import {
   BRAZIL_VEHICLE_CATALOG,
   VEHICLE_FEATURE_OPTIONS,
   sanitizeVehicleFeatures,
@@ -218,6 +223,8 @@ export interface PilotGatewayOptions {
   googleOAuth?: Partial<GoogleOAuthConfig> | null;
   /** Optional Wave 12 zero-card Maps Guardrail configuration (HERE / Geoapify / LocationIQ + SQLite cache) */
   mapsGuardrail?: MapsGuardrailConfig;
+  /** Optional Wave 13 Web Push & MSN Live Central configuration */
+  liveNotifications?: LiveNotificationServiceOptions;
 }
 
 export interface RunningPilotGateway {
@@ -236,6 +243,7 @@ export interface RunningPilotGateway {
   rideChat: RideChatService;
   recommendations: RecommendationService;
   mapsGovernor: MapsBudgetGovernor;
+  liveNotifications: LiveNotificationService;
   paymentAdapter: BcbPixApiPaymentAdapter;
   geocoder: GeocodingPort;
   telemetry: TelemetryEngine;
@@ -431,6 +439,7 @@ export async function startPilotGateway(
   const publicQuoteRateLimiter = new SlidingWindowRateLimiter(30, 60_000);
   const publicConfirmRateLimiter = new SlidingWindowRateLimiter(20, 60_000);
   const chatRateLimiter = new SlidingWindowRateLimiter(30, 60_000);
+  const nudgeRateLimiter = new SlidingWindowRateLimiter(1, 25_000);
   const recommendationRateLimiter = new SlidingWindowRateLimiter(10, 15 * 60_000);
   const twoFaRateLimiter = new SlidingWindowRateLimiter(8, 15 * 60_000);
   const passengerAuthRateLimiter = new SlidingWindowRateLimiter(10, 15 * 60_000);
@@ -811,6 +820,27 @@ export async function startPilotGateway(
   );
   const openRequestStreamClients = new Map<string, Set<express.Response>>();
   const driverLastKnownCoords = new Map<string, { lat: number; lng: number; updatedAtMs: number }>();
+  const getLiveDriverCoords = (
+    driverId: string,
+  ): { lat: number; lng: number; updatedAtMs: number } | undefined => {
+    const cached = driverLastKnownCoords.get(driverId);
+    if (cached) return cached;
+    const persisted = auth.getDriverOnlineState(driverId);
+    if (
+      persisted.online &&
+      typeof persisted.lastLat === "number" &&
+      typeof persisted.lastLng === "number"
+    ) {
+      return {
+        lat: persisted.lastLat,
+        lng: persisted.lastLng,
+        updatedAtMs: persisted.lastUpdatedAtIso
+          ? Date.parse(persisted.lastUpdatedAtIso) || nowFn().getTime()
+          : nowFn().getTime(),
+      };
+    }
+    return undefined;
+  };
   const whatsappAlertNotifier: WhatsAppAlertNotifierPort =
     options.whatsappAlertNotifier ?? createWhatsAppAlertNotifierFromEnv();
   const emailAlertNotifier: EmailAlertNotifierPort =
@@ -937,6 +967,14 @@ export async function startPilotGateway(
     fetchImpl: effectiveMapsGuardrailCfg.fetchImpl,
     timeoutMs: effectiveMapsGuardrailCfg.timeoutMs,
   });
+  const liveNotifications = new LiveNotificationService(
+    path.join(dataDir, "db", "live-notifications.sqlite"),
+    {
+      ...options.liveNotifications,
+      now: options.liveNotifications?.now ?? nowFn,
+    },
+  );
+  const liveFeedSseClients = new Set<express.Response>();
 
   const findActiveRideForDriver = (srv: RunningDriverAgentServer): ActiveRideDropoffInfo | undefined => {
     const trackings = srv.ledger.listBookingTrackings(srv.driverId);
@@ -976,7 +1014,7 @@ export async function startPilotGateway(
       }
     }
 
-    const live = driverLastKnownCoords.get(driverId);
+    const live = getLiveDriverCoords(driverId);
     const vehicleInfo = auth.getVehicleInfo(driverId);
     const inRadius = findOpenRidesWithinDriverRadius(
       openRequests,
@@ -1132,28 +1170,32 @@ export async function startPilotGateway(
     try {
       const nowMs = nowFn().getTime();
       const nowIso = new Date(nowMs).toISOString();
-      const enabledPrefs = auth.listAlertEnabledDrivers();
-      const prefsByDriverId = new Map(enabledPrefs.map((p) => [p.driverId, p]));
+      const prefsByDriverId = new Map<string, ReturnType<typeof auth.getDriverAlertPrefs>>();
       const candidates: DriverDispatchCandidate[] = [];
 
-      for (const pref of enabledPrefs) {
+      for (const [driverId, srv] of drivers.entries()) {
+        const pref = auth.getDriverAlertPrefs(driverId);
+        prefsByDriverId.set(driverId, pref);
         const hasWa = Boolean(pref.whatsappAlertsEnabled && pref.whatsappE164);
         const hasEmail = Boolean(pref.emailAlertsEnabled && pref.alertEmail);
-        if (!hasWa && !hasEmail) continue;
-        const srv = drivers.get(pref.driverId);
-        if (!srv) continue; // Only verified/active drivers receive alerts!
-        const live = driverLastKnownCoords.get(pref.driverId);
-        const vehicleInfo = auth.getVehicleInfo(pref.driverId);
+        const onlineState = auth.getDriverOnlineState(driverId);
+        const hasPushSubs = liveNotifications.listPushSubscriptions("driver", driverId).length > 0;
+        const isDirectTarget = request.targetDriverId === driverId;
+        if (!hasWa && !hasEmail && !onlineState.online && !hasPushSubs && !isDirectTarget) continue;
+
+        const live = getLiveDriverCoords(driverId);
+        const vehicleInfo = auth.getVehicleInfo(driverId);
         candidates.push({
-          driverId: pref.driverId,
+          driverId,
           displayName: srv.policy.displayName,
           whatsappE164: pref.whatsappE164,
           whatsappAlertsEnabled: pref.whatsappAlertsEnabled,
           alertEmail: pref.alertEmail,
           emailAlertsEnabled: pref.emailAlertsEnabled,
+          liveCentralOrPushEnabled: onlineState.online || hasPushSubs || isDirectTarget,
           alertRadiusKm: pref.alertRadiusKm,
           minAlertCooldownSec: pref.minAlertCooldownSec,
-          lastAlertSentMs: openRideBoard.getLastAlertSentMs(pref.driverId),
+          lastAlertSentMs: openRideBoard.getLastAlertSentMs(driverId),
           vehicleClass: srv.policy.vehicleClass,
           vehicleModel: vehicleInfo.model,
           vehicleFeatures: vehicleInfo.features,
@@ -1167,13 +1209,13 @@ export async function startPilotGateway(
             },
             liveGps: live,
             activeRide: findActiveRideForDriver(srv),
-            allowBaseFallback: pref.alertFromBaseWhenOffline,
+            allowBaseFallback: pref.alertFromBaseWhenOffline || onlineState.online,
             nowMs,
           },
         });
       }
 
-      const matches = matchDriversForOpenRide(request, candidates, { nowMs, maxRecipients: 15 });
+      const matches = matchDriversForOpenRide(request, candidates, { nowMs, maxRecipients: 20 });
       if (matches.length === 0) return;
 
       const isDirectOnly = request.visibility === "direct_only" && Boolean(request.targetDriverId);
@@ -1182,19 +1224,74 @@ export async function startPilotGateway(
         const srv = drivers.get(match.driverId);
         const pref = prefsByDriverId.get(match.driverId);
         if (!srv || !pref) return;
+
+        const hasWa = Boolean(pref.whatsappAlertsEnabled && pref.whatsappE164);
+        const hasEmail = Boolean(pref.emailAlertsEnabled && pref.alertEmail);
+        const mirroredChannels: string[] = [];
+        if (hasEmail && emailAlertNotifier.providerName !== "disabled") mirroredChannels.push("email");
+        if (hasWa && whatsappAlertNotifier.providerName !== "disabled") mirroredChannels.push("whatsapp");
+
+        const category: LiveActivityCategory =
+          match.matchReason === "direct"
+            ? "direct_proposal"
+            : match.matchReason === "trusted_network"
+              ? "trusted_network_ride"
+              : match.matchReason === "vehicle_model"
+                ? "open_ride_model_match"
+                : "open_ride_radius";
+
+        const titlePrefix =
+          category === "direct_proposal"
+            ? "⭐ Proposta Direta Exclusiva"
+            : category === "trusted_network_ride"
+              ? "🤝 Pedido da Rede de Indicação"
+              : category === "open_ride_model_match"
+                ? "🚘 Pedido para o Modelo do Seu Carro"
+                : "🚗 Novo Pedido no Seu Raio";
+
+        const priceRange =
+          request.minPriceCents === request.maxPriceCents
+            ? `R$ ${centsToBrl(request.maxPriceCents)}`
+            : `R$ ${centsToBrl(request.minPriceCents)}–${centsToBrl(request.maxPriceCents)}`;
+        const modelInfo = request.preferredVehicleModel ? ` · Carro: ${request.preferredVehicleModel}` : "";
+        const distInfo = Number.isFinite(match.distanceKm) ? ` (${match.distanceKm.toFixed(1)} km de você)` : "";
+
+        const mirrorTask = liveNotifications.publish({
+          ownerType: "driver",
+          ownerId: match.driverId,
+          category,
+          title: `${titlePrefix} · ${priceRange}`,
+          body: `${request.pickup.zoneLabel} → ${request.dropoff.zoneLabel}${distInfo}${modelInfo}`,
+          url: "/meu-painel",
+          badge: priceRange,
+          channels: mirroredChannels,
+          pushTag: `open-ride-${request.requestId}`,
+          metadata: {
+            requestId: request.requestId,
+            distanceKm: match.distanceKm,
+            matchReason: match.matchReason,
+            visibility: request.visibility,
+          },
+        });
+
         const driverOpenRequests =
           isDirectOnly || isTrustedNetwork
             ? [request]
             : openRideBoard.listOpenRequestsForDriver(match.driverId, nowIso);
-        await dispatchOpenRidesDigestForDriver({
-          driverId: match.driverId,
-          srv,
-          pref,
-          openRequests: driverOpenRequests,
-          nowMs,
-          nowIso,
-          ignoreCooldown: isDirectOnly || match.driverId === request.targetDriverId,
-        });
+        const digestTask =
+          hasWa || hasEmail
+            ? dispatchOpenRidesDigestForDriver({
+                driverId: match.driverId,
+                srv,
+                pref,
+                openRequests: driverOpenRequests,
+                nowMs,
+                nowIso,
+                ignoreCooldown: isDirectOnly || match.driverId === request.targetDriverId,
+              })
+            : Promise.resolve();
+
+        await Promise.allSettled([mirrorTask, digestTask]);
       };
 
       // Concurrency cap (5 drivers at a time) so outbound alerts never overload the server
@@ -1270,6 +1367,30 @@ export async function startPilotGateway(
           }),
         );
       }
+
+      const mirroredChannels: string[] = [];
+      if (emailAlertNotifier.providerName !== "disabled" && pref.emailAlertsEnabled && pref.alertEmail) {
+        mirroredChannels.push("email");
+      }
+      if (whatsappAlertNotifier.providerName !== "disabled" && pref.whatsappAlertsEnabled && pref.whatsappE164) {
+        mirroredChannels.push("whatsapp");
+      }
+      tasks.push(
+        liveNotifications.publish({
+          ownerType: "driver",
+          ownerId: input.driverId,
+          category: input.isPixPaid ? "pix_confirmed" : "booking_confirmed",
+          title: input.isPixPaid
+            ? `💸 Pix Confirmado · R$ ${centsToBrl(input.fareCents)}`
+            : `✅ Corrida Confirmada · R$ ${centsToBrl(input.fareCents)}`,
+          body: `${input.passengerName}: ${input.pickup.zoneLabel} → ${input.dropoff.zoneLabel} (${input.bookingId})`,
+          url: "/meu-painel",
+          badge: `R$ ${centsToBrl(input.fareCents)}`,
+          channels: mirroredChannels,
+          pushTag: `booking-${input.bookingId}`,
+          metadata: { bookingId: input.bookingId, isPixPaid: Boolean(input.isPixPaid) },
+        }),
+      );
 
       if (tasks.length > 0) {
         await Promise.allSettled(tasks);
@@ -1488,6 +1609,23 @@ export async function startPilotGateway(
     const targets = bookingTrackingClients.get(key);
     if (!targets || targets.size === 0) return;
     const payload = `data: ${JSON.stringify({ eventType: "chat_message", bookingId, message })}\n\n`;
+    for (const res of [...targets]) {
+      safeWriteSse(res, payload, () => {
+        targets.delete(res);
+        if (targets.size === 0) bookingTrackingClients.delete(key);
+      });
+    }
+  };
+
+  const pushBookingNudgeEvent = (
+    driverId: string,
+    bookingId: string,
+    nudge: { fromRole: "driver" | "passenger"; fromName: string; message: string; createdAtIso: string },
+  ) => {
+    const key = `${driverId}:${bookingId}`;
+    const targets = bookingTrackingClients.get(key);
+    if (!targets || targets.size === 0) return;
+    const payload = `data: ${JSON.stringify({ eventType: "nudge", bookingId, ...nudge })}\n\n`;
     for (const res of [...targets]) {
       safeWriteSse(res, payload, () => {
         targets.delete(res);
@@ -1722,6 +1860,9 @@ export async function startPilotGateway(
   });
   app.get("/meu-painel", (_req, res) => {
     res.sendFile(path.join(publicDir, "driver.html"));
+  });
+  app.get("/central", (_req, res) => {
+    res.sendFile(path.join(publicDir, "central.html"));
   });
   app.get("/book", (_req, res) => {
     res.sendFile(path.join(publicDir, "book.html"));
@@ -3455,10 +3596,11 @@ export async function startPilotGateway(
       fs.rmSync(policyFile, { force: true });
     }
 
-    // 6. Delete SQLite account + avatar + chat + recommendations (LGPD Art. 18)
+    // 6. Delete SQLite account + avatar + chat + recommendations + live push/logs (LGPD Art. 18)
     avatarStore.deleteAvatar(session.driverId);
     rideChat.purgeByDriver(session.driverId);
     recommendations.purgeByDriver(session.driverId);
+    liveNotifications.purgeOwnerData("driver", session.driverId);
     auth.deleteAccount(session.driverId);
 
     // 7. Postcondition verification
@@ -4443,7 +4585,204 @@ export async function startPilotGateway(
       nowIso: nowFn().toISOString(),
     });
     pushBookingChatEvent(session.driverId, bookingId, message);
+    void liveNotifications.publish({
+      ownerType: "passenger_booking",
+      ownerId: `${session.driverId}:${bookingId}`,
+      category: "chat_message",
+      title: `💬 Mensagem de ${srv.policy.displayName}`,
+      body: text.slice(0, 180),
+      url: `/book/${encodeURIComponent(session.driverId)}`,
+      pushTag: `chat-${bookingId}`,
+      metadata: { bookingId, driverId: session.driverId },
+    });
     return res.status(201).json({ ok: true, message });
+  });
+
+  // Wave 13: MSN-style "Chamar Atenção" (Nudge) from Driver -> Passenger
+  app.post("/api/me/bookings/:bookingId/nudge", requireOwnDriverSession, async (req, res) => {
+    const session = getDriverSession(req);
+    const bookingId = String(req.params.bookingId ?? "").trim();
+    const rateKey = `nudge:drv:${session.driverId}:${bookingId}`;
+    const rate = nudgeRateLimiter.check(rateKey);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Aguarde ${rate.retryAfterSeconds}s antes de chamar atenção novamente.`,
+      });
+    }
+    const srv = drivers.get(session.driverId);
+    if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
+    const slot = srv.ledger.getBookingById(session.driverId, bookingId);
+    const settlement = srv.ledger.getBookingSettlement(session.driverId, bookingId);
+    if (!slot && !settlement) {
+      return res.status(404).json({ error: "Reserva não encontrada." });
+    }
+    nudgeRateLimiter.recordFailure(rateKey);
+
+    const nowIso = nowFn().toISOString();
+    const note =
+      typeof req.body?.message === "string" && req.body.message.trim()
+        ? req.body.message.trim().slice(0, 120)
+        : "chamou sua atenção na corrida!";
+    const chatMsg = rideChat.postMessage({
+      bookingId,
+      driverId: session.driverId,
+      senderRole: "system",
+      senderName: srv.policy.displayName,
+      body: `👋 ${srv.policy.displayName} ${note}`,
+      nowIso,
+    });
+    pushBookingChatEvent(session.driverId, bookingId, chatMsg);
+    pushBookingNudgeEvent(session.driverId, bookingId, {
+      fromRole: "driver",
+      fromName: srv.policy.displayName,
+      message: note,
+      createdAtIso: nowIso,
+    });
+    const pushed = await liveNotifications.publish({
+      ownerType: "passenger_booking",
+      ownerId: `${session.driverId}:${bookingId}`,
+      category: "nudge",
+      title: `👋 ${srv.policy.displayName} chamou sua atenção!`,
+      body: `${note} (Corrida ${bookingId})`,
+      url: `/book/${encodeURIComponent(session.driverId)}`,
+      nudge: true,
+      pushTag: `nudge-${bookingId}`,
+      metadata: { bookingId, driverId: session.driverId, fromRole: "driver" },
+    });
+    return res.json({ ok: true, nudgeSent: true, pushSent: pushed.pushSent, message: chatMsg });
+  });
+
+  // Wave 13: Public VAPID key + Driver Live Central Feed & Web Push Subscriptions
+  app.get("/api/public/push/vapid-key", (_req, res) => {
+    return res.json({
+      enabled: true,
+      publicKey: liveNotifications.getVapidPublicKey(),
+    });
+  });
+
+  app.get("/api/me/live-feed", requireOwnDriverSession, (req, res) => {
+    const session = getDriverSession(req);
+    const limit = Number(req.query.limit ?? 80);
+    return res.json({
+      ok: true,
+      driverId: session.driverId,
+      onlineState: auth.getDriverOnlineState(session.driverId),
+      pushSubscriptionsCount: liveNotifications.listPushSubscriptions("driver", session.driverId).length,
+      vapidPublicKey: liveNotifications.getVapidPublicKey(),
+      logs: liveNotifications.listLogs("driver", session.driverId, Number.isFinite(limit) ? limit : 80),
+    });
+  });
+
+  app.get("/api/me/live-feed/stream", requireOwnDriverSession, (req, res) => {
+    const session = getDriverSession(req);
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+    liveFeedSseClients.add(res);
+
+    safeWriteSse(
+      res,
+      `data: ${JSON.stringify({
+        type: "snapshot",
+        onlineState: auth.getDriverOnlineState(session.driverId),
+        pushSubscriptionsCount: liveNotifications.listPushSubscriptions("driver", session.driverId).length,
+        logs: liveNotifications.listLogs("driver", session.driverId, 50),
+      })}\n\n`,
+    );
+
+    const unsubscribe = liveNotifications.subscribeLiveFeed("driver", session.driverId, (record) => {
+      safeWriteSse(
+        res,
+        `data: ${JSON.stringify({
+          type: record.nudge ? "nudge" : "log",
+          record,
+          onlineState: auth.getDriverOnlineState(session.driverId),
+        })}\n\n`,
+      );
+    });
+
+    const keepAlive = setInterval(() => {
+      safeWriteSse(res, `: ping\n\n`);
+    }, 25_000);
+
+    req.on("close", () => {
+      clearInterval(keepAlive);
+      unsubscribe();
+      liveFeedSseClients.delete(res);
+    });
+  });
+
+  app.post("/api/me/push/subscribe", requireOwnDriverSession, (req, res) => {
+    const session = getDriverSession(req);
+    const sub = req.body?.subscription ?? req.body;
+    if (!sub || typeof sub.endpoint !== "string" || !sub.keys) {
+      return res.status(400).json({ error: "Inscrição Web Push inválida (endpoint e keys obrigatórios)." });
+    }
+    try {
+      const saved = liveNotifications.savePushSubscription({
+        ownerType: "driver",
+        ownerId: session.driverId,
+        subscription: {
+          endpoint: sub.endpoint,
+          keys: {
+            p256dh: String(sub.keys.p256dh ?? ""),
+            auth: String(sub.keys.auth ?? ""),
+          },
+        },
+        userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined,
+      });
+      return res.status(201).json({
+        ok: true,
+        subId: saved.subId,
+        pushSubscriptionsCount: liveNotifications.listPushSubscriptions("driver", session.driverId).length,
+      });
+    } catch (err) {
+      return res.status(400).json({
+        error: err instanceof Error ? err.message : "Falha ao salvar inscrição Web Push.",
+      });
+    }
+  });
+
+  app.post("/api/me/push/unsubscribe", requireOwnDriverSession, (req, res) => {
+    const session = getDriverSession(req);
+    const endpoint = typeof req.body?.endpoint === "string" ? req.body.endpoint.trim() : undefined;
+    const removed = liveNotifications.removePushSubscription("driver", session.driverId, endpoint);
+    return res.json({
+      ok: true,
+      removed,
+      pushSubscriptionsCount: liveNotifications.listPushSubscriptions("driver", session.driverId).length,
+    });
+  });
+
+  app.post("/api/me/push/test", requireOwnDriverSession, async (req, res) => {
+    const session = getDriverSession(req);
+    const rateKey = `push-test:${session.driverId}`;
+    const rate = alertTestRateLimiter.check(rateKey);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Aguarde ${rate.retryAfterSeconds}s antes de enviar outro teste de notificação.`,
+      });
+    }
+    alertTestRateLimiter.recordFailure(rateKey);
+    const result = await liveNotifications.publish({
+      ownerType: "driver",
+      ownerId: session.driverId,
+      category: "nudge",
+      title: "👋 Teste OpenRide — Central Ao Vivo & Push Ativos!",
+      body: "Seus alertas no navegador e celular (mesmo com a aba fechada) estão funcionando perfeitamente.",
+      url: "/central",
+      nudge: true,
+      pushTag: "openride-push-test",
+    });
+    return res.json({
+      ok: true,
+      pushSent: result.pushSent,
+      pushFailed: result.pushFailed,
+      record: result.record,
+    });
   });
 
   // Driver -> Passenger Anonymous Moderated Recommendation (after ride completion)
@@ -4615,6 +4954,7 @@ export async function startPilotGateway(
       : 0;
 
     const nowIso = nowFn().toISOString();
+    const wasOnlineBefore = auth.getDriverOnlineState(session.driverId).online;
     driverLastKnownCoords.set(session.driverId, { lat, lng, updatedAtMs: nowFn().getTime() });
     const onlineState = auth.setDriverOnlineState(session.driverId, {
       online: true,
@@ -4622,6 +4962,18 @@ export async function startPilotGateway(
       lng,
       nowIso,
     });
+    if (!wasOnlineBefore) {
+      void liveNotifications.publish({
+        ownerType: "driver",
+        ownerId: session.driverId,
+        category: "status_online",
+        title: "🟢 Você ficou Online (Turno Ativo)",
+        body: `GPS registrado em ${lat.toFixed(4)}, ${lng.toFixed(4)}. Você permanecerá Online mesmo se fechar a aba — só sai ao clicar em 'Ficar Offline' ou sair da conta.`,
+        url: "/central",
+        badge: "ONLINE",
+        sendWebPush: false,
+      });
+    }
     if (auth.getFinanceCloudSyncEnabled(session.driverId)) {
       try {
         getOrCreateDriverFinanceStore(session.driverId).touchWorkSessionFromGps(
@@ -4712,8 +5064,21 @@ export async function startPilotGateway(
 
   app.post("/api/me/gps/offline", requireOwnDriverSession, (req, res) => {
     const session = getDriverSession(req);
+    const wasOnline = auth.getDriverOnlineState(session.driverId).online;
     driverLastKnownCoords.delete(session.driverId);
     auth.setDriverOnlineState(session.driverId, { online: false });
+    if (wasOnline) {
+      void liveNotifications.publish({
+        ownerType: "driver",
+        ownerId: session.driverId,
+        category: "status_offline",
+        title: "⏹ Você ficou Offline",
+        body: "Turno encerrado manualmente e localização removida do Mapa Vivo.",
+        url: "/central",
+        badge: "OFFLINE",
+        sendWebPush: false,
+      });
+    }
     if (auth.getFinanceCloudSyncEnabled(session.driverId)) {
       try {
         getOrCreateDriverFinanceStore(session.driverId).closeActiveWorkSession(
@@ -5035,7 +5400,7 @@ export async function startPilotGateway(
           lng: srv.policy.baseLocation.lng,
           zoneLabel: srv.policy.serviceArea.city,
         },
-        liveGps: driverLastKnownCoords.get(session.driverId),
+        liveGps: getLiveDriverCoords(session.driverId),
         activeRide: findActiveRideForDriver(srv),
         allowBaseFallback: true,
         nowMs,
@@ -5206,7 +5571,7 @@ export async function startPilotGateway(
       passengerCancelToken = crypto.randomBytes(32).toString("hex");
       const cancelTokenHash = crypto.createHash("sha256").update(passengerCancelToken).digest("hex");
 
-      const driverLocForCost = driverLastKnownCoords.get(srv.driverId) ?? srv.policy.baseLocation;
+      const driverLocForCost = getLiveDriverCoords(srv.driverId) ?? srv.policy.baseLocation;
       const estDeadheadKm = Number(haversineKm(driverLocForCost, r.pickup).toFixed(2));
       const estOperatingCostCents = Math.round(
         (r.estimatedDistanceKm + estDeadheadKm) * srv.policy.operatingCostPerKmCents,
@@ -5229,7 +5594,7 @@ export async function startPilotGateway(
         referralCreditCents: 0,
       });
 
-      const driverLoc = driverLastKnownCoords.get(srv.driverId) ?? srv.policy.baseLocation;
+      const driverLoc = getLiveDriverCoords(srv.driverId) ?? srv.policy.baseLocation;
       srv.ledger.upsertBookingTracking({
         bookingId,
         driverId: srv.driverId,
@@ -6282,6 +6647,17 @@ export async function startPilotGateway(
       summary: `✅ Passageiro confirmou embarque e dados do veículo na reserva ${bookingId} — pronto para Pix no início da viagem.`,
       data: { bookingId, passengerBoardingConfirmedAtIso: updated.passengerBoardingConfirmedAtIso },
     });
+    void liveNotifications.publish({
+      ownerType: "driver",
+      ownerId: driverId,
+      category: "boarding_confirmed",
+      title: "✅ Passageiro Confirmou Embarque!",
+      body: `Dados do veículo e motorista conferidos na reserva ${bookingId}. Pronto para Pix e início da viagem.`,
+      url: "/meu-painel",
+      badge: "EMBARQUE",
+      pushTag: `boarding-${bookingId}`,
+      metadata: { bookingId },
+    });
     return res.json({
       ok: true,
       passengerBoardingConfirmedAtIso: updated.passengerBoardingConfirmedAtIso,
@@ -6347,7 +6723,111 @@ export async function startPilotGateway(
       summary: `💬 Nova mensagem do passageiro (${bookingId}): "${message.body.slice(0, 80)}"`,
       data: { eventType: "chat_message", bookingId, message },
     });
+    void liveNotifications.publish({
+      ownerType: "driver",
+      ownerId: driverId,
+      category: "chat_message",
+      title: `💬 ${senderLabel} (${bookingId})`,
+      body: message.body.slice(0, 200),
+      url: "/meu-painel",
+      badge: "CHAT",
+      pushTag: `chat-${bookingId}`,
+      metadata: { bookingId, senderLabel },
+    });
     return res.status(201).json({ ok: true, message });
+  });
+
+  // Wave 13: Passenger Web Push subscription for an active booking
+  app.post("/api/public/bookings/:driverId/:bookingId/push/subscribe", (req, res) => {
+    const driverId = String(req.params.driverId);
+    const bookingId = String(req.params.bookingId);
+    const token = String(req.body?.cancelToken ?? req.body?.token ?? req.query.token ?? "").trim();
+    if (!verifyPassengerBookingToken(driverId, bookingId, token)) {
+      return res.status(403).json({ error: "Token da reserva inválido." });
+    }
+    const sub = req.body?.subscription;
+    if (!sub || typeof sub.endpoint !== "string" || !sub.keys) {
+      return res.status(400).json({ error: "Inscrição Web Push inválida." });
+    }
+    try {
+      const saved = liveNotifications.savePushSubscription({
+        ownerType: "passenger_booking",
+        ownerId: `${driverId}:${bookingId}`,
+        subscription: {
+          endpoint: sub.endpoint,
+          keys: {
+            p256dh: String(sub.keys.p256dh ?? ""),
+            auth: String(sub.keys.auth ?? ""),
+          },
+        },
+        userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined,
+      });
+      return res.status(201).json({ ok: true, subId: saved.subId });
+    } catch (err) {
+      return res.status(400).json({
+        error: err instanceof Error ? err.message : "Falha ao salvar inscrição Web Push.",
+      });
+    }
+  });
+
+  // Wave 13: MSN-style "Chamar Atenção" (Nudge) from Passenger -> Driver
+  app.post("/api/public/bookings/:driverId/:bookingId/nudge", async (req, res) => {
+    const driverId = String(req.params.driverId);
+    const bookingId = String(req.params.bookingId);
+    const token = String(req.body?.cancelToken ?? req.body?.token ?? req.query.token ?? "").trim();
+    if (!verifyPassengerBookingToken(driverId, bookingId, token)) {
+      return res.status(403).json({ error: "Token da reserva inválido." });
+    }
+    const rateKey = `nudge:pax:${driverId}:${bookingId}`;
+    const rate = nudgeRateLimiter.check(rateKey);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Aguarde ${rate.retryAfterSeconds}s antes de chamar atenção novamente.`,
+      });
+    }
+    nudgeRateLimiter.recordFailure(rateKey);
+
+    const paxSession = resolveSessionPassenger(req);
+    const senderLabel =
+      paxSession?.displayName ||
+      (typeof req.body?.senderLabel === "string" && req.body.senderLabel.trim()
+        ? req.body.senderLabel.trim().slice(0, 60)
+        : "Passageiro");
+    const note =
+      typeof req.body?.message === "string" && req.body.message.trim()
+        ? req.body.message.trim().slice(0, 120)
+        : "chamou sua atenção na corrida!";
+    const nowIso = nowFn().toISOString();
+    const chatMsg = rideChat.postMessage({
+      bookingId,
+      driverId,
+      senderRole: "system",
+      senderName: senderLabel,
+      body: `👋 ${senderLabel} ${note}`,
+      nowIso,
+    });
+    pushBookingChatEvent(driverId, bookingId, chatMsg);
+    pushDriverAlert({
+      timestampIso: nowIso,
+      agentId: driverId,
+      phase: "booking_confirmed",
+      summary: `👋 ${senderLabel} chamou sua atenção na corrida ${bookingId}!`,
+      data: { eventType: "nudge", bookingId, fromRole: "passenger", fromName: senderLabel, message: note },
+    });
+    const pushed = await liveNotifications.publish({
+      ownerType: "driver",
+      ownerId: driverId,
+      category: "nudge",
+      title: `👋 ${senderLabel} chamou sua atenção!`,
+      body: `${note} (Corrida ${bookingId})`,
+      url: "/meu-painel",
+      badge: "MSN NUDGE",
+      nudge: true,
+      pushTag: `nudge-${bookingId}`,
+      metadata: { bookingId, fromRole: "passenger", fromName: senderLabel },
+    });
+    return res.json({ ok: true, nudgeSent: true, pushSent: pushed.pushSent, message: chatMsg });
   });
 
   // Passenger -> Driver Anonymous Moderated Recommendation (after ride completion)
@@ -6691,6 +7171,7 @@ export async function startPilotGateway(
     rideChat,
     recommendations,
     mapsGovernor,
+    liveNotifications,
     paymentAdapter,
     geocoder,
     telemetry,
@@ -6705,6 +7186,8 @@ export async function startPilotGateway(
       clearInterval(directoryRefreshTimer);
       for (const res of telemetrySseClients) res.end();
       telemetrySseClients.clear();
+      for (const res of liveFeedSseClients) res.end();
+      liveFeedSseClients.clear();
       for (const bucket of driverAlertClients.values()) {
         for (const res of bucket) res.end();
         bucket.clear();
@@ -6735,6 +7218,7 @@ export async function startPilotGateway(
       rideChat.close();
       recommendations.close();
       mapsGovernor.close();
+      liveNotifications.close();
       telemetry.close();
       directory.close();
       webhookLedger.close();
