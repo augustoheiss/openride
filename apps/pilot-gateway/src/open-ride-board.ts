@@ -5,9 +5,12 @@ import { DatabaseSync } from "node:sqlite";
 
 export type OpenRideRequestStatus = "OPEN" | "CLAIMED" | "CANCELLED" | "EXPIRED";
 
+export type AlertDeliveryChannel = "whatsapp" | "email";
+
 export interface OpenRideAlertLogEntry {
   requestId: string;
   driverId: string;
+  channel: AlertDeliveryChannel;
   anchorSource: "active_ride_dropoff" | "live_gps" | "base_location";
   distanceKm: number;
   provider: string;
@@ -246,6 +249,7 @@ export class OpenRideBoardService {
       CREATE TABLE IF NOT EXISTS open_request_alert_log (
         request_id TEXT NOT NULL,
         driver_id TEXT NOT NULL,
+        channel TEXT NOT NULL DEFAULT 'whatsapp',
         anchor_source TEXT NOT NULL,
         distance_km REAL NOT NULL,
         provider TEXT NOT NULL,
@@ -253,12 +257,47 @@ export class OpenRideBoardService {
         external_id TEXT,
         error_message TEXT,
         sent_at_iso TEXT NOT NULL,
-        PRIMARY KEY (request_id, driver_id)
+        PRIMARY KEY (request_id, driver_id, channel)
       );
 
       CREATE INDEX IF NOT EXISTS idx_open_alert_log_driver_sent
         ON open_request_alert_log (driver_id, sent_at_iso);
     `);
+
+    const alertLogCols = this.db
+      .prepare(`PRAGMA table_info(open_request_alert_log)`)
+      .all() as Array<{ name: string }>;
+    if (!alertLogCols.some((c) => c.name === "channel")) {
+      this.withImmediateTx(() => {
+        this.db.exec(`
+          ALTER TABLE open_request_alert_log RENAME TO open_request_alert_log_v1;
+          CREATE TABLE open_request_alert_log (
+            request_id TEXT NOT NULL,
+            driver_id TEXT NOT NULL,
+            channel TEXT NOT NULL DEFAULT 'whatsapp',
+            anchor_source TEXT NOT NULL,
+            distance_km REAL NOT NULL,
+            provider TEXT NOT NULL,
+            delivery_status TEXT NOT NULL,
+            external_id TEXT,
+            error_message TEXT,
+            sent_at_iso TEXT NOT NULL,
+            PRIMARY KEY (request_id, driver_id, channel)
+          );
+          INSERT INTO open_request_alert_log (
+            request_id, driver_id, channel, anchor_source, distance_km, provider,
+            delivery_status, external_id, error_message, sent_at_iso
+          )
+          SELECT
+            request_id, driver_id, 'whatsapp', anchor_source, distance_km, provider,
+            delivery_status, external_id, error_message, sent_at_iso
+          FROM open_request_alert_log_v1;
+          DROP TABLE open_request_alert_log_v1;
+          CREATE INDEX IF NOT EXISTS idx_open_alert_log_driver_sent
+            ON open_request_alert_log (driver_id, sent_at_iso);
+        `);
+      });
+    }
   }
 
   private withImmediateTx<T>(fn: () => T): T {
@@ -643,21 +682,24 @@ export class OpenRideBoardService {
   tryReserveAlertDispatch(input: {
     requestId: string;
     driverId: string;
+    channel?: AlertDeliveryChannel;
     anchorSource: "active_ride_dropoff" | "live_gps" | "base_location";
     distanceKm: number;
     provider: string;
     nowIso?: string;
   }): boolean {
+    const channel: AlertDeliveryChannel = input.channel ?? "whatsapp";
     const sentAtIso = input.nowIso ?? new Date().toISOString();
     const res = this.db
       .prepare(
         `INSERT OR IGNORE INTO open_request_alert_log (
-           request_id, driver_id, anchor_source, distance_km, provider, delivery_status, sent_at_iso
-         ) VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
+           request_id, driver_id, channel, anchor_source, distance_km, provider, delivery_status, sent_at_iso
+         ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
       )
       .run(
         input.requestId,
         input.driverId,
+        channel,
         input.anchorSource,
         input.distanceKm,
         input.provider,
@@ -669,16 +711,18 @@ export class OpenRideBoardService {
   finalizeAlertDispatch(input: {
     requestId: string;
     driverId: string;
+    channel?: AlertDeliveryChannel;
     deliveryStatus: "sent" | "failed" | "skipped_disabled";
     externalId?: string;
     errorMessage?: string;
     nowIso?: string;
   }): void {
+    const channel: AlertDeliveryChannel = input.channel ?? "whatsapp";
     this.db
       .prepare(
         `UPDATE open_request_alert_log
          SET delivery_status = ?, external_id = ?, error_message = ?, sent_at_iso = ?
-         WHERE request_id = ? AND driver_id = ?`,
+         WHERE request_id = ? AND driver_id = ? AND channel = ?`,
       )
       .run(
         input.deliveryStatus,
@@ -687,6 +731,7 @@ export class OpenRideBoardService {
         input.nowIso ?? new Date().toISOString(),
         input.requestId,
         input.driverId,
+        channel,
       );
   }
 
@@ -706,15 +751,16 @@ export class OpenRideBoardService {
   listAlertsForRequest(requestId: string): OpenRideAlertLogEntry[] {
     const rows = this.db
       .prepare(
-        `SELECT request_id, driver_id, anchor_source, distance_km, provider,
+        `SELECT request_id, driver_id, channel, anchor_source, distance_km, provider,
                 delivery_status, external_id, error_message, sent_at_iso
          FROM open_request_alert_log
          WHERE request_id = ?
-         ORDER BY distance_km ASC`,
+         ORDER BY distance_km ASC, channel ASC`,
       )
       .all(requestId) as Array<{
       request_id: string;
       driver_id: string;
+      channel: AlertDeliveryChannel;
       anchor_source: "active_ride_dropoff" | "live_gps" | "base_location";
       distance_km: number;
       provider: string;
@@ -727,6 +773,7 @@ export class OpenRideBoardService {
     return rows.map((r) => ({
       requestId: r.request_id,
       driverId: r.driver_id,
+      channel: r.channel,
       anchorSource: r.anchor_source,
       distanceKm: r.distance_km,
       provider: r.provider,

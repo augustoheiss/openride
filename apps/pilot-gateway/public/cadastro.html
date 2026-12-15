@@ -245,6 +245,10 @@
           <span>Declaro possuir Seguro APP ativo para passageiros</span>
         </label>
         <label class="check-row">
+          <input id="emailAlertsEnabled" type="checkbox" checked />
+          <span>Receber alertas automáticos de viagens avulsas e confirmações no meu e-mail (gratuito · sem risco de bloqueio)</span>
+        </label>
+        <label class="check-row">
           <input id="rememberMe" type="checkbox" checked />
           <span>Manter conectado neste dispositivo por 30 dias (Cookie HttpOnly)</span>
         </label>
@@ -421,6 +425,7 @@
             pixKey: document.getElementById("pixKey").value.trim() || undefined,
             hasEarDeclaration: document.getElementById("hasEar").checked,
             hasAppInsuranceDeclaration: document.getElementById("hasAppInsurance").checked,
+            emailAlertsEnabled: document.getElementById("emailAlertsEnabled").checked,
             rememberMe: document.getElementById("rememberMe").checked,
           };
 

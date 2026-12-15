@@ -78,6 +78,14 @@ import {
   type WhatsAppAlertNotifierPort,
 } from "./whatsapp-alerts.js";
 import {
+  createEmailAlertNotifierFromEnv,
+  formatBookingConfirmedDriverEmail,
+  formatOpenRideAlertEmail,
+  formatTestAlertEmail,
+  normalizeEmailAddress,
+  type EmailAlertNotifierPort,
+} from "./email-alerts.js";
+import {
   MAX_SUPPORT_AMOUNT_CENTS,
   MIN_SUPPORT_AMOUNT_CENTS,
   buildSupportPixPayload,
@@ -138,6 +146,8 @@ export interface PilotGatewayOptions {
   publicBaseUrl?: string;
   /** Optional custom WhatsApp outbound notifier (defaults to OPENRIDE_WHATSAPP_PROVIDER env) */
   whatsappAlertNotifier?: WhatsAppAlertNotifierPort;
+  /** Optional custom Email outbound notifier (defaults to OPENRIDE_EMAIL_PROVIDER env) */
+  emailAlertNotifier?: EmailAlertNotifierPort;
 }
 
 export interface RunningPilotGateway {
@@ -556,6 +566,8 @@ export async function startPilotGateway(
   const driverLastKnownCoords = new Map<string, { lat: number; lng: number; updatedAtMs: number }>();
   const whatsappAlertNotifier: WhatsAppAlertNotifierPort =
     options.whatsappAlertNotifier ?? createWhatsAppAlertNotifierFromEnv();
+  const emailAlertNotifier: EmailAlertNotifierPort =
+    options.emailAlertNotifier ?? createEmailAlertNotifierFromEnv();
   const resolvedPublicBaseUrl = (
     options.publicBaseUrl ??
     process.env.OPENRIDE_PUBLIC_BASE_URL ??
@@ -581,7 +593,7 @@ export async function startPilotGateway(
     };
   };
 
-  const dispatchOpenRideWhatsAppAlerts = async (request: OpenRideRequestPublic): Promise<void> => {
+  const dispatchOpenRideAlerts = async (request: OpenRideRequestPublic): Promise<void> => {
     try {
       const nowMs = nowFn().getTime();
       const nowIso = new Date(nowMs).toISOString();
@@ -589,7 +601,9 @@ export async function startPilotGateway(
       const candidates: DriverDispatchCandidate[] = [];
 
       for (const pref of enabledPrefs) {
-        if (!pref.whatsappE164) continue;
+        const hasWa = Boolean(pref.whatsappAlertsEnabled && pref.whatsappE164);
+        const hasEmail = Boolean(pref.emailAlertsEnabled && pref.alertEmail);
+        if (!hasWa && !hasEmail) continue;
         const srv = drivers.get(pref.driverId);
         if (!srv) continue; // Only verified/active drivers receive alerts!
         const live = driverLastKnownCoords.get(pref.driverId);
@@ -597,6 +611,9 @@ export async function startPilotGateway(
           driverId: pref.driverId,
           displayName: srv.policy.displayName,
           whatsappE164: pref.whatsappE164,
+          whatsappAlertsEnabled: pref.whatsappAlertsEnabled,
+          alertEmail: pref.alertEmail,
+          emailAlertsEnabled: pref.emailAlertsEnabled,
           alertRadiusKm: pref.alertRadiusKm,
           minAlertCooldownSec: pref.minAlertCooldownSec,
           lastAlertSentMs: openRideBoard.getLastAlertSentMs(pref.driverId),
@@ -618,43 +635,111 @@ export async function startPilotGateway(
       if (matches.length === 0) return;
 
       const sendOne = async (match: (typeof matches)[number]) => {
-        const reserved = openRideBoard.tryReserveAlertDispatch({
-          requestId: request.requestId,
-          driverId: match.driverId,
-          anchorSource: match.anchor.source,
-          distanceKm: match.distanceKm,
-          provider: whatsappAlertNotifier.providerName,
-          nowIso,
-        });
-        if (!reserved) return;
+        const waReady = Boolean(
+          match.whatsappAlertsEnabled &&
+            match.whatsappE164 &&
+            whatsappAlertNotifier.providerName !== "disabled",
+        );
+        const emailReady = Boolean(
+          match.emailAlertsEnabled &&
+            match.alertEmail &&
+            emailAlertNotifier.providerName !== "disabled",
+        );
 
-        if (whatsappAlertNotifier.providerName === "disabled") {
-          openRideBoard.finalizeAlertDispatch({
-            requestId: request.requestId,
-            driverId: match.driverId,
-            deliveryStatus: "skipped_disabled",
-            errorMessage: "Provedor WhatsApp não configurado (OPENRIDE_WHATSAPP_PROVIDER=disabled).",
-            nowIso: nowFn().toISOString(),
-          });
-          return;
+        const tasks: Array<Promise<unknown>> = [];
+
+        if (match.emailAlertsEnabled && match.alertEmail && (emailReady || !waReady)) {
+          tasks.push(
+            (async () => {
+              const reserved = openRideBoard.tryReserveAlertDispatch({
+                requestId: request.requestId,
+                driverId: match.driverId,
+                channel: "email",
+                anchorSource: match.anchor.source,
+                distanceKm: match.distanceKm,
+                provider: emailAlertNotifier.providerName,
+                nowIso,
+              });
+              if (!reserved) return;
+              if (emailAlertNotifier.providerName === "disabled") {
+                openRideBoard.finalizeAlertDispatch({
+                  requestId: request.requestId,
+                  driverId: match.driverId,
+                  channel: "email",
+                  deliveryStatus: "skipped_disabled",
+                  errorMessage:
+                    "Provedor de e-mail não configurado (OPENRIDE_EMAIL_PROVIDER=disabled).",
+                  nowIso: nowFn().toISOString(),
+                });
+                return;
+              }
+              const email = formatOpenRideAlertEmail(request, match, resolvedPublicBaseUrl);
+              const result = await emailAlertNotifier.sendEmailAlert({
+                toEmail: match.alertEmail!,
+                subject: email.subject,
+                text: email.text,
+                html: email.html,
+              });
+              openRideBoard.finalizeAlertDispatch({
+                requestId: request.requestId,
+                driverId: match.driverId,
+                channel: "email",
+                deliveryStatus: result.ok ? "sent" : "failed",
+                externalId: result.externalId,
+                errorMessage: result.error,
+                nowIso: nowFn().toISOString(),
+              });
+            })(),
+          );
         }
 
-        const text = formatOpenRideAlertMessage(request, match, resolvedPublicBaseUrl);
-        const result = await whatsappAlertNotifier.sendTextAlert({
-          toE164: match.whatsappE164,
-          text,
-        });
-        openRideBoard.finalizeAlertDispatch({
-          requestId: request.requestId,
-          driverId: match.driverId,
-          deliveryStatus: result.ok ? "sent" : "failed",
-          externalId: result.externalId,
-          errorMessage: result.error,
-          nowIso: nowFn().toISOString(),
-        });
+        if (match.whatsappAlertsEnabled && match.whatsappE164 && (waReady || !emailReady)) {
+          tasks.push(
+            (async () => {
+              const reserved = openRideBoard.tryReserveAlertDispatch({
+                requestId: request.requestId,
+                driverId: match.driverId,
+                channel: "whatsapp",
+                anchorSource: match.anchor.source,
+                distanceKm: match.distanceKm,
+                provider: whatsappAlertNotifier.providerName,
+                nowIso,
+              });
+              if (!reserved) return;
+              if (whatsappAlertNotifier.providerName === "disabled") {
+                openRideBoard.finalizeAlertDispatch({
+                  requestId: request.requestId,
+                  driverId: match.driverId,
+                  channel: "whatsapp",
+                  deliveryStatus: "skipped_disabled",
+                  errorMessage:
+                    "Provedor WhatsApp não configurado (OPENRIDE_WHATSAPP_PROVIDER=disabled).",
+                  nowIso: nowFn().toISOString(),
+                });
+                return;
+              }
+              const text = formatOpenRideAlertMessage(request, match, resolvedPublicBaseUrl);
+              const result = await whatsappAlertNotifier.sendTextAlert({
+                toE164: match.whatsappE164!,
+                text,
+              });
+              openRideBoard.finalizeAlertDispatch({
+                requestId: request.requestId,
+                driverId: match.driverId,
+                channel: "whatsapp",
+                deliveryStatus: result.ok ? "sent" : "failed",
+                externalId: result.externalId,
+                errorMessage: result.error,
+                nowIso: nowFn().toISOString(),
+              });
+            })(),
+          );
+        }
+
+        await Promise.allSettled(tasks);
       };
 
-      // Concurrency cap (5 at a time) so WhatsApp outbound never overloads the server
+      // Concurrency cap (5 drivers at a time) so outbound alerts never overload the server
       for (let i = 0; i < matches.length; i += 5) {
         await Promise.allSettled(matches.slice(i, i + 5).map(sendOne));
       }
@@ -663,7 +748,7 @@ export async function startPilotGateway(
     }
   };
 
-  const notifyDriverBookingViaWhatsApp = async (input: {
+  const notifyDriverBooking = async (input: {
     driverId: string;
     bookingId: string;
     passengerName: string;
@@ -675,24 +760,62 @@ export async function startPilotGateway(
     isPixPaid?: boolean;
   }): Promise<void> => {
     try {
-      if (whatsappAlertNotifier.providerName === "disabled") return;
       const pref = auth.getDriverAlertPrefs(input.driverId);
-      if (!pref.whatsappAlertsEnabled || !pref.whatsappE164) return;
-      const text = formatBookingConfirmedDriverMessage({
-        bookingId: input.bookingId,
-        passengerName: input.passengerName,
-        passengerContact: input.passengerContact,
-        fareCents: input.fareCents,
-        pickup: input.pickup,
-        dropoff: input.dropoff,
-        scheduledAtIso: input.scheduledAtIso,
-        publicBaseUrl: resolvedPublicBaseUrl,
-        isPixPaid: input.isPixPaid,
-      });
-      await whatsappAlertNotifier.sendTextAlert({
-        toE164: pref.whatsappE164,
-        text,
-      });
+      const tasks: Array<Promise<unknown>> = [];
+
+      if (
+        whatsappAlertNotifier.providerName !== "disabled" &&
+        pref.whatsappAlertsEnabled &&
+        pref.whatsappE164
+      ) {
+        const text = formatBookingConfirmedDriverMessage({
+          bookingId: input.bookingId,
+          passengerName: input.passengerName,
+          passengerContact: input.passengerContact,
+          fareCents: input.fareCents,
+          pickup: input.pickup,
+          dropoff: input.dropoff,
+          scheduledAtIso: input.scheduledAtIso,
+          publicBaseUrl: resolvedPublicBaseUrl,
+          isPixPaid: input.isPixPaid,
+        });
+        tasks.push(
+          whatsappAlertNotifier.sendTextAlert({
+            toE164: pref.whatsappE164,
+            text,
+          }),
+        );
+      }
+
+      if (
+        emailAlertNotifier.providerName !== "disabled" &&
+        pref.emailAlertsEnabled &&
+        pref.alertEmail
+      ) {
+        const email = formatBookingConfirmedDriverEmail({
+          bookingId: input.bookingId,
+          passengerName: input.passengerName,
+          passengerContact: input.passengerContact,
+          fareCents: input.fareCents,
+          pickup: input.pickup,
+          dropoff: input.dropoff,
+          scheduledAtIso: input.scheduledAtIso,
+          publicBaseUrl: resolvedPublicBaseUrl,
+          isPixPaid: input.isPixPaid,
+        });
+        tasks.push(
+          emailAlertNotifier.sendEmailAlert({
+            toEmail: pref.alertEmail,
+            subject: email.subject,
+            text: email.text,
+            html: email.html,
+          }),
+        );
+      }
+
+      if (tasks.length > 0) {
+        await Promise.allSettled(tasks);
+      }
     } catch {
       // Best-effort notification — never break booking confirmation or Pix webhook
     }
@@ -1168,6 +1291,14 @@ export async function startPilotGateway(
         pixKey: input.pixKey,
       });
 
+      if (input.emailAlertsEnabled === true) {
+        auth.upsertDriverAlertPrefs(
+          account.driverId,
+          { emailAlertsEnabled: true, alertRadiusKm: 10, alertFromBaseWhenOffline: true },
+          nowFn().toISOString(),
+        );
+      }
+
       const policy = DriverPolicySchema.parse({
         driverId: account.driverId,
         displayName: input.displayName,
@@ -1452,18 +1583,20 @@ export async function startPilotGateway(
         : [],
       alertPrefs: auth.getDriverAlertPrefs(session.driverId),
       whatsappProvider: whatsappAlertNotifier.providerName,
+      emailProvider: emailAlertNotifier.providerName,
       recentTraces: traces.filter((t) => t.agentId === session.driverId).slice(-25),
     });
   });
 
   // ------------------------------------------------------------------
-  // Driver WhatsApp Dispatch Alert Preferences (/api/me/alerts)
+  // Driver Email & WhatsApp Dispatch Alert Preferences (/api/me/alerts)
   // ------------------------------------------------------------------
   app.get("/api/me/alerts", requireOwnDriverSession, (req, res) => {
     const session = getDriverSession(req);
     return res.json({
       prefs: auth.getDriverAlertPrefs(session.driverId),
       whatsappProvider: whatsappAlertNotifier.providerName,
+      emailProvider: emailAlertNotifier.providerName,
     });
   });
 
@@ -1489,20 +1622,59 @@ export async function startPilotGateway(
       }
     }
 
+    const rawAlertEmail =
+      req.body?.alertEmail !== undefined
+        ? String(req.body.alertEmail ?? "").trim()
+        : undefined;
+
+    let normalizedAlertEmail: string | null | undefined;
+    if (rawAlertEmail !== undefined) {
+      if (rawAlertEmail === "") {
+        normalizedAlertEmail = null;
+      } else {
+        const parsedEmail = normalizeEmailAddress(rawAlertEmail);
+        if (!parsedEmail) {
+          return res.status(422).json({
+            error: "Endereço de e-mail inválido para alertas (ex.: motorista@example.com).",
+          });
+        }
+        normalizedAlertEmail = parsedEmail;
+      }
+    }
+
     const radiusKm = Number(req.body?.alertRadiusKm ?? 10);
     if (!Number.isFinite(radiusKm) || radiusKm < 1 || radiusKm > 80) {
       return res.status(422).json({ error: "O raio de alerta deve estar entre 1 km e 80 km." });
     }
 
-    const enabled = req.body?.whatsappAlertsEnabled === true;
-    const fromBase = req.body?.alertFromBaseWhenOffline !== false;
     const existing = auth.getDriverAlertPrefs(session.driverId);
+    const nextWhatsappEnabled =
+      req.body?.whatsappAlertsEnabled !== undefined
+        ? req.body.whatsappAlertsEnabled === true
+        : existing.whatsappAlertsEnabled;
+    const nextEmailEnabled =
+      req.body?.emailAlertsEnabled !== undefined
+        ? req.body.emailAlertsEnabled === true
+        : existing.emailAlertsEnabled;
+    const fromBase = req.body?.alertFromBaseWhenOffline !== false;
+
     const effectivePhone =
       normalizedE164 === undefined ? existing.whatsappE164 : normalizedE164 ?? undefined;
+    const effectiveEmail =
+      normalizedAlertEmail === undefined
+        ? existing.alertEmail
+        : normalizedAlertEmail === null
+          ? session.email.trim().toLowerCase()
+          : normalizedAlertEmail;
 
-    if (enabled && !effectivePhone) {
+    if (nextWhatsappEnabled && !effectivePhone && req.body?.whatsappAlertsEnabled === true) {
       return res.status(422).json({
         error: "Informe seu número de WhatsApp com DDD para ativar os alertas automáticos.",
+      });
+    }
+    if (nextEmailEnabled && !effectiveEmail && req.body?.emailAlertsEnabled === true) {
+      return res.status(422).json({
+        error: "Informe um e-mail válido para ativar os alertas automáticos por e-mail.",
       });
     }
 
@@ -1510,7 +1682,9 @@ export async function startPilotGateway(
       session.driverId,
       {
         whatsappE164: normalizedE164,
-        whatsappAlertsEnabled: enabled,
+        whatsappAlertsEnabled: nextWhatsappEnabled,
+        alertEmail: normalizedAlertEmail,
+        emailAlertsEnabled: nextEmailEnabled,
         alertRadiusKm: radiusKm,
         alertFromBaseWhenOffline: fromBase,
       },
@@ -1521,21 +1695,53 @@ export async function startPilotGateway(
       ok: true,
       prefs: saved,
       whatsappProvider: whatsappAlertNotifier.providerName,
+      emailProvider: emailAlertNotifier.providerName,
     });
   });
 
   app.post("/api/me/alerts/test", requireOwnDriverSession, async (req, res) => {
     const session = getDriverSession(req);
-    const rate = alertTestRateLimiter.check(`watest:${session.driverId}`);
+    const channel = req.body?.channel === "email" ? "email" : "whatsapp";
+    const bucketKey = channel === "email" ? `emailtest:${session.driverId}` : `watest:${session.driverId}`;
+    const rate = alertTestRateLimiter.check(bucketKey);
     if (!rate.allowed) {
       res.setHeader("Retry-After", String(rate.retryAfterSeconds));
       return res.status(429).json({
-        error: `Muitos testes de WhatsApp seguidos. Aguarde ${rate.retryAfterSeconds}s.`,
+        error: `Muitos testes de ${channel === "email" ? "e-mail" : "WhatsApp"} seguidos. Aguarde ${rate.retryAfterSeconds}s.`,
       });
     }
-    alertTestRateLimiter.recordFailure(`watest:${session.driverId}`);
+    alertTestRateLimiter.recordFailure(bucketKey);
 
     const pref = auth.getDriverAlertPrefs(session.driverId);
+
+    if (channel === "email") {
+      if (!pref.alertEmail) {
+        return res.status(422).json({ error: "Salve primeiro um endereço de e-mail válido." });
+      }
+      if (emailAlertNotifier.providerName === "disabled") {
+        return res.status(503).json({
+          error:
+            "Envio automático por e-mail ainda não foi ativado no servidor (configure OPENRIDE_EMAIL_PROVIDER no .env da Hostinger). Suas preferências já estão salvas!",
+        });
+      }
+      const mail = formatTestAlertEmail(pref.alertRadiusKm, resolvedPublicBaseUrl);
+      const result = await emailAlertNotifier.sendEmailAlert({
+        toEmail: pref.alertEmail,
+        subject: mail.subject,
+        text: mail.text,
+        html: mail.html,
+      });
+      if (!result.ok) {
+        return res.status(502).json({ error: result.error || "Falha ao enviar teste por e-mail." });
+      }
+      return res.json({
+        ok: true,
+        channel: "email",
+        provider: result.provider,
+        externalId: result.externalId,
+      });
+    }
+
     if (!pref.whatsappE164) {
       return res.status(422).json({ error: "Salve primeiro seu número de WhatsApp com DDD." });
     }
@@ -1553,7 +1759,12 @@ export async function startPilotGateway(
     if (!result.ok) {
       return res.status(502).json({ error: result.error || "Falha ao enviar teste no WhatsApp." });
     }
-    return res.json({ ok: true, provider: result.provider, externalId: result.externalId });
+    return res.json({
+      ok: true,
+      channel: "whatsapp",
+      provider: result.provider,
+      externalId: result.externalId,
+    });
   });
 
   app.put("/api/me/policy", requireOwnDriverSession, async (req, res) => {
@@ -2864,8 +3075,8 @@ export async function startPilotGateway(
       data: { bookingId, requestId: r.requestId, acceptedFareCents, navigationLinks },
     });
 
-    // Fire-and-forget WhatsApp confirmation to driver with both Google Maps links + passenger contact!
-    void notifyDriverBookingViaWhatsApp({
+    // Fire-and-forget Email & WhatsApp confirmation to driver with both Google Maps links + passenger contact!
+    void notifyDriverBooking({
       driverId: srv.driverId,
       bookingId,
       passengerName: r.passengerName,
@@ -3018,8 +3229,8 @@ export async function startPilotGateway(
         { requestId: created.request.requestId, status: "OPEN" },
       );
 
-      // Async radius + chained-dropoff WhatsApp dispatch (never blocks passenger 201!)
-      void dispatchOpenRideWhatsAppAlerts(created.request);
+      // Async radius + chained-dropoff Email & WhatsApp dispatch (never blocks passenger 201!)
+      void dispatchOpenRideAlerts(created.request);
 
       return res.status(201).json({
         ok: true,
@@ -3324,7 +3535,7 @@ export async function startPilotGateway(
           );
 
           if (cached?.pickup && cached?.dropoff) {
-            void notifyDriverBookingViaWhatsApp({
+            void notifyDriverBooking({
               driverId: r.providerDriverId,
               bookingId: r.bookingId,
               passengerName: r.passengerId,
@@ -3504,7 +3715,7 @@ export async function startPilotGateway(
       summary: `Pix confirmado via webhook BCB (${endToEndId}) para ${updated.bookingId} — R$ ${centsToBrl(paidAmountCents).toFixed(2)}.`,
     });
 
-    // Notify driver on WhatsApp that Pix payment was confirmed + resend both Google Maps links!
+    // Notify driver on Email & WhatsApp that Pix payment was confirmed + resend both Google Maps links!
     const trk = srv.ledger.getBookingTracking(driverId, updated.bookingId);
     if (
       trk &&
@@ -3514,7 +3725,7 @@ export async function startPilotGateway(
       trk.dropoffLng !== undefined
     ) {
       const contacts = openRideBoard.getClaimedContactsForDriver(driverId, [updated.bookingId]);
-      void notifyDriverBookingViaWhatsApp({
+      void notifyDriverBooking({
         driverId,
         bookingId: updated.bookingId,
         passengerName: updated.passengerId,

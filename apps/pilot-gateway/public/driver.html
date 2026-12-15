@@ -201,32 +201,54 @@
 
       <section class="card hidden" id="whatsappAlertsCard">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          <h2 style="margin:0;">📲 Alertas Automáticos no WhatsApp (Viagens Avulsas)</h2>
-          <span class="pill demo" id="waProviderPill">Configurando...</span>
-        </div>
-        <p class="muted" style="margin:8px 0 10px;">
-          Receba aviso no seu WhatsApp sempre que um passageiro solicitar uma viagem avulsa dentro do seu raio (e também a confirmação com os <strong>2 links do Google Maps</strong> ao aceitar e quando o Pix confirmar). Se você já estiver em viagem no OpenRide, calculamos o raio a partir do <strong>ponto final onde vai entregar o passageiro atual</strong>.
-        </p>
-        <div class="grid-2">
-          <div>
-            <label for="waAlertPhone">Seu WhatsApp com DDD (cifrado em AES-256-GCM · nunca público)</label>
-            <input id="waAlertPhone" placeholder="Ex.: (11) 99999-8888" autocomplete="tel" />
+          <h2 style="margin:0;">🔔 Alertas Automáticos (E-mail &amp; WhatsApp — Viagens Avulsas)</h2>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="pill demo" id="emailProviderPill">E-mail verificando...</span>
+            <span class="pill demo" id="waProviderPill">WhatsApp verificando...</span>
           </div>
+        </div>
+        <p class="muted" style="margin:8px 0 12px;">
+          Receba aviso automático sempre que um passageiro solicitar uma viagem avulsa dentro do seu raio — e também a confirmação com os <strong>2 links do Google Maps</strong> ao aceitar e quando o Pix confirmar. Se você já estiver em viagem no OpenRide, calculamos o raio a partir do <strong>ponto final onde vai entregar o passageiro atual</strong>.
+        </p>
+
+        <div style="padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-subtle);margin-bottom:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+            <strong style="font-size:0.9rem;">✉️ Alertas por E-mail</strong>
+            <span class="pill" style="font-size:0.72rem;">Recomendado · sem risco de bloqueio</span>
+          </div>
+          <label for="emailAlertAddress">E-mail para alertas (cifrado em AES-256-GCM · nunca público)</label>
+          <input id="emailAlertAddress" type="email" autocomplete="email" placeholder="Deixe vazio para usar seu e-mail de cadastro" />
+          <label class="check-row" style="margin-bottom:0;">
+            <input id="emailAlertsEnabled" type="checkbox" />
+            <span>Ativar envio automático de alertas de viagens avulsas e confirmações no meu e-mail</span>
+          </label>
+        </div>
+
+        <div style="padding:12px;border:1px solid var(--border);border-radius:10px;margin-bottom:12px;">
+          <strong style="font-size:0.9rem;display:block;margin-bottom:6px;">📲 Alertas no WhatsApp (opcional)</strong>
+          <label for="waAlertPhone">Seu WhatsApp com DDD (cifrado em AES-256-GCM · nunca público)</label>
+          <input id="waAlertPhone" placeholder="Ex.: (11) 99999-8888" autocomplete="tel" />
+          <label class="check-row" style="margin-bottom:0;">
+            <input id="waAlertsEnabled" type="checkbox" />
+            <span>Ativar envio automático de alertas de viagens avulsas e confirmações no meu WhatsApp</span>
+          </label>
+        </div>
+
+        <div class="grid-2">
           <div>
             <label for="waAlertRadiusKm">Raio máximo para receber alertas (km)</label>
             <input id="waAlertRadiusKm" type="number" min="1" max="80" step="1" value="10" />
           </div>
+          <div style="display:flex;align-items:flex-end;">
+            <label class="check-row" style="margin-bottom:12px;">
+              <input id="waAlertFromBase" type="checkbox" checked />
+              <span>Sem GPS aberto, usar minha região base cadastrada</span>
+            </label>
+          </div>
         </div>
-        <label class="check-row">
-          <input id="waAlertsEnabled" type="checkbox" />
-          <span>Ativar envio automático de alertas de viagens avulsas e confirmações no meu WhatsApp</span>
-        </label>
-        <label class="check-row">
-          <input id="waAlertFromBase" type="checkbox" checked />
-          <span>Quando eu estiver sem GPS aberto, calcular o raio a partir da minha região base cadastrada</span>
-        </label>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
           <button type="button" class="green small" onclick="saveWhatsAppAlertPrefs()">Salvar Preferências de Alerta</button>
+          <button type="button" class="secondary small" onclick="sendEmailAlertTest()">Enviar Teste no Meu E-mail</button>
           <button type="button" class="secondary small" onclick="sendWhatsAppAlertTest()">Enviar Teste no Meu WhatsApp</button>
         </div>
         <div id="waAlertMsg" class="muted" style="margin-top:8px;"></div>
@@ -500,7 +522,7 @@
           document.getElementById("whatsappAlertsCard").classList.remove("hidden");
           document.getElementById("pixCard").classList.remove("hidden");
           if (data.alertPrefs) {
-            renderWhatsAppAlertPrefs(data.alertPrefs, data.whatsappProvider);
+            renderWhatsAppAlertPrefs(data.alertPrefs, data.whatsappProvider, data.emailProvider);
           }
           if (data.agentActive) {
             document.getElementById("peersCard").classList.remove("hidden");
@@ -1410,23 +1432,45 @@
         await loadDashboard();
       }
 
-      function renderWhatsAppAlertPrefs(prefs, provider) {
+      function renderWhatsAppAlertPrefs(prefs, waProvider, emailProvider) {
+        const emailInput = document.getElementById("emailAlertAddress");
+        const emailEnabledCheck = document.getElementById("emailAlertsEnabled");
         const phoneInput = document.getElementById("waAlertPhone");
         const radiusInput = document.getElementById("waAlertRadiusKm");
         const enabledCheck = document.getElementById("waAlertsEnabled");
         const fromBaseCheck = document.getElementById("waAlertFromBase");
+        const emailPill = document.getElementById("emailProviderPill");
         const pill = document.getElementById("waProviderPill");
+        if (emailInput && prefs.alertEmail && !emailInput.value) {
+          emailInput.value = prefs.alertEmail;
+        }
+        if (emailEnabledCheck) emailEnabledCheck.checked = Boolean(prefs.emailAlertsEnabled);
         if (phoneInput && prefs.whatsappE164 && !phoneInput.value) {
           phoneInput.value = prefs.whatsappE164;
         }
         if (radiusInput) radiusInput.value = String(prefs.alertRadiusKm ?? 10);
         if (enabledCheck) enabledCheck.checked = Boolean(prefs.whatsappAlertsEnabled);
         if (fromBaseCheck) fromBaseCheck.checked = prefs.alertFromBaseWhenOffline !== false;
+        if (emailPill) {
+          if (emailProvider === "resend") {
+            emailPill.className = "pill";
+            emailPill.textContent = "E-mail Ativo (Resend)";
+          } else if (emailProvider === "brevo") {
+            emailPill.className = "pill";
+            emailPill.textContent = "E-mail Ativo (Brevo)";
+          } else if (emailProvider === "smtp") {
+            emailPill.className = "pill";
+            emailPill.textContent = "E-mail Ativo (SMTP)";
+          } else {
+            emailPill.className = "pill demo";
+            emailPill.textContent = "E-mail aguardando .env no servidor";
+          }
+        }
         if (pill) {
-          if (provider === "meta_cloud") {
+          if (waProvider === "meta_cloud") {
             pill.className = "pill";
             pill.textContent = "WhatsApp Oficial (Meta Cloud API)";
-          } else if (provider === "evolution_api") {
+          } else if (waProvider === "evolution_api") {
             pill.className = "pill";
             pill.textContent = "WhatsApp Ativo (Evolution API)";
           } else {
@@ -1445,6 +1489,8 @@
           credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            alertEmail: document.getElementById("emailAlertAddress").value.trim(),
+            emailAlertsEnabled: document.getElementById("emailAlertsEnabled").checked,
             whatsapp: document.getElementById("waAlertPhone").value.trim(),
             alertRadiusKm: Number(document.getElementById("waAlertRadiusKm").value || 10),
             whatsappAlertsEnabled: document.getElementById("waAlertsEnabled").checked,
@@ -1453,13 +1499,33 @@
         });
         const data = await res.json();
         if (res.ok && data.prefs) {
-          renderWhatsAppAlertPrefs(data.prefs, data.whatsappProvider);
-          msg.innerHTML = `<span class="ok">Preferências salvas! Raio de ${escapeHtml(data.prefs.alertRadiusKm)} km${data.prefs.whatsappAlertsEnabled ? ` · alertas ativos (${escapeHtml(data.prefs.whatsappMasked || "")})` : " · alertas pausados"}.</span>`;
-          if (window.openrideToast) window.openrideToast("Preferências de WhatsApp salvas!", "success");
+          renderWhatsAppAlertPrefs(data.prefs, data.whatsappProvider, data.emailProvider);
+          const channels = [];
+          if (data.prefs.emailAlertsEnabled) channels.push(`E-mail (${data.prefs.alertEmailMasked || "ativo"})`);
+          if (data.prefs.whatsappAlertsEnabled) channels.push(`WhatsApp (${data.prefs.whatsappMasked || "ativo"})`);
+          const summary = channels.length > 0 ? ` · ativos: ${channels.join(" + ")}` : " · alertas pausados";
+          msg.innerHTML = `<span class="ok">Preferências salvas! Raio de ${escapeHtml(data.prefs.alertRadiusKm)} km${escapeHtml(summary)}.</span>`;
+          if (window.openrideToast) window.openrideToast("Preferências de alerta salvas!", "success");
           await loadOpenRequests();
         } else {
           msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Erro ao salvar preferências.")}</span>`;
         }
+      }
+
+      async function sendEmailAlertTest() {
+        const msg = document.getElementById("waAlertMsg");
+        msg.className = "muted";
+        msg.textContent = "Enviando e-mail de teste...";
+        const res = await fetch("/api/me/alerts/test", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ channel: "email" }),
+        });
+        const data = await res.json();
+        msg.innerHTML = res.ok
+          ? `<span class="ok">E-mail de teste enviado via ${escapeHtml(data.provider)}! Confira sua caixa de entrada (e spam).</span>`
+          : `<span class="err">${escapeHtml(data.error || "Não foi possível enviar e-mail de teste.")}</span>`;
       }
 
       async function sendWhatsAppAlertTest() {
@@ -1469,6 +1535,8 @@
         const res = await fetch("/api/me/alerts/test", {
           method: "POST",
           credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ channel: "whatsapp" }),
         });
         const data = await res.json();
         msg.innerHTML = res.ok

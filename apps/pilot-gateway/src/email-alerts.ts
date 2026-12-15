@@ -1,0 +1,890 @@
+import crypto from "node:crypto";
+import net from "node:net";
+import tls from "node:tls";
+import {
+  buildRideNavigationLinks,
+  describeAnchorSourcePtBr,
+  type MatchedDriverAlert,
+} from "./dispatch-matcher.js";
+import type { OpenRidePoint, OpenRideRequestPublic } from "./open-ride-board.js";
+
+export type EmailProviderName = "resend" | "brevo" | "smtp" | "disabled";
+
+export interface EmailAlertSendInput {
+  toEmail: string;
+  subject: string;
+  text: string;
+  html?: string;
+}
+
+export interface EmailAlertSendResult {
+  ok: boolean;
+  provider: EmailProviderName;
+  externalId?: string;
+  error?: string;
+}
+
+export interface EmailAlertNotifierPort {
+  readonly providerName: EmailProviderName;
+  sendEmailAlert(input: EmailAlertSendInput): Promise<EmailAlertSendResult>;
+}
+
+const EMAIL_RE =
+  /^[^\s@<>()[\]\\,;:"']+@[^\s@<>()[\]\\,;:"']+\.[^\s@<>()[\]\\,;:"']{2,}$/;
+
+export function normalizeEmailAddress(raw: string): string | null {
+  if (typeof raw !== "string") return null;
+  if (/[\r\n]/.test(raw)) return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed || trimmed.length > 160) return null;
+  if (/\s/.test(trimmed)) return null;
+  if (!EMAIL_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+export function maskEmailAddress(email?: string): string | undefined {
+  if (!email) return undefined;
+  const normalized = normalizeEmailAddress(email);
+  if (!normalized) return "***";
+  const atIdx = normalized.indexOf("@");
+  const local = normalized.slice(0, atIdx);
+  const domain = normalized.slice(atIdx + 1);
+  const prefix = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+  return `${prefix}***@${domain}`;
+}
+
+export function stripCrlf(value: string): string {
+  return String(value ?? "")
+    .replace(/[\r\n]+/g, " ")
+    .trim();
+}
+
+export function escapeHtml(str: string): string {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatBrlCents(cents: number): string {
+  return `R$ ${(cents / 100).toFixed(2).replace(".", ",")}`;
+}
+
+function assertSafeOutboundEmailUrl(rawUrl: string): URL {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("URL do provedor de e-mail deve usar http:// ou https://.");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host === "169.254.169.254" || host === "metadata.google.internal") {
+    throw new Error("Endereço de metadata cloud bloqueado por segurança (anti-SSRF).");
+  }
+  return parsed;
+}
+
+function assertSafeSmtpHost(rawHost: string): string {
+  const host = rawHost.trim();
+  if (!host || /[\r\n\s]/.test(host)) {
+    throw new Error("Host SMTP inválido.");
+  }
+  const lower = host.toLowerCase();
+  if (lower === "169.254.169.254" || lower === "metadata.google.internal") {
+    throw new Error("Host SMTP bloqueado por segurança (anti-SSRF).");
+  }
+  return host;
+}
+
+function formatFromDisplayHeader(fromEmail: string, fromName?: string): string {
+  const cleanEmail = stripCrlf(fromEmail);
+  const cleanName = fromName ? stripCrlf(fromName).replace(/["<>]/g, "").trim() : "";
+  if (!cleanName) return cleanEmail;
+  if (/^[\x20-\x7E]+$/.test(cleanName)) {
+    return `"${cleanName}" <${cleanEmail}>`;
+  }
+  const encoded = Buffer.from(cleanName, "utf-8").toString("base64");
+  return `=?UTF-8?B?${encoded}?= <${cleanEmail}>`;
+}
+
+function encodeRfc2047Utf8(value: string): string {
+  const clean = stripCrlf(value);
+  if (/^[\x20-\x7E]+$/.test(clean)) return clean;
+  return `=?UTF-8?B?${Buffer.from(clean, "utf-8").toString("base64")}?=`;
+}
+
+function wrapBase64(b64: string, lineLen = 76): string {
+  if (!b64) return "";
+  const lines: string[] = [];
+  for (let i = 0; i < b64.length; i += lineLen) {
+    lines.push(b64.slice(i, i + lineLen));
+  }
+  return lines.join("\r\n");
+}
+
+function renderEmailShell(title: string, badge: string, bodyHtml: string, footerNote: string): string {
+  return [
+    "<!DOCTYPE html>",
+    '<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>',
+    '<body style="margin:0;padding:16px;background:#0b1220;color:#e5eefc;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif;">',
+    '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;background:#111b2e;border:1px solid #243554;border-radius:12px;overflow:hidden;">',
+    '<tr><td style="padding:18px 20px;background:#0f172a;border-bottom:1px solid #243554;">',
+    `<div style="display:inline-block;padding:4px 10px;border-radius:999px;background:#064e3b;color:#6ee7b7;font-size:12px;font-weight:700;margin-bottom:8px;">${escapeHtml(badge)}</div>`,
+    `<h1 style="margin:0;font-size:18px;line-height:1.3;color:#f8fafc;">${escapeHtml(title)}</h1>`,
+    "</td></tr>",
+    `<tr><td style="padding:18px 20px;font-size:14px;line-height:1.55;color:#dbeafe;">${bodyHtml}</td></tr>`,
+    `<tr><td style="padding:12px 20px;background:#0f172a;border-top:1px solid #243554;font-size:12px;color:#94a3b8;">${escapeHtml(footerNote)}</td></tr>`,
+    "</table></body></html>",
+  ].join("");
+}
+
+/**
+ * LGPD-safe email alert sent to eligible verified drivers inside radius BEFORE claim.
+ * NEVER includes passenger phone/contact before atomic claim!
+ */
+export function formatOpenRideAlertEmail(
+  request: OpenRideRequestPublic,
+  match: MatchedDriverAlert,
+  publicBaseUrl: string,
+): { subject: string; text: string; html: string } {
+  const base = publicBaseUrl.replace(/\/+$/, "");
+  const claimUrl = `${base}/meu-painel?request=${encodeURIComponent(request.requestId)}`;
+  const anchorLine = describeAnchorSourcePtBr(match.anchor, match.distanceKm);
+  const priceRange = `${formatBrlCents(request.minPriceCents)} a ${formatBrlCents(request.maxPriceCents)}`;
+  const when = new Date(request.scheduledAtIso).toLocaleString("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const distTxt = `${request.estimatedDistanceKm.toFixed(1).replace(".", ",")} km (${request.estimatedDurationMin} min)`;
+
+  const subject = stripCrlf(
+    `🚗 Nova viagem avulsa (${priceRange}) — ${request.pickup.zoneLabel}`,
+  );
+
+  const text = [
+    "Nova viagem avulsa no OpenRide (0% taxa)",
+    `Distância até o embarque: ${anchorLine}`,
+    `Origem: ${request.pickup.zoneLabel}`,
+    `Destino: ${request.dropoff.zoneLabel}`,
+    `Trajeto estimado: ~${distTxt}`,
+    `Faixa do passageiro: ${priceRange} (100% seu)`,
+    `Horário: ${when} (Brasília)`,
+    "",
+    `Ver e aceitar agora: ${claimUrl}`,
+    "",
+    "Privacidade LGPD: o contato do passageiro só é liberado ao motorista que aceitar primeiro.",
+  ].join("\n");
+
+  const bodyHtml = [
+    '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;margin-bottom:14px;">',
+    `<tr><td style="padding:6px 0;color:#94a3b8;width:38%;">Distância até embarque</td><td style="padding:6px 0;color:#f8fafc;font-weight:600;">${escapeHtml(anchorLine)}</td></tr>`,
+    `<tr><td style="padding:6px 0;color:#94a3b8;">Origem</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(request.pickup.zoneLabel)}</td></tr>`,
+    `<tr><td style="padding:6px 0;color:#94a3b8;">Destino</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(request.dropoff.zoneLabel)}</td></tr>`,
+    `<tr><td style="padding:6px 0;color:#94a3b8;">Trajeto estimado</td><td style="padding:6px 0;color:#f8fafc;">~${escapeHtml(distTxt)}</td></tr>`,
+    `<tr><td style="padding:6px 0;color:#94a3b8;">Faixa do passageiro</td><td style="padding:6px 0;color:#34d399;font-weight:700;">${escapeHtml(priceRange)} (100% seu)</td></tr>`,
+    `<tr><td style="padding:6px 0;color:#94a3b8;">Horário</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(when)} (Brasília)</td></tr>`,
+    "</table>",
+    `<div style="margin-top:16px;text-align:center;"><a href="${escapeHtml(claimUrl)}" style="display:inline-block;padding:12px 22px;border-radius:8px;background:#10b981;color:#052e16;font-weight:800;text-decoration:none;">Ver e Aceitar Corrida →</a></div>`,
+    `<p style="margin:14px 0 0;font-size:12px;color:#94a3b8;word-break:break-all;">Link direto: <a href="${escapeHtml(claimUrl)}" style="color:#60a5fa;">${escapeHtml(claimUrl)}</a></p>`,
+  ].join("");
+
+  const html = renderEmailShell(
+    "Nova viagem avulsa próxima de você",
+    "OpenRide · 0% Taxa",
+    bodyHtml,
+    "Privacidade LGPD: o telefone/contato do passageiro só é revelado após você aceitar primeiro. Você pode pausar alertas em /meu-painel.",
+  );
+
+  return { subject, text, html };
+}
+
+/**
+ * Full navigation + contact email sent ONLY to the winning driver AFTER accepting or confirming a ride.
+ */
+export function formatBookingConfirmedDriverEmail(input: {
+  bookingId: string;
+  passengerName: string;
+  passengerContact?: string;
+  fareCents: number;
+  pickup: OpenRidePoint;
+  dropoff: OpenRidePoint;
+  scheduledAtIso: string;
+  publicBaseUrl: string;
+  isPixPaid?: boolean;
+}): { subject: string; text: string; html: string } {
+  const links = buildRideNavigationLinks(input.pickup, input.dropoff);
+  const base = input.publicBaseUrl.replace(/\/+$/, "");
+  const panelUrl = `${base}/meu-painel`;
+  const fareTxt = formatBrlCents(input.fareCents);
+  const header = input.isPixPaid
+    ? "Pix Confirmado — Corrida OpenRide"
+    : "Corrida Confirmada — OpenRide";
+  const badge = input.isPixPaid ? "Pix Confirmado · 0% Taxa" : "Corrida Confirmada · 0% Taxa";
+  const subject = stripCrlf(
+    input.isPixPaid
+      ? `✅ Pix Confirmado (${fareTxt}) — Reserva ${input.bookingId}`
+      : `✅ Corrida Confirmada (${fareTxt}) — Reserva ${input.bookingId}`,
+  );
+  const pickupCoords = `${input.pickup.lat.toFixed(5)}, ${input.pickup.lng.toFixed(5)}`;
+
+  const textLines = [
+    header,
+    `Reserva: ${input.bookingId}`,
+    `Passageiro: ${input.passengerName}`,
+  ];
+  if (input.passengerContact) {
+    textLines.push(`Contato do passageiro: ${input.passengerContact}`);
+  }
+  textLines.push(
+    `Valor fechado: ${fareTxt} (100% seu)`,
+    `Embarque: ${input.pickup.zoneLabel} (${pickupCoords})`,
+    `Destino: ${input.dropoff.zoneLabel}`,
+    "",
+    "1. Ir até o embarque / GPS do cliente (Google Maps):",
+    links.pickupNavigationUrl,
+    "",
+    "2. Rota completa (Embarque -> Destino no Google Maps):",
+    links.fullRouteUrl,
+    "",
+    `Painel da corrida: ${panelUrl}`,
+  );
+
+  const contactRow = input.passengerContact
+    ? `<tr><td style="padding:6px 0;color:#94a3b8;">Contato</td><td style="padding:6px 0;color:#f8fafc;font-weight:700;">${escapeHtml(input.passengerContact)}</td></tr>`
+    : "";
+
+  const bodyHtml = [
+    '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;margin-bottom:14px;">',
+    `<tr><td style="padding:6px 0;color:#94a3b8;width:36%;">Reserva</td><td style="padding:6px 0;color:#f8fafc;font-weight:600;">${escapeHtml(input.bookingId)}</td></tr>`,
+    `<tr><td style="padding:6px 0;color:#94a3b8;">Passageiro</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(input.passengerName)}</td></tr>`,
+    contactRow,
+    `<tr><td style="padding:6px 0;color:#94a3b8;">Valor fechado</td><td style="padding:6px 0;color:#34d399;font-weight:700;">${escapeHtml(fareTxt)} (100% seu)</td></tr>`,
+    `<tr><td style="padding:6px 0;color:#94a3b8;">Embarque</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(input.pickup.zoneLabel)} (${escapeHtml(pickupCoords)})</td></tr>`,
+    `<tr><td style="padding:6px 0;color:#94a3b8;">Destino</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(input.dropoff.zoneLabel)}</td></tr>`,
+    "</table>",
+    '<div style="display:flex;flex-direction:column;gap:10px;margin-top:16px;">',
+    `<a href="${escapeHtml(links.pickupNavigationUrl)}" style="display:block;text-align:center;padding:11px 16px;border-radius:8px;background:#1e3a8a;color:#e0e7ff;font-weight:700;text-decoration:none;margin-bottom:8px;">📍 1. Ir até Embarque / GPS (Maps)</a>`,
+    `<a href="${escapeHtml(links.fullRouteUrl)}" style="display:block;text-align:center;padding:11px 16px;border-radius:8px;background:#10b981;color:#052e16;font-weight:800;text-decoration:none;margin-bottom:8px;">🗺️ 2. Rota Completa A → B (Maps)</a>`,
+    `<a href="${escapeHtml(panelUrl)}" style="display:block;text-align:center;padding:10px 16px;border-radius:8px;background:#1f2937;color:#f8fafc;font-weight:600;text-decoration:none;border:1px solid #334155;">Abrir Painel da Corrida</a>`,
+    "</div>",
+  ].join("");
+
+  const html = renderEmailShell(
+    header,
+    badge,
+    bodyHtml,
+    "E-mail transacional enviado exclusivamente ao motorista vencedor desta corrida (OpenRide).",
+  );
+
+  return { subject, text: textLines.join("\n"), html };
+}
+
+export function formatTestAlertEmail(
+  radiusKm: number,
+  publicBaseUrl: string,
+): { subject: string; text: string; html: string } {
+  const base = publicBaseUrl.replace(/\/+$/, "");
+  const panelUrl = `${base}/meu-painel`;
+  const subject = "✅ Teste OpenRide — Alertas por E-mail Ativos";
+  const text = [
+    `Teste OpenRide: seus alertas automáticos de viagem avulsa por e-mail estão ativos para um raio de ${radiusKm} km.`,
+    "",
+    `Acesse seu painel: ${panelUrl}`,
+  ].join("\n");
+  const bodyHtml = [
+    `<p style="margin:0 0 12px;">Seus alertas automáticos de viagem avulsa por e-mail estão ativos para um raio de <strong>${escapeHtml(String(radiusKm))} km</strong>.</p>`,
+    '<p style="margin:0 0 16px;color:#cbd5e1;">Sempre que um passageiro publicar um pedido próximo a você (ou ao ponto final da sua corrida em andamento), você receberá os detalhes aqui — sem risco de bloqueio de número.</p>',
+    `<div style="text-align:center;"><a href="${escapeHtml(panelUrl)}" style="display:inline-block;padding:11px 20px;border-radius:8px;background:#10b981;color:#052e16;font-weight:800;text-decoration:none;">Abrir Meu Painel</a></div>`,
+  ].join("");
+  const html = renderEmailShell(
+    "Alertas por e-mail funcionando!",
+    "OpenRide · Teste",
+    bodyHtml,
+    "Você solicitou este teste em /meu-painel.",
+  );
+  return { subject, text, html };
+}
+
+export class NoopEmailNotifier implements EmailAlertNotifierPort {
+  readonly providerName = "disabled" as const;
+
+  async sendEmailAlert(_input: EmailAlertSendInput): Promise<EmailAlertSendResult> {
+    return {
+      ok: false,
+      provider: "disabled",
+      error: "Envio automático por e-mail desabilitado (OPENRIDE_EMAIL_PROVIDER=disabled).",
+    };
+  }
+}
+
+export interface ResendEmailConfig {
+  apiKey: string;
+  fromEmail: string;
+  fromName?: string;
+  baseUrl?: string;
+  timeoutMs?: number;
+}
+
+export class ResendEmailNotifier implements EmailAlertNotifierPort {
+  readonly providerName = "resend" as const;
+  private readonly cfg: ResendEmailConfig;
+  private readonly safeBaseUrl: string;
+
+  constructor(cfg: ResendEmailConfig) {
+    const parsed = assertSafeOutboundEmailUrl(cfg.baseUrl || "https://api.resend.com");
+    this.safeBaseUrl = parsed.toString().replace(/\/+$/, "");
+    this.cfg = cfg;
+  }
+
+  async sendEmailAlert(input: EmailAlertSendInput): Promise<EmailAlertSendResult> {
+    const to = normalizeEmailAddress(input.toEmail);
+    if (!to) {
+      return { ok: false, provider: "resend", error: "Endereço de e-mail de destino inválido." };
+    }
+    const endpoint = `${this.safeBaseUrl}/emails`;
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.cfg.apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from: formatFromDisplayHeader(this.cfg.fromEmail, this.cfg.fromName),
+          to: [to],
+          subject: stripCrlf(input.subject),
+          text: input.text,
+          ...(input.html ? { html: input.html } : {}),
+        }),
+        signal: AbortSignal.timeout(this.cfg.timeoutMs ?? 8000),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        id?: string;
+        message?: string;
+        error?: { message?: string };
+      };
+      if (!res.ok) {
+        return {
+          ok: false,
+          provider: "resend",
+          error: json.message || json.error?.message || `Resend HTTP ${res.status}`,
+        };
+      }
+      return {
+        ok: true,
+        provider: "resend",
+        externalId: json.id,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        provider: "resend",
+        error: err instanceof Error ? err.message : "Erro de rede ao contatar Resend API",
+      };
+    }
+  }
+}
+
+export interface BrevoEmailConfig {
+  apiKey: string;
+  fromEmail: string;
+  fromName?: string;
+  baseUrl?: string;
+  timeoutMs?: number;
+}
+
+export class BrevoEmailNotifier implements EmailAlertNotifierPort {
+  readonly providerName = "brevo" as const;
+  private readonly cfg: BrevoEmailConfig;
+  private readonly safeBaseUrl: string;
+
+  constructor(cfg: BrevoEmailConfig) {
+    const parsed = assertSafeOutboundEmailUrl(cfg.baseUrl || "https://api.brevo.com");
+    this.safeBaseUrl = parsed.toString().replace(/\/+$/, "");
+    this.cfg = cfg;
+  }
+
+  async sendEmailAlert(input: EmailAlertSendInput): Promise<EmailAlertSendResult> {
+    const to = normalizeEmailAddress(input.toEmail);
+    if (!to) {
+      return { ok: false, provider: "brevo", error: "Endereço de e-mail de destino inválido." };
+    }
+    const endpoint = `${this.safeBaseUrl}/v3/smtp/email`;
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "api-key": this.cfg.apiKey,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          sender: {
+            email: stripCrlf(this.cfg.fromEmail),
+            name: stripCrlf(this.cfg.fromName || "OpenRide"),
+          },
+          to: [{ email: to }],
+          subject: stripCrlf(input.subject),
+          textContent: input.text,
+          ...(input.html ? { htmlContent: input.html } : {}),
+        }),
+        signal: AbortSignal.timeout(this.cfg.timeoutMs ?? 8000),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        messageId?: string;
+        message?: string;
+      };
+      if (!res.ok) {
+        return {
+          ok: false,
+          provider: "brevo",
+          error: json.message || `Brevo HTTP ${res.status}`,
+        };
+      }
+      return {
+        ok: true,
+        provider: "brevo",
+        externalId: json.messageId,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        provider: "brevo",
+        error: err instanceof Error ? err.message : "Erro de rede ao contatar Brevo API",
+      };
+    }
+  }
+}
+
+export interface SmtpEmailConfig {
+  host: string;
+  port: number;
+  secure?: boolean;
+  user?: string;
+  pass?: string;
+  fromEmail: string;
+  fromName?: string;
+  timeoutMs?: number;
+  /** Strictly for local unit tests against 127.0.0.1 mock SMTP server without TLS */
+  allowPlaintextForTest?: boolean;
+}
+
+interface SmtpResponse {
+  code: number;
+  lines: string[];
+  raw: string;
+}
+
+class SmtpClientSession {
+  private socket: net.Socket | tls.TLSSocket;
+  private buffer = "";
+  private readonly lineQueue: string[] = [];
+  private waitLine: { resolve: (line: string) => void; reject: (err: Error) => void } | null = null;
+  private closedError: Error | null = null;
+
+  private readonly onData = (chunk: Buffer) => {
+    this.buffer += chunk.toString("utf-8");
+    let idx: number;
+    while ((idx = this.buffer.indexOf("\n")) !== -1) {
+      const line = this.buffer.slice(0, idx).replace(/\r$/, "");
+      this.buffer = this.buffer.slice(idx + 1);
+      if (this.waitLine) {
+        const w = this.waitLine;
+        this.waitLine = null;
+        w.resolve(line);
+      } else {
+        this.lineQueue.push(line);
+      }
+    }
+  };
+
+  private readonly onError = (err: Error) => {
+    this.closedError = err;
+    if (this.waitLine) {
+      const w = this.waitLine;
+      this.waitLine = null;
+      w.reject(err);
+    }
+  };
+
+  private readonly onClose = () => {
+    const err = this.closedError ?? new Error("Conexão SMTP encerrada inesperadamente.");
+    this.closedError = err;
+    if (this.waitLine) {
+      const w = this.waitLine;
+      this.waitLine = null;
+      w.reject(err);
+    }
+  };
+
+  constructor(socket: net.Socket | tls.TLSSocket) {
+    this.socket = socket;
+    this.attachListeners();
+  }
+
+  private attachListeners(): void {
+    this.socket.on("data", this.onData);
+    this.socket.on("error", this.onError);
+    this.socket.on("close", this.onClose);
+  }
+
+  private detachListeners(): void {
+    this.socket.off("data", this.onData);
+    this.socket.off("error", this.onError);
+    this.socket.off("close", this.onClose);
+  }
+
+  private readLine(): Promise<string> {
+    if (this.lineQueue.length > 0) {
+      return Promise.resolve(this.lineQueue.shift()!);
+    }
+    if (this.closedError) {
+      return Promise.reject(this.closedError);
+    }
+    return new Promise((resolve, reject) => {
+      this.waitLine = { resolve, reject };
+    });
+  }
+
+  async readResponse(): Promise<SmtpResponse> {
+    const lines: string[] = [];
+    while (true) {
+      const line = await this.readLine();
+      lines.push(line);
+      const match = /^(\d{3})([ -])?(.*)$/.exec(line);
+      if (match && match[2] !== "-") {
+        return {
+          code: Number(match[1]),
+          lines,
+          raw: lines.join(" | "),
+        };
+      }
+    }
+  }
+
+  async sendCommand(cmd: string): Promise<SmtpResponse> {
+    if (this.closedError) throw this.closedError;
+    await new Promise<void>((resolve, reject) => {
+      this.socket.write(`${cmd}\r\n`, "utf-8", (err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+    return this.readResponse();
+  }
+
+  async sendRawData(payload: string): Promise<SmtpResponse> {
+    if (this.closedError) throw this.closedError;
+    await new Promise<void>((resolve, reject) => {
+      this.socket.write(payload, "utf-8", (err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+    return this.readResponse();
+  }
+
+  async upgradeToTls(servername: string): Promise<void> {
+    this.detachListeners();
+    this.buffer = "";
+    this.lineQueue.length = 0;
+    const tlsSocket = await new Promise<tls.TLSSocket>((resolve, reject) => {
+      const sock = tls.connect(
+        {
+          socket: this.socket as net.Socket,
+          servername,
+          rejectUnauthorized: true,
+        },
+        () => resolve(sock),
+      );
+      sock.once("error", reject);
+    });
+    this.socket = tlsSocket;
+    this.closedError = null;
+    this.attachListeners();
+  }
+
+  destroy(): void {
+    this.detachListeners();
+    this.socket.destroy();
+  }
+}
+
+export class SmtpEmailNotifier implements EmailAlertNotifierPort {
+  readonly providerName = "smtp" as const;
+  private readonly cfg: SmtpEmailConfig;
+  private readonly safeHost: string;
+  private readonly useImplicitTls: boolean;
+
+  constructor(cfg: SmtpEmailConfig) {
+    this.safeHost = assertSafeSmtpHost(cfg.host);
+    this.cfg = cfg;
+    this.useImplicitTls = cfg.secure ?? cfg.port === 465;
+  }
+
+  private buildMimeMessage(input: {
+    toEmail: string;
+    subject: string;
+    text: string;
+    html?: string;
+    messageId: string;
+  }): string {
+    const boundary = `openride_${crypto.randomBytes(12).toString("hex")}`;
+    const headers = [
+      `From: ${formatFromDisplayHeader(this.cfg.fromEmail, this.cfg.fromName)}`,
+      `To: ${stripCrlf(input.toEmail)}`,
+      `Subject: ${encodeRfc2047Utf8(input.subject)}`,
+      `Date: ${new Date().toUTCString()}`,
+      `Message-ID: <${input.messageId}>`,
+      "MIME-Version: 1.0",
+    ];
+
+    if (input.html) {
+      headers.push(`Content-Type: multipart/alternative; boundary="${boundary}"`);
+      const textB64 = wrapBase64(Buffer.from(input.text, "utf-8").toString("base64"));
+      const htmlB64 = wrapBase64(Buffer.from(input.html, "utf-8").toString("base64"));
+      return [
+        ...headers,
+        "",
+        `--${boundary}`,
+        'Content-Type: text/plain; charset="UTF-8"',
+        "Content-Transfer-Encoding: base64",
+        "",
+        textB64,
+        `--${boundary}`,
+        'Content-Type: text/html; charset="UTF-8"',
+        "Content-Transfer-Encoding: base64",
+        "",
+        htmlB64,
+        `--${boundary}--`,
+        "",
+        ".\r\n",
+      ].join("\r\n");
+    }
+
+    const textB64 = wrapBase64(Buffer.from(input.text, "utf-8").toString("base64"));
+    headers.push('Content-Type: text/plain; charset="UTF-8"');
+    headers.push("Content-Transfer-Encoding: base64");
+    return [...headers, "", textB64, "", ".\r\n"].join("\r\n");
+  }
+
+  async sendEmailAlert(input: EmailAlertSendInput): Promise<EmailAlertSendResult> {
+    const toEmail = normalizeEmailAddress(input.toEmail);
+    const fromEmail = normalizeEmailAddress(this.cfg.fromEmail);
+    if (!toEmail) {
+      return { ok: false, provider: "smtp", error: "Endereço de e-mail de destino inválido." };
+    }
+    if (!fromEmail) {
+      return { ok: false, provider: "smtp", error: "OPENRIDE_EMAIL_FROM inválido para SMTP." };
+    }
+
+    const timeoutMs = this.cfg.timeoutMs ?? 10_000;
+    const domainPart = fromEmail.split("@")[1] || "openride.network";
+    const messageId = `${crypto.randomUUID()}@${domainPart}`;
+
+    const sessionRef: { current: SmtpClientSession | null } = { current: null };
+    let timeoutHandle: NodeJS.Timeout | undefined;
+    try {
+      const work = async (): Promise<EmailAlertSendResult> => {
+        const socket = await new Promise<net.Socket | tls.TLSSocket>((resolve, reject) => {
+          const s = this.useImplicitTls
+            ? tls.connect(
+                { host: this.safeHost, port: this.cfg.port, servername: this.safeHost, rejectUnauthorized: true },
+                () => resolve(s),
+              )
+            : net.createConnection({ host: this.safeHost, port: this.cfg.port }, () => resolve(s));
+          s.once("error", reject);
+        });
+
+        const session = new SmtpClientSession(socket);
+        sessionRef.current = session;
+        const greeting = await session.readResponse();
+        if (greeting.code !== 220) {
+          return { ok: false, provider: "smtp", error: `SMTP greeting falhou (${greeting.raw})` };
+        }
+
+        let ehlo = await session.sendCommand("EHLO openride.network");
+        if (ehlo.code !== 250) {
+          return { ok: false, provider: "smtp", error: `SMTP EHLO falhou (${ehlo.raw})` };
+        }
+
+        if (!this.useImplicitTls) {
+          const supportsStartTls = ehlo.lines.some((l) => /STARTTLS/i.test(l));
+          if (supportsStartTls) {
+            const st = await session.sendCommand("STARTTLS");
+            if (st.code !== 220) {
+              return { ok: false, provider: "smtp", error: `SMTP STARTTLS falhou (${st.raw})` };
+            }
+            await session.upgradeToTls(this.safeHost);
+            ehlo = await session.sendCommand("EHLO openride.network");
+            if (ehlo.code !== 250) {
+              return { ok: false, provider: "smtp", error: `SMTP EHLO pós-TLS falhou (${ehlo.raw})` };
+            }
+          } else if (!this.cfg.allowPlaintextForTest) {
+            return {
+              ok: false,
+              provider: "smtp",
+              error: "Servidor SMTP não suporta STARTTLS (recusado envio em texto puro por segurança).",
+            };
+          }
+        }
+
+        const user = this.cfg.user?.trim();
+        const pass = this.cfg.pass ?? "";
+        if (user && pass) {
+          const authLine = ehlo.lines.find((l) => /\bAUTH\b/i.test(l)) ?? "";
+          const hasLogin = /\bLOGIN\b/i.test(authLine);
+          const hasPlain = /\bPLAIN\b/i.test(authLine);
+
+          if (!hasLogin && hasPlain) {
+            const plainToken = Buffer.from(`\0${user}\0${pass}`, "utf-8").toString("base64");
+            const authRes = await session.sendCommand(`AUTH PLAIN ${plainToken}`);
+            if (authRes.code !== 235) {
+              return { ok: false, provider: "smtp", error: `SMTP AUTH PLAIN falhou (${authRes.raw})` };
+            }
+          } else {
+            const r1 = await session.sendCommand("AUTH LOGIN");
+            if (r1.code !== 334) {
+              return { ok: false, provider: "smtp", error: `SMTP AUTH LOGIN falhou (${r1.raw})` };
+            }
+            const r2 = await session.sendCommand(Buffer.from(user, "utf-8").toString("base64"));
+            if (r2.code !== 334) {
+              return { ok: false, provider: "smtp", error: `SMTP usuário rejeitado (${r2.raw})` };
+            }
+            const r3 = await session.sendCommand(Buffer.from(pass, "utf-8").toString("base64"));
+            if (r3.code !== 235) {
+              return { ok: false, provider: "smtp", error: `SMTP senha rejeitada (${r3.raw})` };
+            }
+          }
+        }
+
+        const mailFrom = await session.sendCommand(`MAIL FROM:<${fromEmail}>`);
+        if (mailFrom.code !== 250) {
+          return { ok: false, provider: "smtp", error: `SMTP MAIL FROM falhou (${mailFrom.raw})` };
+        }
+
+        const rcptTo = await session.sendCommand(`RCPT TO:<${toEmail}>`);
+        if (rcptTo.code !== 250 && rcptTo.code !== 251) {
+          return { ok: false, provider: "smtp", error: `SMTP RCPT TO falhou (${rcptTo.raw})` };
+        }
+
+        const dataCmd = await session.sendCommand("DATA");
+        if (dataCmd.code !== 354) {
+          return { ok: false, provider: "smtp", error: `SMTP DATA falhou (${dataCmd.raw})` };
+        }
+
+        const mime = this.buildMimeMessage({
+          toEmail,
+          subject: input.subject,
+          text: input.text,
+          html: input.html,
+          messageId,
+        });
+        const dataDone = await session.sendRawData(mime);
+        if (dataDone.code !== 250) {
+          return { ok: false, provider: "smtp", error: `SMTP envio falhou (${dataDone.raw})` };
+        }
+
+        await session.sendCommand("QUIT").catch(() => undefined);
+        return {
+          ok: true,
+          provider: "smtp",
+          externalId: `<${messageId}>`,
+        };
+      };
+
+      const timeoutPromise = new Promise<EmailAlertSendResult>((resolve) => {
+        timeoutHandle = setTimeout(() => {
+          sessionRef.current?.destroy();
+          resolve({
+            ok: false,
+            provider: "smtp",
+            error: `Tempo limite esgotado (${timeoutMs}ms) ao enviar e-mail via SMTP.`,
+          });
+        }, timeoutMs);
+      });
+
+      return await Promise.race([work(), timeoutPromise]);
+    } catch (err) {
+      return {
+        ok: false,
+        provider: "smtp",
+        error: err instanceof Error ? err.message : "Erro ao enviar e-mail via SMTP.",
+      };
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+      sessionRef.current?.destroy();
+    }
+  }
+}
+
+export function createEmailAlertNotifierFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): EmailAlertNotifierPort {
+  const provider = (env.OPENRIDE_EMAIL_PROVIDER ?? "").trim().toLowerCase();
+  const fromName = env.OPENRIDE_EMAIL_FROM_NAME?.trim() || "OpenRide";
+  const rawFrom = env.OPENRIDE_EMAIL_FROM?.trim() || "";
+  const normalizedFrom = rawFrom ? normalizeEmailAddress(rawFrom) : null;
+
+  if (
+    provider === "resend" ||
+    (!provider && env.OPENRIDE_EMAIL_RESEND_API_KEY && normalizedFrom)
+  ) {
+    const apiKey = env.OPENRIDE_EMAIL_RESEND_API_KEY?.trim();
+    if (apiKey && normalizedFrom) {
+      return new ResendEmailNotifier({
+        apiKey,
+        fromEmail: normalizedFrom,
+        fromName,
+        baseUrl: env.OPENRIDE_EMAIL_RESEND_URL?.trim() || undefined,
+      });
+    }
+  }
+
+  if (
+    provider === "brevo" ||
+    (!provider && env.OPENRIDE_EMAIL_BREVO_API_KEY && normalizedFrom)
+  ) {
+    const apiKey = env.OPENRIDE_EMAIL_BREVO_API_KEY?.trim();
+    if (apiKey && normalizedFrom) {
+      return new BrevoEmailNotifier({
+        apiKey,
+        fromEmail: normalizedFrom,
+        fromName,
+        baseUrl: env.OPENRIDE_EMAIL_BREVO_URL?.trim() || undefined,
+      });
+    }
+  }
+
+  if (provider === "smtp" || (!provider && env.OPENRIDE_EMAIL_SMTP_HOST)) {
+    const host = env.OPENRIDE_EMAIL_SMTP_HOST?.trim();
+    const user = env.OPENRIDE_EMAIL_SMTP_USER?.trim();
+    const pass = env.OPENRIDE_EMAIL_SMTP_PASS;
+    const smtpFrom = normalizedFrom ?? (user ? normalizeEmailAddress(user) : null);
+    if (host && smtpFrom) {
+      const portRaw = Number(env.OPENRIDE_EMAIL_SMTP_PORT ?? 465);
+      const port = Number.isFinite(portRaw) && portRaw > 0 && portRaw <= 65535 ? Math.round(portRaw) : 465;
+      const secureEnv = env.OPENRIDE_EMAIL_SMTP_SECURE?.trim().toLowerCase();
+      const secure =
+        secureEnv === "true" || secureEnv === "1"
+          ? true
+          : secureEnv === "false" || secureEnv === "0"
+            ? false
+            : port === 465;
+      return new SmtpEmailNotifier({
+        host,
+        port,
+        secure,
+        user: user || undefined,
+        pass: pass || undefined,
+        fromEmail: smtpFrom,
+        fromName,
+      });
+    }
+  }
+
+  return new NoopEmailNotifier();
+}

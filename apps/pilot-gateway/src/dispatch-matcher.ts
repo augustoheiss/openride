@@ -31,7 +31,10 @@ export interface DriverAnchorInput {
 export interface DriverDispatchCandidate {
   driverId: string;
   displayName: string;
-  whatsappE164: string;
+  whatsappE164?: string;
+  whatsappAlertsEnabled?: boolean;
+  alertEmail?: string;
+  emailAlertsEnabled?: boolean;
   alertRadiusKm: number;
   minAlertCooldownSec: number;
   lastAlertSentMs: number | null;
@@ -41,7 +44,10 @@ export interface DriverDispatchCandidate {
 export interface MatchedDriverAlert {
   driverId: string;
   displayName: string;
-  whatsappE164: string;
+  whatsappE164?: string;
+  whatsappAlertsEnabled: boolean;
+  alertEmail?: string;
+  emailAlertsEnabled: boolean;
   anchor: DispatchAnchor;
   distanceKm: number;
 }
@@ -156,7 +162,9 @@ export function matchDriversForOpenRide(
   const matched: MatchedDriverAlert[] = [];
 
   for (const c of candidates) {
-    if (!c.whatsappE164) continue;
+    const hasWhatsApp = Boolean(c.whatsappE164 && c.whatsappAlertsEnabled !== false);
+    const hasEmail = Boolean(c.alertEmail && c.emailAlertsEnabled);
+    if (!hasWhatsApp && !hasEmail) continue;
 
     // Anti-spam cooldown per driver
     if (
@@ -188,7 +196,10 @@ export function matchDriversForOpenRide(
     matched.push({
       driverId: c.driverId,
       displayName: c.displayName,
-      whatsappE164: c.whatsappE164,
+      whatsappE164: hasWhatsApp ? c.whatsappE164 : undefined,
+      whatsappAlertsEnabled: hasWhatsApp,
+      alertEmail: hasEmail ? c.alertEmail : undefined,
+      emailAlertsEnabled: hasEmail,
       anchor,
       distanceKm,
     });
