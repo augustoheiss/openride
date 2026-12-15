@@ -2766,7 +2766,6 @@ export async function startPilotGateway(
     const buffer = Buffer.from(cleanB64, "base64");
 
     try {
-      const prevStatus = auth.getVerificationRecord(session.driverId)?.status;
       const stored = kycVault.storeDocument(buffer);
       const { doc, verification, replacedDocIds, missingRequiredKinds, readyForReview } =
         auth.attachVerificationDoc({
@@ -2789,13 +2788,7 @@ export async function startPilotGateway(
         summary: `Documento KYC '${kind}' enviado ao cofre criptografado AES-256-GCM (status: ${verification.status}).`,
       });
 
-      if (
-        readyForReview &&
-        verification.status === "UNDER_REVIEW" &&
-        prevStatus !== "UNDER_REVIEW" &&
-        reviewerAlertEmail &&
-        emailAlertNotifier.providerName !== "disabled"
-      ) {
+      if (reviewerAlertEmail && emailAlertNotifier.providerName !== "disabled") {
         const uploadedKinds = auth
           .listVerificationDocs(session.driverId, true)
           .map((d) => d.kind);
@@ -2804,6 +2797,9 @@ export async function startPilotGateway(
           displayName: session.displayName,
           city: session.city,
           uploadedKinds,
+          justUploadedKind: kind,
+          missingRequiredKinds,
+          readyForReview,
           publicBaseUrl: getPublicBaseUrl(req),
         });
         void emailAlertNotifier

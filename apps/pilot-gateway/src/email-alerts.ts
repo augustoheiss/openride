@@ -423,30 +423,60 @@ export function formatKycSubmittedReviewerEmail(input: {
   displayName: string;
   city: string;
   uploadedKinds: string[];
+  justUploadedKind?: string;
+  missingRequiredKinds?: string[];
+  readyForReview?: boolean;
   publicBaseUrl: string;
 }): { subject: string; text: string; html: string } {
   const base = input.publicBaseUrl.replace(/\/+$/, "");
   const reviewUrl = `${base}/admin/verificacao`;
-  const docsTxt = input.uploadedKinds.join(", ");
-  const subject = stripCrlf(`🛡️ Nova documentação completa para revisão — ${input.displayName}`);
-  const text = [
-    `Motorista pronto para verificação CNH+EAR + CRLV no OpenRide:`,
+  const kindLabel = (k: string) =>
+    k === "cnh_ear"
+      ? "CNH + EAR"
+      : k === "vehicle_crlv"
+        ? "CRLV-e (Veículo)"
+        : k === "app_insurance"
+          ? "Seguro APP"
+          : k;
+  const docsTxt = input.uploadedKinds.map(kindLabel).join(", ");
+  const missing = input.missingRequiredKinds ?? [];
+  const isReady = input.readyForReview ?? missing.length === 0;
+  const justLabel = input.justUploadedKind ? kindLabel(input.justUploadedKind) : docsTxt;
+  const missingTxt = missing.map(kindLabel).join(" e ");
+
+  const subject = stripCrlf(
+    isReady
+      ? `🛡️ Documentação completa (2/2) pronta para revisão — ${input.displayName}`
+      : `📄 Novo documento enviado (${justLabel} · falta ${missingTxt}) — ${input.displayName}`,
+  );
+  const textLines = [
+    isReady
+      ? `Motorista pronto para verificação CNH+EAR + CRLV-e no OpenRide:`
+      : `Um motorista enviou um documento no OpenRide (ainda faltam obrigatórios para liberar aprovação):`,
     `Nome: ${input.displayName} (${input.driverId})`,
     `Cidade: ${input.city}`,
+    `Documento recém-enviado: ${justLabel}`,
     `Documentos no cofre cifrado: ${docsTxt}`,
-    "",
-    `Abrir painel de verificação: ${reviewUrl}`,
-  ].join("\n");
+  ];
+  if (!isReady && missingTxt) {
+    textLines.push(`Falta enviar: ${missingTxt}`);
+  }
+  textLines.push("", `Abrir painel de verificação: ${reviewUrl}`);
+
+  const introHtml = isReady
+    ? `<p style="margin:0 0 12px;">Um motorista concluiu o envio dos documentos obrigatórios (<strong>CNH + EAR</strong> e <strong>CRLV-e</strong>) e aguarda conferência no App Vio (SERPRO):</p>`
+    : `<p style="margin:0 0 12px;">Um motorista enviou <strong>${escapeHtml(justLabel)}</strong> no cofre cifrado. Ainda falta enviar <strong style="color:#fbbf24;">${escapeHtml(missingTxt)}</strong> para liberar a aprovação.</p>`;
+
   const bodyHtml = [
-    `<p style="margin:0 0 12px;">Um motorista concluiu o envio dos documentos obrigatórios (<strong>CNH + EAR</strong> e <strong>CRLV-e</strong>) e aguarda conferência no App Vio (SERPRO):</p>`,
-    `<p style="margin:0 0 12px;"><strong>${escapeHtml(input.displayName)}</strong> (<code>${escapeHtml(input.driverId)}</code>) · ${escapeHtml(input.city)}<br/>Documentos: ${escapeHtml(docsTxt)}</p>`,
-    `<div style="text-align:center;margin-top:14px;"><a href="${escapeHtml(reviewUrl)}" style="display:inline-block;padding:11px 20px;border-radius:8px;background:#10b981;color:#052e16;font-weight:800;text-decoration:none;">Revisar em /admin/verificacao →</a></div>`,
+    introHtml,
+    `<p style="margin:0 0 12px;"><strong>${escapeHtml(input.displayName)}</strong> (<code>${escapeHtml(input.driverId)}</code>) · ${escapeHtml(input.city)}<br/>No cofre agora: ${escapeHtml(docsTxt)}</p>`,
+    `<div style="text-align:center;margin-top:14px;"><a href="${escapeHtml(reviewUrl)}" style="display:inline-block;padding:11px 20px;border-radius:8px;background:#10b981;color:#052e16;font-weight:800;text-decoration:none;">Abrir /admin/verificacao →</a></div>`,
   ].join("");
   return {
     subject,
-    text,
+    text: textLines.join("\n"),
     html: renderEmailShell(
-      "Documentação pronta para revisão",
+      isReady ? "Documentação pronta para revisão (2/2)" : "Novo documento KYC enviado",
       "OpenRide · Cofre KYC LGPD",
       bodyHtml,
       "Lembrete LGPD: ao aprovar ou rejeitar, todos os arquivos cifrados são apagados do disco automaticamente.",

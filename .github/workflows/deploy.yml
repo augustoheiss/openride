@@ -171,6 +171,7 @@ jobs:
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
           VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+          OPENRIDE_REVIEWER_ALERT_EMAIL: ${{ secrets.OPENRIDE_REVIEWER_ALERT_EMAIL }}
         run: |
           set -euo pipefail
 
@@ -220,6 +221,17 @@ jobs:
           git fetch origin main
           git checkout main
           git pull --ff-only origin main
+
+          REVIEWER_EMAIL_B64="${1:-}"
+          if [ -n "${REVIEWER_EMAIL_B64}" ] && [ -f deploy/.env ]; then
+            REVIEWER_EMAIL="$(printf '%s' "${REVIEWER_EMAIL_B64}" | base64 -d 2>/dev/null | tr -d '\r\n' || true)"
+            if printf '%s' "${REVIEWER_EMAIL}" | grep -Eq '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'; then
+              grep -v '^OPENRIDE_REVIEWER_ALERT_EMAIL=' deploy/.env > deploy/.env.tmp
+              printf 'OPENRIDE_REVIEWER_ALERT_EMAIL=%s\n' "${REVIEWER_EMAIL}" >> deploy/.env.tmp
+              mv deploy/.env.tmp deploy/.env
+              echo "Synced OPENRIDE_REVIEWER_ALERT_EMAIL into deploy/.env (masked)."
+            fi
+          fi
 
           docker compose "${COMPOSE_ARGS[@]}" up -d --build openride backup
 
@@ -272,10 +284,11 @@ jobs:
 
           trap 'rm -f ~/.ssh/id_ed25519 /tmp/openride-vps-deploy.sh' EXIT
 
+          REVIEWER_EMAIL_B64="$(printf '%s' "${OPENRIDE_REVIEWER_ALERT_EMAIL:-}" | base64 | tr -d '\r\n')"
           SSH_EXIT=0
           for attempt in 1 2 3; do
             set +e
-            ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15 "${SSH_USER}@${VPS_HOST}" 'bash -s' < /tmp/openride-vps-deploy.sh
+            ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15 "${SSH_USER}@${VPS_HOST}" "bash -s -- '${REVIEWER_EMAIL_B64}'" < /tmp/openride-vps-deploy.sh
             SSH_EXIT=$?
             set -e
             if [ "${SSH_EXIT}" -eq 0 ]; then

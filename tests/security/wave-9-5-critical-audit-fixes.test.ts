@@ -135,6 +135,15 @@ describe("Wave 9.5 — Critical Audit Fixes (Dual-Doc KYC, Auth/Refund, SSRF, Al
     expect(crlvUpJson.missingRequiredKinds).toEqual(["cnh_ear"]);
     expect(crlvUpJson.readyForReview).toBe(false);
 
+    // Reviewer receives immediate partial-upload email alert even when only 1 of 2 docs is uploaded!
+    const partialRevEmail = await waitFor(() =>
+      emailNotifier.sent.find(
+        (m) => m.toEmail === "revisor-kyc@example.com" && m.subject.includes("Novo documento enviado"),
+      ),
+    );
+    expect(partialRevEmail.text).toContain(driverId);
+    expect(partialRevEmail.text).toContain("CNH + EAR");
+
     const revLogin = await fetch(`${gw.url}/api/admin/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -174,7 +183,9 @@ describe("Wave 9.5 — Critical Audit Fixes (Dual-Doc KYC, Auth/Refund, SSRF, Al
     expect(cnhUp1Json.readyForReview).toBe(true);
 
     const revEmail = await waitFor(() =>
-      emailNotifier.sent.find((m) => m.toEmail === "revisor-kyc@example.com"),
+      emailNotifier.sent.find(
+        (m) => m.toEmail === "revisor-kyc@example.com" && m.subject.includes("Documentação completa (2/2)"),
+      ),
     );
     expect(revEmail.text).toContain(driverId);
 
