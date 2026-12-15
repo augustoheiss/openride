@@ -270,7 +270,18 @@ describe("Onda 8.1 — Alertas Automáticos por E-mail, Dual-Channel & Migraçã
     expect(updJson.prefs.alertEmailMasked).toBe("ne***@example.com");
     expect(updJson.prefs.emailAlertsEnabled).toBe(true);
 
-    // Approve near & far (leave unverified PENDING_DOCUMENTS!)
+    // Upload mandatory CNH+EAR & CRLV-e docs and approve near & far (leave unverified PENDING_DOCUMENTS!)
+    const syntheticPdfB64 = Buffer.from("%PDF-1.4\n1 0 obj\n(EMAIL_DOC)\nendobj\n%%EOF", "utf-8").toString("base64");
+    for (const drv of [near, far]) {
+      for (const kind of ["cnh_ear", "vehicle_crlv"] as const) {
+        const up = await fetch(`${gw.url}/api/me/verification/documents`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: drv.cookie },
+          body: JSON.stringify({ kind, dataBase64: syntheticPdfB64 }),
+        });
+        expect(up.status).toBe(201);
+      }
+    }
     const revLogin = await fetch(`${gw.url}/api/admin/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -284,6 +295,7 @@ describe("Onda 8.1 — Alertas Automáticos por E-mail, Dual-Channel & Migraçã
         body: JSON.stringify({
           decision: "APPROVED",
           earConfirmed: true,
+          crlvConfirmed: true,
           appInsuranceConfirmed: true,
           cnhCategory: "B",
           cnhExpiresAtIso: "2029-12-31T23:59:59Z",
@@ -291,6 +303,9 @@ describe("Onda 8.1 — Alertas Automáticos por E-mail, Dual-Channel & Migraçã
       });
       expect(appRes.status).toBe(200);
     }
+    // Wait for KYC approval emails to settle, then clear buffer before testing open-ride alerts
+    await waitFor(() => (emailNotifier.sent.length >= 2 ? true : undefined));
+    emailNotifier.sent.length = 0;
 
     // LGPD: driver email NEVER leaks in public directory
     const discText = await (await fetch(`${gw.url}/api/directory/discover`)).text();

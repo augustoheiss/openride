@@ -88,7 +88,18 @@ describe("Onda 9.2 — Link Público Permanente (/book/:driverId) & Proposta Dir
     expect(dashA.publicBookingUrl).toBe(`https://openride.example.com/book/${drvA.driverId}`);
     expect(dashA.agentActive).toBe(false);
 
-    // Approve both drivers via reviewer
+    // Upload mandatory CNH+EAR & CRLV-e docs and approve both drivers via reviewer
+    const syntheticPdfB64 = Buffer.from("%PDF-1.4\n1 0 obj\n(DIRECT_DOC)\nendobj\n%%EOF", "utf-8").toString("base64");
+    for (const d of [drvA, drvB]) {
+      for (const kind of ["cnh_ear", "vehicle_crlv"] as const) {
+        const up = await fetch(`${gw.url}/api/me/verification/documents`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: d.cookie },
+          body: JSON.stringify({ kind, dataBase64: syntheticPdfB64 }),
+        });
+        expect(up.status).toBe(201);
+      }
+    }
     const revLogin = await fetch(`${gw.url}/api/admin/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -102,6 +113,7 @@ describe("Onda 9.2 — Link Público Permanente (/book/:driverId) & Proposta Dir
         body: JSON.stringify({
           decision: "APPROVED",
           earConfirmed: true,
+          crlvConfirmed: true,
           appInsuranceConfirmed: true,
           cnhCategory: "B",
           cnhExpiresAtIso: "2029-12-31T23:59:59Z",

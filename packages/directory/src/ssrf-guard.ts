@@ -20,61 +20,132 @@ const ALWAYS_BLOCKED_HOSTS = new Set([
   "169.254.169.254",
   "metadata.google.internal",
   "metadata.goog",
+  "metadata",
+  "instance-data",
   "::",
   "::0",
 ]);
 
-function extractMappedIpv4(ipv6: string): string | null {
-  const dottedMatch = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ipv6);
-  if (dottedMatch?.[1]) {
-    return dottedMatch[1];
+function normalizeHostLiteral(hostname: string): string {
+  return hostname.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+}
+
+function parseIpv4ToUint32(ip: string): number | null {
+  const parts = ip.split(".");
+  if (parts.length !== 4) return null;
+  let val = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const oct = Number(part);
+    if (oct < 0 || oct > 255) return null;
+    val = ((val << 8) | oct) >>> 0;
   }
-  const hexMatch = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(ipv6);
-  if (hexMatch?.[1] && hexMatch?.[2]) {
-    const hi = parseInt(hexMatch[1], 16);
-    const lo = parseInt(hexMatch[2], 16);
-    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  return val;
+}
+
+function classifyIpv4Uint32(ip: number): "metadata" | "loopback" | "private" | "public" {
+  const a = (ip >>> 24) & 0xff;
+  const b = (ip >>> 16) & 0xff;
+  const c = (ip >>> 8) & 0xff;
+
+  if (a === 0 || (a === 169 && b === 254)) return "metadata";
+  if (a === 127) return "loopback";
+  if (
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113) ||
+    a >= 224
+  ) {
+    return "private";
   }
-  return null;
+  return "public";
+}
+
+function parseIpv6ToBigInt(rawIp: string): bigint | null {
+  const withoutZone = rawIp.split("%")[0] ?? rawIp;
+  let ip = withoutZone.toLowerCase();
+
+  // Convert trailing embedded IPv4 dotted quad (e.g. ::ffff:169.254.169.254) into two 16-bit hex groups
+  const lastColon = ip.lastIndexOf(":");
+  if (lastColon !== -1 && ip.slice(lastColon + 1).includes(".")) {
+    const v4 = parseIpv4ToUint32(ip.slice(lastColon + 1));
+    if (v4 === null) return null;
+    const hi = ((v4 >>> 16) & 0xffff).toString(16);
+    const lo = (v4 & 0xffff).toString(16);
+    ip = `${ip.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const halves = ip.split("::");
+  if (halves.length > 2) return null;
+
+  const left = halves[0] ? halves[0].split(":").filter(Boolean) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":").filter(Boolean) : [];
+  const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
+  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
+
+  const groups = [...left, ...Array<string>(missing).fill("0"), ...right];
+  if (groups.length !== 8) return null;
+
+  let value = 0n;
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+    value = (value << 16n) | BigInt(parseInt(g, 16));
+  }
+  return value;
 }
 
 function classifyIp(rawIp: string): "metadata" | "loopback" | "private" | "public" {
-  const lower = rawIp.toLowerCase().replace(/^\[|\]$/g, "");
+  const lower = normalizeHostLiteral(rawIp);
   const ipVersion = isIP(lower);
 
   if (ipVersion === 4) {
-    if (lower.startsWith("0.") || lower.startsWith("169.254.")) {
-      return "metadata";
-    }
-    if (lower.startsWith("127.")) {
-      return "loopback";
-    }
-    if (
-      lower.startsWith("10.") ||
-      lower.startsWith("192.168.") ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(lower) ||
-      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(lower)
-    ) {
-      return "private";
-    }
-    return "public";
+    const u32 = parseIpv4ToUint32(lower);
+    return u32 === null ? "private" : classifyIpv4Uint32(u32);
   }
 
   if (ipVersion === 6) {
-    const mappedIpv4 = extractMappedIpv4(lower);
-    if (mappedIpv4) {
-      return classifyIp(mappedIpv4);
+    const v6 = parseIpv6ToBigInt(lower);
+    if (v6 === null) return "private";
+    if (v6 === 0n) return "metadata";
+    if (v6 === 1n) return "loopback";
+
+    const top16 = Number((v6 >> 112n) & 0xffffn);
+    const top32 = Number((v6 >> 96n) & 0xffffffffn);
+    const top96 = v6 >> 32n;
+    const low32 = Number(v6 & 0xffffffffn);
+
+    // ::ffff:0:0/96 (IPv4-mapped) & ::ffff:0:0:0/96 (IPv4-translated) & 64:ff9b::/96 (NAT64)
+    if (top96 === 0xffffn || top96 === 0xffff00000000n || top96 === 0x0064ff9b0000000000000000n) {
+      return classifyIpv4Uint32(low32 >>> 0);
     }
-    if (lower === "::1" || lower === "0:0:0:0:0:0:0:1") {
-      return "loopback";
+    // Deprecated IPv4-compatible ::/96
+    if (top96 === 0n) {
+      return classifyIpv4Uint32(low32 >>> 0);
     }
-    if (lower === "::" || lower === "::0" || lower === "0:0:0:0:0:0:0:0") {
-      return "metadata";
+    // 64:ff9b:1::/48 local-use NAT64
+    if ((v6 >> 80n) === 0x0064ff9b0001n) {
+      return "private";
     }
-    if (lower.startsWith("fe80:") || /^fe[89ab][0-9a-f]:/.test(lower)) {
-      return "metadata";
+    // 2002::/16 (6to4 embeds IPv4 in bits 16..47)
+    if (top16 === 0x2002) {
+      const embeddedV4 = Number((v6 >> 80n) & 0xffffffffn);
+      const v4Class = classifyIpv4Uint32(embeddedV4 >>> 0);
+      if (v4Class !== "public") return v4Class;
     }
-    if (/^f[cd][0-9a-f]{2}:/.test(lower)) {
+    // fe80::/10 link-local
+    if ((top16 & 0xffc0) === 0xfe80) return "metadata";
+    // fc00::/7 unique local, ff00::/8 multicast, 100::/64 discard, 2001:db8::/32 doc
+    if (
+      (top16 & 0xfe00) === 0xfc00 ||
+      (top16 & 0xff00) === 0xff00 ||
+      (v6 >> 64n) === 0x0100000000000000n ||
+      top32 === 0x20010db8
+    ) {
       return "private";
     }
     return "public";
@@ -84,13 +155,16 @@ function classifyIp(rawIp: string): "metadata" | "loopback" | "private" | "publi
 }
 
 function isPrivateOrMetadataIp(hostname: string): "metadata" | "loopback" | "private" | "public" {
-  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const lower = normalizeHostLiteral(hostname);
 
-  if (ALWAYS_BLOCKED_HOSTS.has(lower)) {
+  if (!lower || ALWAYS_BLOCKED_HOSTS.has(lower)) {
     return "metadata";
   }
   if (lower === "localhost" || lower.endsWith(".localhost")) {
     return "loopback";
+  }
+  if (lower.endsWith(".internal") || lower.endsWith(".local")) {
+    return "private";
   }
 
   const ipVersion = isIP(lower);

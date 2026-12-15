@@ -10,7 +10,7 @@ import {
 } from "@openride/protocol";
 import { z } from "zod";
 import { SqliteDirectoryStore, type DirectoryAgentRecord } from "./directory-store.js";
-import { assertSafeAgentUrl, assertSafeAgentUrlWithDns } from "./ssrf-guard.js";
+import { assertSafeAgentUrlWithDns } from "./ssrf-guard.js";
 
 const H3_DIR_RESOLUTION = 9;
 
@@ -105,7 +105,7 @@ export class FederatedDirectoryService {
     const resolver = new DefaultAgentCardResolver({ fetchImpl: timedFetch });
     const card = await resolver.resolve(normalizedUrl);
 
-    const ext = card.capabilities?.extensions.find((e) => e.uri === OPENRIDE_EXTENSION_URI);
+    const ext = card.capabilities?.extensions?.find((e) => e.uri === OPENRIDE_EXTENSION_URI);
     if (!ext?.params) {
       throw new Error(
         `Agent at '${normalizedUrl}' does not advertise required extension '${OPENRIDE_EXTENSION_URI}'`,
@@ -142,6 +142,7 @@ export class FederatedDirectoryService {
       expiresAtIso: new Date(nowMs + ttlSeconds * 1000).toISOString(),
     };
 
+    this.store.pruneExpired(new Date(nowMs).toISOString());
     this.store.upsert(record);
     return record;
   }
@@ -199,12 +200,27 @@ export class FederatedDirectoryService {
 
     for (const agent of parsed.agents) {
       try {
-        if (Date.parse(agent.expiresAtIso) <= nowMs) {
+        const expMs = Date.parse(agent.expiresAtIso);
+        const regMs = Date.parse(agent.registeredAtIso);
+        if (!Number.isFinite(expMs) || expMs <= nowMs) {
           skippedCount += 1;
           continue;
         }
-        assertSafeAgentUrl(agent.url, { allowLoopback: this.allowLoopback });
-        assertNoPiiInAgentCardMetadata({
+        // Protect locally registered authoritative records from being hijacked by a peer directory
+        const existingLocal = this.store.get(agent.driverId);
+        if (
+          existingLocal &&
+          existingLocal.sourceDirectory === this.options.nodeId &&
+          Date.parse(existingLocal.expiresAtIso) > nowMs
+        ) {
+          skippedCount += 1;
+          continue;
+        }
+
+        const safeAgentUrl = await assertSafeAgentUrlWithDns(agent.url, {
+          allowLoopback: this.allowLoopback,
+        });
+        const validatedMeta = OpenRideAgentCardMetadataSchema.parse({
           protocolVersion: OPENRIDE_PROTOCOL_VERSION,
           driverId: agent.driverId,
           displayName: agent.displayName,
@@ -218,9 +234,18 @@ export class FederatedDirectoryService {
           supportsHandoff: agent.supportsHandoff,
           compliance: agent.compliance,
         });
+        assertNoPiiInAgentCardMetadata(validatedMeta);
+
+        const clampedExpMs = Math.min(expMs, nowMs + 3600 * 1000);
+        const normalizedRegIso = Number.isFinite(regMs)
+          ? new Date(Math.min(regMs, nowMs)).toISOString()
+          : new Date(nowMs).toISOString();
 
         this.store.upsert({
           ...agent,
+          url: safeAgentUrl.toString().replace(/\/+$/, ""),
+          registeredAtIso: normalizedRegIso,
+          expiresAtIso: new Date(clampedExpMs).toISOString(),
           sourceDirectory: base,
         });
         syncedCount += 1;

@@ -78,7 +78,8 @@ export function haversineDistanceKm(
   const h =
     Math.sin(dLat / 2) ** 2 +
     Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
-  return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+  const clamped = Math.min(1, Math.max(0, h));
+  return 6371 * 2 * Math.atan2(Math.sqrt(clamped), Math.sqrt(1 - clamped));
 }
 
 export function buildRideNavigationLinks(
@@ -241,17 +242,35 @@ export function matchDriversForOpenRide(
  */
 export function findOpenRidesWithinDriverRadius(
   requests: OpenRideRequestPublic[],
-  input: { anchorInput: DriverAnchorInput; alertRadiusKm: number },
+  input: { anchorInput: DriverAnchorInput; alertRadiusKm: number; driverId?: string },
   nowMs: number = Date.now(),
 ): OpenRideInDriverRadius[] {
-  const anchor = resolveDriverDispatchAnchor({ ...input.anchorInput, nowMs });
-  if (!anchor) return [];
+  const resolvedAnchor = resolveDriverDispatchAnchor({ ...input.anchorInput, nowMs });
+  const baseFallbackAnchor: DispatchAnchor = {
+    lat: input.anchorInput.baseLocation.lat,
+    lng: input.anchorInput.baseLocation.lng,
+    source: "base_location",
+    label: input.anchorInput.baseLocation.zoneLabel || "sua região base",
+  };
 
   const matches: OpenRideInDriverRadius[] = [];
   for (const req of requests) {
     if (req.status !== "OPEN") continue;
+    const isDirectOnly =
+      req.visibility === "direct_only" &&
+      (!input.driverId || req.targetDriverId === input.driverId);
+
+    // Non-direct requests targeted at another driver must never match
+    if (req.visibility === "direct_only" && input.driverId && req.targetDriverId !== input.driverId) {
+      continue;
+    }
+
+    const anchor = resolvedAnchor ?? (isDirectOnly ? baseFallbackAnchor : null);
+    if (!anchor) continue;
+
     const reqScheduledMs = Date.parse(req.scheduledAtIso);
     if (
+      !isDirectOnly &&
       anchor.source === "active_ride_dropoff" &&
       input.anchorInput.activeRide?.estimatedEndAtIso &&
       Number.isFinite(reqScheduledMs)
@@ -263,11 +282,14 @@ export function findOpenRidesWithinDriverRadius(
     }
 
     const distanceKm = Number(haversineDistanceKm(anchor, req.pickup).toFixed(2));
-    if (distanceKm > input.alertRadiusKm) continue;
+    if (!isDirectOnly && distanceKm > input.alertRadiusKm) continue;
     matches.push({ request: req, anchor, distanceKm });
   }
 
   matches.sort((a, b) => {
+    const aDirect = a.request.visibility === "direct_only" ? 0 : 1;
+    const bDirect = b.request.visibility === "direct_only" ? 0 : 1;
+    if (aDirect !== bDirect) return aDirect - bDirect;
     if (a.distanceKm !== b.distanceKm) return a.distanceKm - b.distanceKm;
     return Date.parse(b.request.createdAtIso) - Date.parse(a.request.createdAtIso);
   });
@@ -408,24 +430,33 @@ export function formatBookingConfirmedDriverMessage(input: {
 }): string {
   const links = buildRideNavigationLinks(input.pickup, input.dropoff);
   const base = input.publicBaseUrl.replace(/\/+$/, "");
+  const cleanLine = (s: string) => s.replace(/[\r\n]+/g, " ").trim();
+  const when = new Date(input.scheduledAtIso).toLocaleString("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
   const header = input.isPixPaid
     ? "✅ *Pix Confirmado — Corrida OpenRide (0% taxa)*"
     : "✅ *Corrida Confirmada no OpenRide (0% taxa)*";
 
   const lines = [
     header,
-    `🔖 *Reserva:* ${input.bookingId}`,
-    `👤 *Passageiro:* ${input.passengerName}`,
+    `🔖 *Reserva:* ${cleanLine(input.bookingId)}`,
+    `👤 *Passageiro:* ${cleanLine(input.passengerName)}`,
+    `🕒 *Horário:* ${when} (Brasília)`,
   ];
 
   if (input.passengerContact) {
-    lines.push(`📱 *Contato do passageiro:* ${input.passengerContact}`);
+    lines.push(`📱 *Contato do passageiro:* ${cleanLine(input.passengerContact)}`);
   }
 
   lines.push(
     `💰 *Valor fechado:* ${formatBrlCents(input.fareCents)} (100% seu)`,
-    `🟢 *Embarque:* ${input.pickup.zoneLabel} (${input.pickup.lat.toFixed(5)}, ${input.pickup.lng.toFixed(5)})`,
-    `🏁 *Destino:* ${input.dropoff.zoneLabel}`,
+    `🟢 *Embarque:* ${cleanLine(input.pickup.zoneLabel)} (${input.pickup.lat.toFixed(5)}, ${input.pickup.lng.toFixed(5)})`,
+    `🏁 *Destino:* ${cleanLine(input.dropoff.zoneLabel)}`,
     "",
     `📍 *1. Ir até o embarque / GPS do cliente (Maps):*`,
     links.pickupNavigationUrl,

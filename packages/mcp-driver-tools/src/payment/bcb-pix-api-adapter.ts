@@ -18,39 +18,111 @@ const BLOCKED_PIX_HOSTS = new Set([
   "169.254.169.254",
   "metadata.google.internal",
   "metadata.goog",
+  "metadata",
+  "instance-data",
   "::",
   "::0",
 ]);
 
+function normalizePixHost(host: string): string {
+  return host.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+}
+
+function parsePixIpv4Uint32(ip: string): number | null {
+  const parts = ip.split(".");
+  if (parts.length !== 4) return null;
+  let val = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const oct = Number(part);
+    if (oct < 0 || oct > 255) return null;
+    val = ((val << 8) | oct) >>> 0;
+  }
+  return val;
+}
+
+function isBlockedIpv4Uint32(ip: number, allowLoopback: boolean): boolean {
+  const a = (ip >>> 24) & 0xff;
+  const b = (ip >>> 16) & 0xff;
+  const c = (ip >>> 8) & 0xff;
+  if (a === 0 || (a === 169 && b === 254)) return true;
+  if (a === 127) return !allowLoopback;
+  return (
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113) ||
+    a >= 224
+  );
+}
+
+function parsePixIpv6BigInt(rawIp: string): bigint | null {
+  const withoutZone = rawIp.split("%")[0] ?? rawIp;
+  let ip = withoutZone.toLowerCase();
+  const lastColon = ip.lastIndexOf(":");
+  if (lastColon !== -1 && ip.slice(lastColon + 1).includes(".")) {
+    const v4 = parsePixIpv4Uint32(ip.slice(lastColon + 1));
+    if (v4 === null) return null;
+    ip = `${ip.slice(0, lastColon + 1)}${((v4 >>> 16) & 0xffff).toString(16)}:${(v4 & 0xffff).toString(16)}`;
+  }
+  const halves = ip.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":").filter(Boolean) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":").filter(Boolean) : [];
+  const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
+  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
+  const groups = [...left, ...Array<string>(missing).fill("0"), ...right];
+  if (groups.length !== 8) return null;
+  let val = 0n;
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+    val = (val << 16n) | BigInt(parseInt(g, 16));
+  }
+  return val;
+}
+
 function isPrivateOrBlockedIp(ip: string, allowLoopback: boolean): boolean {
-  const lower = ip.toLowerCase().replace(/^\[|\]$/g, "");
+  const lower = normalizePixHost(ip);
   const ver = isIP(lower);
   if (ver === 4) {
-    if (lower.startsWith("0.") || lower.startsWith("169.254.")) return true;
-    if (lower.startsWith("127.")) return !allowLoopback;
-    if (
-      lower.startsWith("10.") ||
-      lower.startsWith("192.168.") ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(lower) ||
-      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(lower)
-    ) {
-      return true;
-    }
-    return false;
+    const u32 = parsePixIpv4Uint32(lower);
+    return u32 === null ? true : isBlockedIpv4Uint32(u32, allowLoopback);
   }
   if (ver === 6) {
-    if (lower === "::1" || lower === "0:0:0:0:0:0:0:1") return !allowLoopback;
+    const v6 = parsePixIpv6BigInt(lower);
+    if (v6 === null) return true;
+    if (v6 === 0n) return true;
+    if (v6 === 1n) return !allowLoopback;
+    const top16 = Number((v6 >> 112n) & 0xffffn);
+    const top32 = Number((v6 >> 96n) & 0xffffffffn);
+    const top96 = v6 >> 32n;
+    const low32 = Number(v6 & 0xffffffffn) >>> 0;
     if (
-      lower === "::" ||
-      lower === "::0" ||
-      lower.startsWith("fe80:") ||
-      /^fe[89ab][0-9a-f]:/.test(lower) ||
-      /^f[cd][0-9a-f]{2}:/.test(lower)
+      top96 === 0xffffn ||
+      top96 === 0xffff00000000n ||
+      top96 === 0x0064ff9b0000000000000000n ||
+      top96 === 0n
+    ) {
+      return isBlockedIpv4Uint32(low32, allowLoopback);
+    }
+    if ((v6 >> 80n) === 0x0064ff9b0001n) return true;
+    if (top16 === 0x2002) {
+      const embeddedV4 = Number((v6 >> 80n) & 0xffffffffn) >>> 0;
+      if (isBlockedIpv4Uint32(embeddedV4, allowLoopback)) return true;
+    }
+    if (
+      (top16 & 0xffc0) === 0xfe80 ||
+      (top16 & 0xfe00) === 0xfc00 ||
+      (top16 & 0xff00) === 0xff00 ||
+      (v6 >> 64n) === 0x0100000000000000n ||
+      top32 === 0x20010db8
     ) {
       return true;
     }
-    const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(lower)?.[1];
-    if (mapped) return isPrivateOrBlockedIp(mapped, allowLoopback);
   }
   return false;
 }
@@ -76,8 +148,8 @@ export async function assertSafePixApiBaseUrl(
     throw new Error("Protocolo não permitido na URL da API Pix (somente HTTPS/HTTP).");
   }
 
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (BLOCKED_PIX_HOSTS.has(host)) {
+  const host = normalizePixHost(parsed.hostname);
+  if (!host || BLOCKED_PIX_HOSTS.has(host) || host.endsWith(".internal") || host.endsWith(".local")) {
     throw new Error("Host bloqueado por proteção anti-SSRF na API Pix.");
   }
   if (host === "localhost" || host.endsWith(".localhost")) {
@@ -245,8 +317,9 @@ export class BcbPixApiPaymentAdapter implements PaymentPort {
 
     // If driver configured an external BCB Pix API endpoint + token, invoke official BCB v2 refund endpoint
     if (apiCfg && apiCfg.provider !== "bcb_simulator" && apiCfg.apiBaseUrl && apiCfg.apiToken) {
+      let safeBaseUrl: URL;
       try {
-        await assertSafePixApiBaseUrl(apiCfg.apiBaseUrl, {
+        safeBaseUrl = await assertSafePixApiBaseUrl(apiCfg.apiBaseUrl, {
           allowLoopback: this.allowSimulatorFallback,
           requireHttps: !this.allowSimulatorFallback,
         });
@@ -258,8 +331,8 @@ export class BcbPixApiPaymentAdapter implements PaymentPort {
         };
       }
 
-      const base = apiCfg.apiBaseUrl.replace(/\/+$/, "");
-      const url = `${base}/v2/pix/${encodeURIComponent(cmd.endToEndId)}/devolucao/${encodeURIComponent(cmd.refundId)}`;
+      const cleanPath = safeBaseUrl.pathname.replace(/\/+$/, "");
+      const url = `${safeBaseUrl.origin}${cleanPath}/v2/pix/${encodeURIComponent(cmd.endToEndId)}/devolucao/${encodeURIComponent(cmd.refundId)}`;
       try {
         const res = await this.fetchImpl(url, {
           method: "PUT",
@@ -292,13 +365,34 @@ export class BcbPixApiPaymentAdapter implements PaymentPort {
           };
         }
 
-        let rtrId = cmd.refundId;
+        let parsed: { rtrId?: string; id?: string; status?: string; motivo?: string };
         try {
-          const parsed = JSON.parse(text) as { rtrId?: string; id?: string };
-          rtrId = parsed.rtrId ?? parsed.id ?? cmd.refundId;
+          parsed = JSON.parse(text) as { rtrId?: string; id?: string; status?: string; motivo?: string };
         } catch {
-          // non-JSON 200 fallback
+          return {
+            ok: false,
+            code: "PROVIDER_ERROR",
+            reason: "API Pix BCB retornou resposta não-JSON inesperada — estorno mantido pendente para conferência.",
+          };
         }
+
+        const bcbStatus = typeof parsed.status === "string" ? parsed.status.toUpperCase() : undefined;
+        if (bcbStatus === "NAO_REALIZADO" || bcbStatus === "REJEITADO") {
+          return {
+            ok: false,
+            code: "PROVIDER_ERROR",
+            reason: `API Pix BCB recusou a devolução (${bcbStatus}).`,
+          };
+        }
+        if (bcbStatus === "EM_PROCESSAMENTO") {
+          return {
+            ok: false,
+            code: "PROVIDER_ERROR",
+            reason: "Devolução Pix ainda EM_PROCESSAMENTO no banco — reprocessar/confirmar em instantes.",
+          };
+        }
+
+        const rtrId = parsed.rtrId ?? parsed.id ?? cmd.refundId;
 
         return {
           ok: true,

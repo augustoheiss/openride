@@ -132,7 +132,8 @@ describe("Onda 5 — Gate CNH + EAR, Cofre AES-256-GCM, Expurgo LGPD, Convite Fe
     });
     expect(badUpload.status).toBe(415);
 
-    // 6. Valid synthetic PDF (%PDF-1.4) is encrypted with AES-256-GCM on disk (zero plaintext!) and moves to UNDER_REVIEW
+    // 6. Valid synthetic PDF (%PDF-1.4) for CNH+EAR is encrypted with AES-256-GCM on disk (zero plaintext!),
+    //    but stays PENDING_DOCUMENTS until vehicle_crlv is ALSO uploaded (strict dual-doc KYC gate!)
     const secretMarker = "SYNTHETIC_CNH_EAR_PAYLOAD_NEVER_PLAINTEXT_ON_DISK";
     const syntheticPdf = Buffer.from(`%PDF-1.4\n1 0 obj\n(${secretMarker})\nendobj\n%%EOF`, "utf-8");
     const okUpload = await fetch(`${gw.url}/api/me/verification/documents`, {
@@ -144,9 +145,13 @@ describe("Onda 5 — Gate CNH + EAR, Cofre AES-256-GCM, Expurgo LGPD, Convite Fe
     const upJson = (await okUpload.json()) as {
       doc: { docId: string; mimeType: string };
       verification: { status: string };
+      missingRequiredKinds: string[];
+      readyForReview: boolean;
     };
     expect(upJson.doc.mimeType).toBe("application/pdf");
-    expect(upJson.verification.status).toBe("UNDER_REVIEW");
+    expect(upJson.verification.status).toBe("PENDING_DOCUMENTS");
+    expect(upJson.missingRequiredKinds).toEqual(["vehicle_crlv"]);
+    expect(upJson.readyForReview).toBe(false);
 
     // Verify encrypted blob on disk does NOT contain plaintext PDF content!
     const encFile = path.join(dataDir, "kyc-vault", `${upJson.doc.docId}.enc`);
@@ -154,6 +159,28 @@ describe("Onda 5 — Gate CNH + EAR, Cofre AES-256-GCM, Expurgo LGPD, Convite Fe
     const rawOnDisk = fs.readFileSync(encFile).toString("utf-8");
     expect(rawOnDisk).not.toContain(secretMarker);
     expect(rawOnDisk).not.toContain("%PDF-1.4");
+
+    // 6b. Upload mandatory CRLV-e -> NOW transitions to UNDER_REVIEW!
+    const crlvMarker = "SYNTHETIC_CRLV_VEHICLE_DOC_NEVER_PLAINTEXT";
+    const syntheticCrlvPdf = Buffer.from(`%PDF-1.4\n1 0 obj\n(${crlvMarker})\nendobj\n%%EOF`, "utf-8");
+    const crlvUpload = await fetch(`${gw.url}/api/me/verification/documents`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: driverCookie },
+      body: JSON.stringify({ kind: "vehicle_crlv", dataBase64: syntheticCrlvPdf.toString("base64") }),
+    });
+    expect(crlvUpload.status).toBe(201);
+    const crlvJson = (await crlvUpload.json()) as {
+      doc: { docId: string; mimeType: string };
+      verification: { status: string };
+      missingRequiredKinds: string[];
+      readyForReview: boolean;
+    };
+    expect(crlvJson.verification.status).toBe("UNDER_REVIEW");
+    expect(crlvJson.missingRequiredKinds).toEqual([]);
+    expect(crlvJson.readyForReview).toBe(true);
+    const crlvEncFile = path.join(dataDir, "kyc-vault", `${crlvJson.doc.docId}.enc`);
+    expect(fs.existsSync(crlvEncFile)).toBe(true);
+    expect(fs.readFileSync(crlvEncFile).toString("utf-8")).not.toContain(crlvMarker);
 
     // Verify SQLite backup does NOT copy kyc-vault documents!
     const backup = backupSqliteDatabases({ dataDir, now: new Date("2026-12-14T14:00:00Z") });
@@ -199,18 +226,32 @@ describe("Onda 5 — Gate CNH + EAR, Cofre AES-256-GCM, Expurgo LGPD, Convite Fe
     expect(docCsp).not.toBe("sandbox");
     expect(await docPreview.text()).toContain(secretMarker);
 
-    // 9. Reviewer CANNOT approve without EAR confirmed (422) or with expired CNH date (422)
+    // 9. Reviewer CANNOT approve without EAR confirmed (422), without CRLV confirmed (422), or with expired CNH date (422)
     const noEar = await fetch(`${gw.url}/api/admin/verifications/${driverId}/decision`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Cookie: reviewerCookie },
       body: JSON.stringify({
         decision: "APPROVED",
         earConfirmed: false,
+        crlvConfirmed: true,
         cnhCategory: "B",
         cnhExpiresAtIso: "2029-12-31T23:59:59Z",
       }),
     });
     expect(noEar.status).toBe(422);
+
+    const noCrlvConfirm = await fetch(`${gw.url}/api/admin/verifications/${driverId}/decision`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: reviewerCookie },
+      body: JSON.stringify({
+        decision: "APPROVED",
+        earConfirmed: true,
+        crlvConfirmed: false,
+        cnhCategory: "B",
+        cnhExpiresAtIso: "2029-12-31T23:59:59Z",
+      }),
+    });
+    expect(noCrlvConfirm.status).toBe(422);
 
     const pastExpiry = await fetch(`${gw.url}/api/admin/verifications/${driverId}/decision`, {
       method: "POST",
@@ -218,40 +259,46 @@ describe("Onda 5 — Gate CNH + EAR, Cofre AES-256-GCM, Expurgo LGPD, Convite Fe
       body: JSON.stringify({
         decision: "APPROVED",
         earConfirmed: true,
+        crlvConfirmed: true,
         cnhCategory: "B",
         cnhExpiresAtIso: "2020-01-01T00:00:00Z",
       }),
     });
     expect(pastExpiry.status).toBe(422);
 
-    // 10. Valid approval -> LGPD immediate purge of CNH file from disk + A2A agent booted & published with kyc_verified!
+    // 10. Valid approval -> LGPD immediate purge of BOTH CNH + CRLV files from disk + A2A agent booted & published with kyc_verified!
     const approveRes = await fetch(`${gw.url}/api/admin/verifications/${driverId}/decision`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Cookie: reviewerCookie },
       body: JSON.stringify({
         decision: "APPROVED",
         earConfirmed: true,
+        crlvConfirmed: true,
+        crlvExerciseYear: 2026,
         appInsuranceConfirmed: true,
         cnhCategory: "B",
         cnhExpiresAtIso: "2029-12-31T23:59:59Z",
         verificationMethod: "cdt_vio_manual",
-        reviewerNote: "CNH Digital conferida via app Vio SERPRO, EAR confirmado.",
+        reviewerNote: "CNH Digital com EAR e CRLV-e conferidos via app Vio SERPRO.",
       }),
     });
     expect(approveRes.status).toBe(200);
     const appJson = (await approveRes.json()) as {
       agentActive: boolean;
       purgedDocumentsCount: number;
-      verification: { status: string; docsPurgedAtIso?: string };
+      verification: { status: string; crlvConfirmed: boolean; docsPurgedAtIso?: string };
     };
     expect(appJson.agentActive).toBe(true);
-    expect(appJson.purgedDocumentsCount).toBe(1);
+    expect(appJson.purgedDocumentsCount).toBe(2);
     expect(appJson.verification.status).toBe("APPROVED");
+    expect(appJson.verification.crlvConfirmed).toBe(true);
     expect(appJson.verification.docsPurgedAtIso).toBeTruthy();
 
-    // CRITICAL LGPD CHECK: encrypted CNH blob MUST be gone from disk!
+    // CRITICAL LGPD CHECK: encrypted CNH & CRLV blobs MUST BOTH be gone from disk!
     expect(fs.existsSync(encFile)).toBe(false);
+    expect(fs.existsSync(crlvEncFile)).toBe(false);
     expect(gw.kycVault.exists(upJson.doc.docId)).toBe(false);
+    expect(gw.kycVault.exists(crlvJson.doc.docId)).toBe(false);
 
     // Driver now appears in public drivers with verificationLevel === "kyc_verified" and accepts A2A quotes!
     const pubAfter = (await (await fetch(`${gw.url}/api/public/drivers`)).json()) as {

@@ -37,8 +37,24 @@ function openDb() {
         db.createObjectStore("meta", { keyPath: "driverId" });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error("Falha ao abrir IndexedDB local."));
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      dbPromise = null;
+      reject(req.error || new Error("Falha ao abrir IndexedDB local."));
+    };
+    req.onblocked = () => {
+      dbPromise = null;
+    };
   });
   return dbPromise;
 }
@@ -47,6 +63,14 @@ function idbReq(req) {
   return new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error || new Error("Erro IndexedDB."));
+  });
+}
+
+function waitTx(tx) {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error("Falha na transação IndexedDB."));
+    tx.onabort = () => reject(tx.error || new Error("Transação IndexedDB abortada."));
   });
 }
 
@@ -73,14 +97,18 @@ async function getOne(storeName, key) {
 async function putOne(storeName, record) {
   const db = await openDb();
   const tx = db.transaction(storeName, "readwrite");
-  await idbReq(tx.objectStore(storeName).put(record));
+  const done = waitTx(tx);
+  tx.objectStore(storeName).put(record);
+  await done;
   return record;
 }
 
 async function deleteOne(storeName, key) {
   const db = await openDb();
   const tx = db.transaction(storeName, "readwrite");
-  await idbReq(tx.objectStore(storeName).delete(key));
+  const done = waitTx(tx);
+  tx.objectStore(storeName).delete(key);
+  await done;
 }
 
 async function getGoals(driverId) {
@@ -127,10 +155,19 @@ async function patchMeta(driverId, patch) {
 }
 
 async function upsertEntry(driverId, input, nowIso = new Date().toISOString()) {
-  const entries = await listByDriver("entries", driverId);
+  const db = await openDb();
+  const tx = db.transaction("entries", "readwrite");
+  const done = waitTx(tx);
+  const store = tx.objectStore("entries");
+  const idx = store.index("by_driver");
+  const entries = (await idbReq(idx.getAll(driverId))) || [];
   let existing = null;
   if (input.sourceRef) {
-    existing = entries.find((e) => e.sourceRef === input.sourceRef) || null;
+    existing =
+      entries.find((e) => e.sourceRef === input.sourceRef || e.entryId === input.sourceRef) || null;
+  }
+  if (!existing && input.entryId) {
+    existing = entries.find((e) => e.entryId === input.entryId) || null;
   }
   const entry = {
     entryId: existing ? existing.entryId : (input.entryId || makeLocalId("lfin")),
@@ -158,11 +195,12 @@ async function upsertEntry(driverId, input, nowIso = new Date().toISOString()) {
     periodStart: input.periodStart || undefined,
     periodEnd: input.periodEnd || undefined,
     source: input.source || "manual",
-    sourceRef: input.sourceRef || undefined,
+    sourceRef: input.sourceRef || existing?.sourceRef || undefined,
     createdAtIso: existing ? existing.createdAtIso : nowIso,
     updatedAtIso: nowIso,
   };
-  await putOne("entries", entry);
+  store.put(entry);
+  await done;
   return entry;
 }
 
@@ -283,10 +321,14 @@ async function closeLocalGpsSession(driverId, nowIso = new Date().toISOString())
   const sessions = await listByDriver("sessions", driverId);
   const open = sessions.filter((s) => s.source === "gps_auto" && !s.endedAtIso);
   for (const s of open) {
-    const endMs = Math.max(nowMs, Date.parse(s.startedAtIso) + 60_000);
+    const startMs = Date.parse(s.startedAtIso) || nowMs;
+    const lastHbMs = Date.parse(s.lastHeartbeatAtIso || s.startedAtIso) || startMs;
+    // Cap runaway idle shifts at last heartbeat + idle window so closing hours later never inflates R$/hora denominator
+    const cappedNowMs = Math.min(nowMs, lastHbMs + GPS_SESSION_IDLE_MS);
+    const endMs = Math.max(cappedNowMs, startMs + 60_000);
     s.endedAtIso = new Date(endMs).toISOString();
     s.lastHeartbeatAtIso = s.endedAtIso;
-    s.durationMinutes = Math.max(1, Math.round((endMs - Date.parse(s.startedAtIso)) / 60_000));
+    s.durationMinutes = Math.max(1, Math.round((endMs - startMs) / 60_000));
     await putOne("sessions", s);
   }
 }
@@ -361,6 +403,7 @@ async function exportSnapshot(driverId) {
   ]);
   return {
     entries: entries.map((e) => ({
+      entryId: e.entryId,
       entryType: e.entryType,
       category: e.category,
       amountCents: e.amountCents,
@@ -376,7 +419,7 @@ async function exportSnapshot(driverId) {
       periodStart: e.periodStart,
       periodEnd: e.periodEnd,
       source: e.source,
-      sourceRef: e.sourceRef,
+      sourceRef: e.sourceRef || e.entryId,
     })),
     sessions: sessions
       .filter((s) => s.endedAtIso && Date.parse(s.endedAtIso) > Date.parse(s.startedAtIso))
@@ -447,6 +490,29 @@ async function getStats(driverId) {
   };
 }
 
+async function wipeDriverData(driverId) {
+  if (!driverId) return;
+  const db = await openDb();
+  const tx = db.transaction(["entries", "sessions", "goals", "vehicles", "meta"], "readwrite");
+  const done = waitTx(tx);
+  const entryStore = tx.objectStore("entries");
+  const sessionStore = tx.objectStore("sessions");
+  const [entries, sessions] = await Promise.all([
+    idbReq(entryStore.index("by_driver").getAll(driverId)),
+    idbReq(sessionStore.index("by_driver").getAll(driverId)),
+  ]);
+  for (const e of entries || []) {
+    entryStore.delete(e.entryId);
+  }
+  for (const s of sessions || []) {
+    sessionStore.delete(s.sessionId);
+  }
+  tx.objectStore("goals").delete(driverId);
+  tx.objectStore("vehicles").delete(driverId);
+  tx.objectStore("meta").delete(driverId);
+  await done;
+}
+
 window.OpenRideLocalWallet = {
   syncRideFeed,
   computeSummary,
@@ -464,6 +530,7 @@ window.OpenRideLocalWallet = {
   exportSnapshot,
   importSnapshot,
   getStats,
+  wipeDriverData,
 };
 
 window.dispatchEvent(new CustomEvent("openride:local-wallet-ready"));

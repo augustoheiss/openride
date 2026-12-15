@@ -1,5 +1,10 @@
 import type { AgentCard, Message, Task } from "@a2a-js/sdk";
-import { ClientFactory, DefaultAgentCardResolver } from "@a2a-js/sdk/client";
+import {
+  ClientFactory,
+  ClientFactoryOptions,
+  DefaultAgentCardResolver,
+  JsonRpcTransportFactory,
+} from "@a2a-js/sdk/client";
 import {
   OpenRideResponseSchema,
   type OpenRideAgentCardMetadata,
@@ -31,8 +36,27 @@ export interface A2AActionResult {
 }
 
 export class PassengerAgentClient {
-  private readonly factory = new ClientFactory();
-  private readonly cardResolver = new DefaultAgentCardResolver();
+  private readonly factory: ClientFactory;
+  private readonly cardResolver: DefaultAgentCardResolver;
+
+  constructor(options: { timeoutMs?: number } = {}) {
+    const timeoutMs = options.timeoutMs ?? 10_000;
+    const safeFetch: typeof fetch = (input, init) =>
+      fetch(input, {
+        ...init,
+        redirect: "error",
+        signal: init?.signal
+          ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)])
+          : AbortSignal.timeout(timeoutMs),
+      });
+    this.cardResolver = new DefaultAgentCardResolver({ fetchImpl: safeFetch });
+    this.factory = new ClientFactory(
+      ClientFactoryOptions.createFrom(ClientFactoryOptions.default, {
+        cardResolver: this.cardResolver,
+        transports: [new JsonRpcTransportFactory({ fetchImpl: safeFetch })],
+      }),
+    );
+  }
 
   async discoverDriver(driverBaseUrl: string): Promise<DiscoveredDriver> {
     const agentCard = await this.cardResolver.resolve(driverBaseUrl);

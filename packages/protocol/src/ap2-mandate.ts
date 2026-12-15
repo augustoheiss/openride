@@ -87,10 +87,20 @@ export async function verifyPaymentMandate(
   publicKeyJwk: Record<string, unknown>,
   expected: VerifyMandateExpected,
 ): Promise<VerifiedMandateResult> {
+  if (!Number.isSafeInteger(expected.acceptedFareCents) || expected.acceptedFareCents <= 0) {
+    throw new MandateVerificationError(
+      "MANDATE_INVALID",
+      "Expected acceptedFareCents must be a positive safe integer",
+    );
+  }
+
   let payloadBytes: Uint8Array;
   try {
     const key = await importJWK(publicKeyJwk as JWK, "EdDSA");
     const verified = await compactVerify(jws, key, { algorithms: ["EdDSA"] });
+    if (verified.protectedHeader.typ !== "ap2+jws") {
+      throw new Error(`Unexpected JWS typ '${String(verified.protectedHeader.typ ?? "")}'`);
+    }
     payloadBytes = verified.payload;
   } catch (err) {
     throw new MandateVerificationError(
@@ -111,7 +121,21 @@ export async function verifyPaymentMandate(
   }
 
   const nowMs = expected.nowMs ?? Date.now();
-  if (nowMs > Date.parse(payload.expiresAtIso)) {
+  const issuedMs = Date.parse(payload.issuedAtIso);
+  const expiresMs = Date.parse(payload.expiresAtIso);
+  if (!Number.isFinite(issuedMs) || !Number.isFinite(expiresMs) || issuedMs > expiresMs) {
+    throw new MandateVerificationError(
+      "MANDATE_INVALID",
+      `AP2 mandate '${payload.mandateId}' has invalid issuedAtIso/expiresAtIso timestamps`,
+    );
+  }
+  if (issuedMs > nowMs + 60_000) {
+    throw new MandateVerificationError(
+      "MANDATE_INVALID",
+      `AP2 mandate '${payload.mandateId}' issuedAtIso is in the future`,
+    );
+  }
+  if (nowMs > expiresMs) {
     throw new MandateVerificationError(
       "MANDATE_INVALID",
       `AP2 mandate '${payload.mandateId}' expired at ${payload.expiresAtIso}`,

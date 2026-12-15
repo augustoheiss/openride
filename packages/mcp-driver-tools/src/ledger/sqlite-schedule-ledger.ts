@@ -337,7 +337,11 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
       this.db.exec("COMMIT;");
       return result;
     } catch (err) {
-      this.db.exec("ROLLBACK;");
+      try {
+        this.db.exec("ROLLBACK;");
+      } catch {
+        // SQLite may have already rolled back on fatal error
+      }
       throw err;
     }
   }
@@ -560,6 +564,13 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         .get(cmd.idempotencyKey, cmd.driverId) as SlotRow | undefined;
 
       if (replayed) {
+        if (replayed.passenger_id !== cmd.passengerId || replayed.quote_id !== cmd.quoteId) {
+          return {
+            ok: false,
+            code: "SLOT_CONFLICT",
+            reason: `Idempotency key '${cmd.idempotencyKey}' already belongs to another passenger or quote`,
+          };
+        }
         return { ok: true, slot: rowToSlot(replayed), replayed: true };
       }
 
@@ -968,9 +979,20 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
           : undefined;
 
       if (!row) return null;
-      // Reject mismatched amount or already cancelled/refunded bookings
+      // Reject mismatched amount or already cancelled/completed/refunded bookings
       if (row.gross_fare_cents !== input.paidAmountCents) return null;
-      if (row.ride_status === "CANCELLED") return null;
+      if (row.ride_status !== "CONFIRMED") return null;
+      if (
+        row.payment_status === "refunding" ||
+        row.payment_status === "refunded" ||
+        row.payment_status === "refund_pending"
+      ) {
+        return null;
+      }
+      if (row.payment_status === "paid_pix_api") {
+        // Idempotent replay only if the exact same BCB e2eid is reported
+        return row.e2eid === input.endToEndId ? rowToSettlement(row) : null;
+      }
 
       this.db
         .prepare(
@@ -1239,7 +1261,8 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         .get(input.driverId, input.bookingId) as SettlementRow | undefined;
 
       if (!settlement) {
-        // Synthesize settlement record for legacy confirmed slots
+        // Synthesize settlement record for legacy confirmed slots using original slot creation time
+        const slotCreatedAt = (slot as SlotRow & { created_at_iso?: string }).created_at_iso ?? now;
         this.db
           .prepare(
             `INSERT INTO booking_settlements (
@@ -1256,7 +1279,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
             slot.status === "CANCELLED" ? "CANCELLED" : "CONFIRMED",
             input.bookingId,
             slot.fare_cents,
-            now,
+            slotCreatedAt,
             now,
           );
         settlement = this.db
@@ -1271,12 +1294,15 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
             ? "CANCELLED"
             : "CONFIRMED";
 
-      // Also block automatic passenger cancellation if driver already explicitly started the ride (IN_PROGRESS)!
+      // Also block automatic passenger cancellation if driver already explicitly started the ride (IN_PROGRESS or started_at_iso)!
       const liveTrack = this.db
         .prepare(`SELECT live_status FROM booking_live_tracking WHERE driver_id = ? AND booking_id = ?`)
         .get(input.driverId, input.bookingId) as { live_status?: string } | undefined;
 
-      if (input.actor === "passenger" && liveTrack?.live_status === "IN_PROGRESS") {
+      if (
+        input.actor === "passenger" &&
+        (liveTrack?.live_status === "IN_PROGRESS" || Boolean(settlement.started_at_iso))
+      ) {
         return {
           ok: false,
           code: "RIDE_ALREADY_STARTED",

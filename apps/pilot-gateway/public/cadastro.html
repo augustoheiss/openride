@@ -132,9 +132,9 @@
 
         <div class="signup-steps" aria-label="Etapas do cadastro">
           <div class="signup-step-pill"><span>ETAPA 01</span>Conta Privada</div>
-          <div class="signup-step-pill"><span>ETAPA 02</span>Região Base</div>
+          <div class="signup-step-pill"><span>ETAPA 02</span>Região &amp; Veículo</div>
           <div class="signup-step-pill"><span>ETAPA 03</span>Suas Tarifas</div>
-          <div class="signup-step-pill"><span>ETAPA 04</span>Pix &amp; CNH EAR</div>
+          <div class="signup-step-pill"><span>ETAPA 04</span>CNH EAR + CRLV-e</div>
         </div>
 
         <div class="notice-box" style="margin-top:14px;">
@@ -144,7 +144,7 @@
 
       <form class="card card--elevated" id="registerForm">
         <div id="kycInfoBanner" class="hidden" style="margin-bottom:14px;padding:12px 14px;border-radius:12px;border:1px solid var(--accent);background:var(--accent-soft);font-size:0.86rem;">
-          <strong>🛡️ Verificação Obrigatória de CNH + EAR:</strong> após criar sua conta, você enviará o PDF oficial da <strong>CNH Digital (CDT)</strong> no seu painel. Seu perfil só fica visível para passageiros após a confirmação do <strong>EAR</strong> — e o arquivo da CNH é apagado do disco logo após a verificação (LGPD).
+          <strong>🛡️ Verificação Obrigatória (CNH + EAR e CRLV-e):</strong> após criar sua conta, você enviará no seu painel <strong>2 documentos obrigatórios</strong>: o PDF oficial da <strong>CNH Digital (CDT) com EAR</strong> e o <strong>CRLV-e (licenciamento do veículo)</strong>. Seu perfil só fica visível após conferência de ambos — e os arquivos são apagados do disco imediatamente após a revisão (LGPD).
         </div>
 
         <div id="inviteCodeWrap" class="hidden" style="margin-bottom:12px;">
@@ -199,6 +199,24 @@
               <option value="van">Van</option>
             </select>
           </div>
+        </div>
+
+        <div class="grid-3" style="margin-top:8px;">
+          <div>
+            <label for="vehicleModel">Modelo do veículo (opcional)</label>
+            <input id="vehicleModel" maxlength="60" placeholder="Ex.: Corolla Prata / Onix Plus" />
+          </div>
+          <div>
+            <label for="vehicleColor">Cor (opcional)</label>
+            <input id="vehicleColor" maxlength="30" placeholder="Ex.: Prata" />
+          </div>
+          <div>
+            <label for="vehiclePlate">Placa (privada · só pós-confirmação)</label>
+            <input id="vehiclePlate" maxlength="10" placeholder="Ex.: ABC1D23" style="text-transform:uppercase;" />
+          </div>
+        </div>
+        <div class="muted" style="margin-top:4px;font-size:0.8rem;">
+          Privacidade LGPD: a placa fica cifrada no servidor e <strong>nunca</strong> aparece no diretório público — só é mostrada ao passageiro depois que a corrida for confirmada, para identificar seu carro no embarque.
         </div>
 
         <input id="baseLat" type="hidden" />
@@ -444,6 +462,9 @@
             operatingCostPerKmCents: Math.round(Number(document.getElementById("operatingCost").value) * 100),
             minNetPerKmCents: Math.round(Number(document.getElementById("minNetPerKm").value) * 100),
             pixKey: document.getElementById("pixKey").value.trim() || undefined,
+            vehicleModel: document.getElementById("vehicleModel").value.trim() || undefined,
+            vehicleColor: document.getElementById("vehicleColor").value.trim() || undefined,
+            vehiclePlate: document.getElementById("vehiclePlate").value.trim() || undefined,
             hasEarDeclaration: document.getElementById("hasEar").checked,
             hasAppInsuranceDeclaration: document.getElementById("hasAppInsurance").checked,
             emailAlertsEnabled: document.getElementById("emailAlertsEnabled").checked,
@@ -466,7 +487,7 @@
           msg.className = "ok";
           msg.textContent =
             data.verificationStatus === "PENDING_DOCUMENTS"
-              ? `Conta criada (${data.driver.driverId})! Redirecionando ao seu painel para enviar a CNH Digital com EAR...`
+              ? `Conta criada (${data.driver.driverId})! Redirecionando ao seu painel para enviar a CNH Digital com EAR e o CRLV-e do veículo...`
               : `Conta criada! Agente ${data.driver.driverId} publicado no Diretório Federado A2A. Redirecionando para o seu painel...`;
           if (window.openrideToast) window.openrideToast("Conta de motorista criada com sucesso!", "success");
           setTimeout(() => {

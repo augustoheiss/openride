@@ -133,15 +133,15 @@
       <section class="card card--trust hidden" id="guideCard">
         <h2>🛡️ Protocolo Gratuito &amp; Oficial de Validação (CDT + App Vio / SERPRO)</h2>
         <p class="muted" style="margin:0;">
-          1. Clique no documento da <strong>CNH Digital (CDT)</strong> abaixo (descriptografado em memória apenas nesta sessão).<br />
-          2. Escaneie o <strong>QR Code oficial</strong> com o aplicativo gratuito <strong>Vio (SERPRO)</strong> no seu celular para confirmar autenticidade, categoria, data de validade e a observação <strong>EAR (Exerce Atividade Remunerada)</strong>.<br />
-          3. Ao clicar em <strong>Aprovar</strong> ou <strong>Rejeitar</strong>, o arquivo da CNH é <strong>sobrescrito com zeros e apagado do disco automaticamente (LGPD)</strong>, mantendo apenas o atestado mínimo de conformidade.
+          1. Confira os <strong>2 documentos obrigatórios</strong> enviados no cofre cifrado: <strong>CNH Digital (CDT) com EAR</strong> e <strong>CRLV-e (Licenciamento do Veículo)</strong> (descriptografados em memória apenas nesta sessão).<br />
+          2. Escaneie o <strong>QR Code oficial</strong> de ambos com o aplicativo gratuito <strong>Vio (SERPRO)</strong> no seu celular para confirmar autenticidade, categoria, data de validade, observação <strong>EAR</strong> e licenciamento do veículo em dia.<br />
+          3. Ao clicar em <strong>Aprovar</strong> ou <strong>Rejeitar</strong>, todos os arquivos enviados são <strong>sobrescritos com zeros e apagados do disco automaticamente (LGPD)</strong>, mantendo apenas o atestado mínimo de conformidade.
         </p>
       </section>
 
       <section class="card hidden" id="queueCard">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
-          <h2 style="margin:0;">Fila de Motoristas &amp; Status CNH + EAR</h2>
+          <h2 style="margin:0;">Fila de Motoristas &amp; Status CNH+EAR + CRLV-e</h2>
           <button type="button" class="secondary small" onclick="loadQueue()">Atualizar Fila</button>
         </div>
         <div id="queueMsg" class="muted" style="margin-bottom:10px;"></div>
@@ -151,11 +151,12 @@
 
     <script>
       function escapeHtml(str) {
-        return String(str)
+        return String(str ?? "")
           .replace(/&/g, "&amp;")
           .replace(/</g, "&lt;")
           .replace(/>/g, "&gt;")
-          .replace(/"/g, "&quot;");
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
       }
 
       function defaultExpiryDate() {
@@ -196,18 +197,42 @@
         el.innerHTML = queue
           .map((item) => {
             const v = item.verification;
+            const activeKinds = new Set((item.activeDocuments || []).map((d) => d.kind));
+            const missing = Array.isArray(item.missingRequiredKinds) ? item.missingRequiredKinds : [];
+            const hasCnh = activeKinds.has("cnh_ear");
+            const hasCrlv = activeKinds.has("vehicle_crlv");
+            const hasAppDoc = activeKinds.has("app_insurance");
+            const docLabels = {
+              cnh_ear: "CNH + EAR",
+              vehicle_crlv: "CRLV-e (Veículo)",
+              app_insurance: "Seguro APP",
+            };
             const docsHtml =
               item.activeDocuments.length === 0
                 ? `<span class="muted">${v.docsPurgedAtIso ? `Documentos já expurgados do disco em ${escapeHtml(v.docsPurgedAtIso)} (LGPD).` : "Nenhum documento no cofre."}</span>`
                 : item.activeDocuments
                     .map(
                       (d) =>
-                        `<a class="doc-link" target="_blank" rel="noopener" href="/api/admin/verifications/${encodeURIComponent(item.driverId)}/docs/${encodeURIComponent(d.docId)}">Abrir ${escapeHtml(d.kind)} (${escapeHtml(d.mimeType)} · ${Math.max(1, Math.round(d.byteSize / 1024))} KB) ↗</a>`,
+                        `<a class="doc-link" target="_blank" rel="noopener" href="/api/admin/verifications/${encodeURIComponent(item.driverId)}/docs/${encodeURIComponent(d.docId)}">Abrir ${escapeHtml(docLabels[d.kind] || d.kind)} (${escapeHtml(d.mimeType)} · ${Math.max(1, Math.round(d.byteSize / 1024))} KB) ↗</a>`,
                     )
                     .join("");
 
+            const vehicleParts = [item.vehicle?.model, item.vehicle?.color, item.vehicle?.plate].filter(Boolean);
+            const vehicleLine = vehicleParts.length > 0
+              ? `<div class="muted" style="margin-top:4px;font-size:0.84rem;">🚘 Veículo declarado: <strong>${escapeHtml(vehicleParts.join(" · "))}</strong></div>`
+              : `<div class="muted" style="margin-top:4px;font-size:0.82rem;">🚘 Veículo ainda não preenchido no cadastro (confira no CRLV-e).</div>`;
+
+            const reqPills = v.status === "APPROVED"
+              ? `<span class="pill APPROVED">✓ CNH+EAR &amp; CRLV-e validados</span>`
+              : `<span class="pill ${hasCnh ? "APPROVED" : "REJECTED"}">${hasCnh ? "✓ CNH+EAR no cofre" : "✗ Falta CNH+EAR"}</span> ` +
+                `<span class="pill ${hasCrlv ? "APPROVED" : "REJECTED"}">${hasCrlv ? "✓ CRLV-e no cofre" : "✗ Falta CRLV-e"}</span>` +
+                (hasAppDoc ? ` <span class="pill APPROVED">✓ Seguro APP</span>` : "");
+
             const curExp = v.cnhExpiresAtIso ? v.cnhExpiresAtIso.slice(0, 10) : defaultExpiryDate();
+            const curCrlvYear = v.crlvExerciseYear || new Date().getUTCFullYear();
+            const curCrlvExp = v.crlvExpiresAtIso ? v.crlvExpiresAtIso.slice(0, 10) : "";
             const safeId = escapeHtml(item.driverId);
+            const canApprove = missing.length === 0;
 
             return `
               <div class="driver-box" id="box-${safeId}">
@@ -215,10 +240,12 @@
                   <div>
                     <strong>${escapeHtml(item.displayName)}</strong> (<code>${safeId}</code>)
                     <div class="muted">${escapeHtml(item.city)} · ${escapeHtml(item.email)} · Agente A2A ativo: <strong>${item.agentActive ? "SIM" : "NÃO"}</strong></div>
+                    ${vehicleLine}
                   </div>
                   <span class="pill ${escapeHtml(v.status)}">${escapeHtml(v.status)}</span>
                 </div>
 
+                <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;">${reqPills}</div>
                 <div style="margin-top:8px;">${docsHtml}</div>
                 ${v.reviewerNote ? `<div class="muted" style="margin-top:6px;">Última observação: ${escapeHtml(v.reviewerNote)}</div>` : ""}
 
@@ -232,27 +259,44 @@
                     </select>
                   </div>
                   <div>
-                    <label for="exp-${safeId}">Validade da CNH</label>
+                    <label for="exp-${safeId}">Validade da CNH (obrigatório)</label>
                     <input id="exp-${safeId}" type="date" value="${escapeHtml(curExp)}" />
+                  </div>
+                </div>
+
+                <div class="grid-2" style="margin-top:8px;">
+                  <div>
+                    <label for="crlvYear-${safeId}">Ano exercício CRLV-e</label>
+                    <input id="crlvYear-${safeId}" type="number" min="2020" max="2035" value="${escapeHtml(curCrlvYear)}" />
+                  </div>
+                  <div>
+                    <label for="crlvExp-${safeId}">Validade CRLV-e (opcional — suspende auto se vencer)</label>
+                    <input id="crlvExp-${safeId}" type="date" value="${escapeHtml(curCrlvExp)}" />
                   </div>
                 </div>
 
                 <label class="check-row">
                   <input id="ear-${safeId}" type="checkbox" ${v.earConfirmed ? "checked" : ""} />
-                  <span><strong>EAR Confirmado:</strong> conferi a CNH válida (CDT/Vio) com observação Exerce Atividade Remunerada</span>
+                  <span><strong>EAR Confirmado (Obrigatório):</strong> conferi a CNH Digital válida (CDT/Vio) com observação Exerce Atividade Remunerada</span>
                 </label>
                 <label class="check-row">
-                  <input id="app-${safeId}" type="checkbox" checked />
-                  <span>Seguro APP / documentação do veículo conferida</span>
+                  <input id="crlv-${safeId}" type="checkbox" ${v.crlvConfirmed ? "checked" : ""} />
+                  <span><strong>CRLV-e Confirmado (Obrigatório):</strong> conferi o licenciamento do veículo em dia (CDT/Vio)</span>
+                </label>
+                <label class="check-row">
+                  <input id="app-${safeId}" type="checkbox" ${v.appInsuranceConfirmed ? "checked" : ""} />
+                  <span>Seguro APP para passageiros conferido (opcional)</span>
                 </label>
 
                 <label for="note-${safeId}">Observação / motivo (obrigatório para rejeitar ou suspender)</label>
-                <input id="note-${safeId}" placeholder="Ex.: CNH Digital conferida via app Vio SERPRO, EAR ativo." />
+                <input id="note-${safeId}" placeholder="Ex.: CNH Digital com EAR e CRLV-e conferidos via App Vio SERPRO." />
+
+                ${!canApprove && v.status !== "APPROVED" ? `<div class="muted" style="margin-top:8px;color:var(--amber);">⚠️ Aprovação bloqueada até o motorista enviar ambos os documentos obrigatórios (CNH+EAR e CRLV-e).</div>` : ""}
 
                 <div class="action-row">
-                  <button type="button" class="green" onclick="submitDecision('${safeId}', 'APPROVED')">Aprovar &amp; Apagar CNH do Disco (LGPD)</button>
-                  <button type="button" class="danger" onclick="submitDecision('${safeId}', 'REJECTED')">Rejeitar</button>
-                  <button type="button" class="secondary" onclick="submitDecision('${safeId}', 'SUSPENDED')">Suspender</button>
+                  <button type="button" class="green" data-action="decide" data-driver-id="${safeId}" data-decision="APPROVED" ${!canApprove && v.status !== "APPROVED" ? "disabled" : ""}>Aprovar &amp; Apagar Docs do Disco (LGPD)</button>
+                  <button type="button" class="danger" data-action="decide" data-driver-id="${safeId}" data-decision="REJECTED">Rejeitar</button>
+                  <button type="button" class="secondary" data-action="decide" data-driver-id="${safeId}" data-decision="SUSPENDED">Suspender</button>
                 </div>
               </div>
             `;
@@ -260,13 +304,28 @@
           .join("");
       }
 
+      document.getElementById("queueList").addEventListener("click", (ev) => {
+        const btn = ev.target instanceof Element ? ev.target.closest("button[data-action='decide']") : null;
+        if (!btn) return;
+        const driverId = btn.getAttribute("data-driver-id");
+        const decision = btn.getAttribute("data-decision");
+        if (driverId && decision) {
+          submitDecision(driverId, decision);
+        }
+      });
+
       async function submitDecision(driverId, decision) {
         const msg = document.getElementById("queueMsg");
         const earConfirmed = document.getElementById(`ear-${driverId}`).checked;
+        const crlvConfirmed = document.getElementById(`crlv-${driverId}`).checked;
         const appInsuranceConfirmed = document.getElementById(`app-${driverId}`).checked;
         const cnhCategory = document.getElementById(`cat-${driverId}`).value;
         const expDate = document.getElementById(`exp-${driverId}`).value;
         const cnhExpiresAtIso = expDate ? `${expDate}T23:59:59Z` : undefined;
+        const rawCrlvYear = document.getElementById(`crlvYear-${driverId}`).value.trim();
+        const crlvExerciseYear = rawCrlvYear ? Number(rawCrlvYear) : undefined;
+        const crlvExpDate = document.getElementById(`crlvExp-${driverId}`).value;
+        const crlvExpiresAtIso = crlvExpDate ? `${crlvExpDate}T23:59:59Z` : undefined;
         const reviewerNote = document.getElementById(`note-${driverId}`).value.trim();
 
         msg.className = "muted";
@@ -279,9 +338,12 @@
           body: JSON.stringify({
             decision,
             earConfirmed,
+            crlvConfirmed,
             appInsuranceConfirmed,
             cnhCategory,
             cnhExpiresAtIso,
+            crlvExerciseYear,
+            crlvExpiresAtIso,
             verificationMethod: "cdt_vio_manual",
             reviewerNote: reviewerNote || undefined,
           }),

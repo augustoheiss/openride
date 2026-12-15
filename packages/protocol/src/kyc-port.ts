@@ -18,9 +18,12 @@ export interface DriverVerificationRecord {
   driverId: string;
   status: DriverVerificationStatus;
   earConfirmed: boolean;
+  crlvConfirmed: boolean;
   appInsuranceConfirmed: boolean;
   cnhCategory?: CnhCategory;
   cnhExpiresAtIso?: string;
+  crlvExerciseYear?: number;
+  crlvExpiresAtIso?: string;
   verificationMethod?: KycVerificationMethod;
   reviewerNote?: string;
   submittedAtIso?: string;

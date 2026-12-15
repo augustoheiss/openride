@@ -74,15 +74,17 @@ async function registerAndOptionallyApproveDriver(
   const regData = (await regRes.json()) as { driver: { driverId: string } };
   const driverId = regData.driver.driverId;
 
-  const uploadRes = await fetch(`${gw.url}/api/me/verification/documents`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Cookie: cookie },
-    body: JSON.stringify({
-      kind: "cnh_ear",
-      dataBase64: MINIMAL_PDF_BASE64,
-    }),
-  });
-  expect(uploadRes.status).toBe(201);
+  for (const kind of ["cnh_ear", "vehicle_crlv"] as const) {
+    const uploadRes = await fetch(`${gw.url}/api/me/verification/documents`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({
+        kind,
+        dataBase64: MINIMAL_PDF_BASE64,
+      }),
+    });
+    expect(uploadRes.status).toBe(201);
+  }
 
   if (input.approve) {
     const approveRes = await fetch(`${gw.url}/api/admin/verifications/${driverId}/decision`, {
@@ -93,6 +95,7 @@ async function registerAndOptionallyApproveDriver(
         cnhCategory: "B",
         cnhExpiresAtIso: "2029-12-31T23:59:59Z",
         earConfirmed: true,
+        crlvConfirmed: true,
         appInsuranceConfirmed: true,
         verificationMethod: "cdt_vio_manual",
       }),

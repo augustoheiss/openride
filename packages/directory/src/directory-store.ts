@@ -107,6 +107,13 @@ export class SqliteDirectoryStore {
     `);
   }
 
+  get(driverId: string): DirectoryAgentRecord | undefined {
+    const row = this.db
+      .prepare(`SELECT * FROM federated_agents WHERE driver_id = ?`)
+      .get(driverId) as unknown as RawRow | undefined;
+    return row ? rowToRecord(row) : undefined;
+  }
+
   upsert(record: DirectoryAgentRecord): void {
     this.db
       .prepare(
@@ -156,7 +163,6 @@ export class SqliteDirectoryStore {
   }
 
   query(filter: DirectoryStoreQuery = {}, nowIso: string = new Date().toISOString()): DirectoryAgentRecord[] {
-    this.pruneExpired(nowIso);
     const rows = this.db
       .prepare(`SELECT * FROM federated_agents WHERE expires_at_iso > ? ORDER BY driver_id ASC`)
       .all(nowIso) as unknown as RawRow[];

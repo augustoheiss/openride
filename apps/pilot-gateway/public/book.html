@@ -220,7 +220,7 @@
         <details class="trust-details">
           <summary>🛡️ Como esta viagem é protegida antes e durante o trajeto?</summary>
           <ul style="margin:8px 0 0;padding-left:18px;display:grid;gap:4px;">
-            <li>No Modo Real, motoristas passam por conferência da <strong>CNH Digital (CDT / App Vio SERPRO)</strong> com observação <strong>EAR</strong>.</li>
+            <li>No Modo Real, motoristas passam por conferência da <strong>CNH Digital (CDT / App Vio SERPRO)</strong> com observação <strong>EAR</strong> e do <strong>CRLV-e (licenciamento do veículo)</strong>.</li>
             <li>O valor é fechado antes do embarque e gravado com assinatura criptográfica <strong>AP2 Ed25519</strong>.</li>
             <li>Após confirmar, você recebe um <strong>Código de Embarque</strong>, acompanhamento ao vivo no mapa e acesso rápido à Central de Segurança (WhatsApp + 190/192/180).</li>
           </ul>
@@ -305,9 +305,12 @@
             </div>
           </div>
           <div id="priceHintMsg" class="muted" style="font-size:0.8rem;margin-top:6px;">
-            O primeiro motorista com CNH + EAR verificada que aceitar um valor dentro desta faixa confirma a viagem na hora.
+            O primeiro motorista com CNH + EAR e CRLV-e verificados que aceitar um valor dentro desta faixa confirma a viagem na hora.
           </div>
-          <label for="passengerContact" style="margin-top:10px;">WhatsApp / telefone (opcional — revelado só ao motorista que aceitar)</label>
+        </div>
+
+        <div id="contactNotesWrap" style="margin-top:12px;">
+          <label for="passengerContact">WhatsApp / telefone (opcional — revelado só ao motorista que aceitar/confirmar)</label>
           <input id="passengerContact" type="tel" maxlength="30" placeholder="Ex.: +55 11 99999-0000" />
           <label for="openNotes" style="margin-top:8px;">Observação para o motorista (opcional)</label>
           <input id="openNotes" maxlength="200" placeholder="Ex.: bagagem grande, portão azul, pet na caixa..." />
@@ -464,6 +467,8 @@
       let selectedDropoff = null;
       let currentOffer = null;
       let currentReceipt = null;
+      let currentDriverVehicle = null;
+      let currentLiveStatus = null;
       let currentCancelToken = null;
       let currentOpenRequest = null;
       let currentOpenRequestToken = null;
@@ -617,6 +622,17 @@
       }
 
       function renderLiveTrackingUpdate(snap) {
+        currentLiveStatus = snap.liveStatus || currentLiveStatus;
+        if (snap.driverVehicle && (snap.driverVehicle.model || snap.driverVehicle.color || snap.driverVehicle.plate)) {
+          currentDriverVehicle = snap.driverVehicle;
+          const vehEl = document.getElementById("receiptVehicleLine");
+          if (vehEl) {
+            const parts = [snap.driverVehicle.model, snap.driverVehicle.color, snap.driverVehicle.plate].filter(Boolean);
+            vehEl.innerHTML = `<strong>Veículo:</strong> ${escapeHtml(parts.join(" · "))}`;
+            vehEl.classList.remove("hidden");
+          }
+          updateSafetyDialogContent();
+        }
         const order = ["CONFIRMED", "EN_ROUTE_PICKUP", "IN_PROGRESS", "COMPLETED"];
         const currentIdx = order.indexOf(snap.liveStatus);
         const chips = document.querySelectorAll("#rideStepper .step-chip");
@@ -654,6 +670,18 @@
         ) {
           cancelBtn.disabled = true;
           cancelBtn.title = "Cancelamento bloqueado após início ou conclusão da corrida.";
+        }
+
+        if (snap.liveStatus === "COMPLETED" || snap.liveStatus === "CANCELLED") {
+          clearActiveBookingFromStorage();
+          if (liveBookingEvt) {
+            liveBookingEvt.close();
+            liveBookingEvt = null;
+          }
+          if (passengerGpsWatchId !== null) {
+            navigator.geolocation.clearWatch(passengerGpsWatchId);
+            passengerGpsWatchId = null;
+          }
         }
 
         if (liveRideMap && snap.driverPosition) {
@@ -797,11 +825,21 @@
       }
 
       function escapeHtml(str) {
-        return String(str)
+        return String(str ?? "")
           .replace(/&/g, "&amp;")
           .replace(/</g, "&lt;")
           .replace(/>/g, "&gt;")
-          .replace(/"/g, "&quot;");
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function isSafeHttpsUrl(raw) {
+        try {
+          const u = new URL(String(raw || ""));
+          return u.protocol === "https:";
+        } catch {
+          return false;
+        }
       }
 
       function formatBrl(value) {
@@ -996,12 +1034,16 @@
         const code = deriveBoardingCode(bookingId);
         const orig = selectedPickup?.label || selectedPickup?.zoneLabel || "Embarque";
         const dest = selectedDropoff?.label || selectedDropoff?.zoneLabel || "Destino";
+        const vehicleParts = currentDriverVehicle
+          ? [currentDriverVehicle.model, currentDriverVehicle.color, currentDriverVehicle.plate].filter(Boolean)
+          : [];
+        const vehicleLine = vehicleParts.length > 0 ? `\nVeículo: ${vehicleParts.join(" · ")}` : "";
         const gpsPart = lastPassengerCoords
           ? `\nMinha localização GPS atual: https://www.google.com/maps?q=${lastPassengerCoords.lat.toFixed(6)},${lastPassengerCoords.lng.toFixed(6)}`
           : "";
         return (
           `🛡️ Acompanhe minha viagem OpenRide:\n` +
-          `Motorista: ${driver}\n` +
+          `Motorista: ${driver}${vehicleLine}\n` +
           `Reserva: ${bookingId} · Código de Embarque: ${code}\n` +
           `Trajeto: ${orig} → ${dest}${gpsPart}`
         );
@@ -1294,6 +1336,7 @@
               dropoff,
               pixQrSvgDataUri: ev.confirmedBooking.pixQrSvgDataUri || null,
               whatsappShareText: ev.confirmedBooking.whatsappShareText || "",
+              driverVehicle: ev.confirmedBooking.driverVehicle || null,
             });
             await renderConfirmedReceipt(ev.confirmedBooking, pickup, dropoff);
             document.getElementById("statusMsg").textContent = "Um motorista aceitou sua corrida!";
@@ -1351,12 +1394,21 @@
               dropoff: data.request.dropoff || saved.dropoff || null,
               pixQrSvgDataUri: data.confirmedBooking.pixQrSvgDataUri || null,
               whatsappShareText: data.confirmedBooking.whatsappShareText || "",
+              driverVehicle: data.confirmedBooking.driverVehicle || null,
             });
             await renderConfirmedReceipt(
               data.confirmedBooking,
               data.request.pickup || saved.pickup || null,
               data.request.dropoff || saved.dropoff || null,
             );
+            return true;
+          }
+          if (data.request?.status === "CLAIMED" && !data.confirmedBooking) {
+            // Transient window while driver's accept finishes finalizing — reconnect SSE without losing token!
+            currentOpenRequestToken = saved.passengerToken;
+            renderOpenRequestCard(data.request, data.request.pickup || saved.pickup, data.request.dropoff || saved.dropoff);
+            document.getElementById("openRequestMsg").textContent = "Um motorista aceitou! Finalizando confirmação...";
+            connectOpenRequestStream(data.request.requestId, saved.passengerToken);
             return true;
           }
           if (data.request?.status === "OPEN" || data.request?.status === "DECLINED") {
@@ -1463,19 +1515,24 @@
         const msgEl = document.getElementById("openRequestMsg");
         btn.disabled = true;
         msgEl.textContent = "Abrindo sua proposta para motoristas verificados da região...";
-        const res = await fetch(`/api/public/open-requests/${encodeURIComponent(currentOpenRequest.requestId)}/promote-open`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token: currentOpenRequestToken }),
-        });
-        const data = await res.json();
-        if (res.ok && data.ok && data.request) {
-          renderOpenRequestCard(data.request, data.request.pickup || selectedPickup, data.request.dropoff || selectedDropoff);
-          connectOpenRequestStream(data.request.requestId, currentOpenRequestToken);
-          if (window.openrideToast) window.openrideToast("Proposta aberta para motoristas verificados!", "success");
-        } else {
+        try {
+          const res = await fetch(`/api/public/open-requests/${encodeURIComponent(currentOpenRequest.requestId)}/promote-open`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: currentOpenRequestToken }),
+          });
+          const data = await res.json();
+          if (res.ok && data.ok && data.request) {
+            renderOpenRequestCard(data.request, data.request.pickup || selectedPickup, data.request.dropoff || selectedDropoff);
+            connectOpenRequestStream(data.request.requestId, currentOpenRequestToken);
+            if (window.openrideToast) window.openrideToast("Proposta aberta para motoristas verificados!", "success");
+          } else {
+            btn.disabled = false;
+            msgEl.innerHTML = `<span class="error">${escapeHtml(data.error || "Não foi possível abrir para a região.")}</span>`;
+          }
+        } catch {
           btn.disabled = false;
-          msgEl.innerHTML = `<span class="error">${escapeHtml(data.error || "Não foi possível abrir para a região.")}</span>`;
+          msgEl.innerHTML = `<span class="error">Erro de rede ao abrir proposta para a região. Tente novamente.</span>`;
         }
       }
 
@@ -1497,23 +1554,28 @@
         const msgEl = document.getElementById("openRequestMsg");
         btn.disabled = true;
         msgEl.textContent = "Cancelando pedido aberto...";
-        const res = await fetch(`/api/public/open-requests/${encodeURIComponent(currentOpenRequest.requestId)}/cancel`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token: currentOpenRequestToken }),
-        });
-        const data = await res.json();
-        if (res.ok && data.ok) {
-          openRequestEvt?.close();
-          openRequestEvt = null;
-          clearOpenRequestFromStorage();
-          currentOpenRequest = null;
-          currentOpenRequestToken = null;
-          msgEl.textContent = "Pedido aberto cancelado com sucesso (nenhuma cobrança gerada).";
-          if (window.openrideToast) window.openrideToast("Pedido cancelado.", "success");
-        } else {
+        try {
+          const res = await fetch(`/api/public/open-requests/${encodeURIComponent(currentOpenRequest.requestId)}/cancel`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: currentOpenRequestToken }),
+          });
+          const data = await res.json();
+          if (res.ok && data.ok) {
+            openRequestEvt?.close();
+            openRequestEvt = null;
+            clearOpenRequestFromStorage();
+            currentOpenRequest = null;
+            currentOpenRequestToken = null;
+            msgEl.textContent = "Pedido aberto cancelado com sucesso (nenhuma cobrança gerada).";
+            if (window.openrideToast) window.openrideToast("Pedido cancelado.", "success");
+          } else {
+            btn.disabled = false;
+            msgEl.innerHTML = `<span class="error">${escapeHtml(data.error || "Não foi possível cancelar.")}</span>`;
+          }
+        } catch {
           btn.disabled = false;
-          msgEl.innerHTML = `<span class="error">${escapeHtml(data.error || "Não foi possível cancelar.")}</span>`;
+          msgEl.innerHTML = `<span class="error">Erro de rede ao cancelar pedido. Tente novamente.</span>`;
         }
       }
 
@@ -1551,6 +1613,8 @@
       async function renderConfirmedReceipt(data, pickup, dropoff) {
         const r = data.response;
         currentReceipt = r;
+        currentDriverVehicle = data.driverVehicle || null;
+        currentLiveStatus = "CONFIRMED";
         currentCancelToken = data.passengerCancelToken || null;
         if (pickup) selectedPickup = pickup;
         if (dropoff) selectedDropoff = dropoff;
@@ -1566,10 +1630,18 @@
           r.paymentSettlement?.status === "pay_on_pickup"
             ? `<div class="muted" style="margin-top:6px;"><strong>Modo seguro:</strong> Pagar no embarque (nenhum valor cobrado antecipadamente).</div>`
             : "";
+        const vehicleParts = currentDriverVehicle
+          ? [currentDriverVehicle.model, currentDriverVehicle.color, currentDriverVehicle.plate].filter(Boolean)
+          : [];
+        const vehicleLine =
+          vehicleParts.length > 0
+            ? `<div id="receiptVehicleLine"><strong>Veículo:</strong> ${escapeHtml(vehicleParts.join(" · "))}</div>`
+            : `<div id="receiptVehicleLine" class="hidden"></div>`;
         document.getElementById("receiptDetails").innerHTML = `
           <div style="display:grid;gap:4px;">
             <div><strong>Reserva:</strong> <code>${escapeHtml(r.bookingId)}</code></div>
             <div><strong>Motorista:</strong> ${escapeHtml(r.providerDisplayName)} ${r.viaHandoffFromDriverId ? `(cadeia: ${escapeHtml(r.handoffChain.join(" → "))})` : ""}</div>
+            ${vehicleLine}
             <div><strong>Valor combinado:</strong> <span class="tabular" style="font-weight:800;color:var(--green);">R$ ${formatBrl(r.fareBrl)}</span> · <strong>Taxa plataforma:</strong> R$ 0,00</div>
           </div>
           ${payModeNote}
@@ -1615,7 +1687,7 @@
                   : `https://www.google.com/maps/dir/?api=1&destination=${selectedPickup.lat.toFixed(6)},${selectedPickup.lng.toFixed(6)}&travelmode=driving`,
               }
             : null);
-        if (mapsRow && navLinks) {
+        if (mapsRow && navLinks && isSafeHttpsUrl(navLinks.pickupNavigationUrl) && isSafeHttpsUrl(navLinks.fullRouteUrl)) {
           document.getElementById("receiptPickupMapsLink").href = navLinks.pickupNavigationUrl;
           document.getElementById("receiptFullRouteMapsLink").href = navLinks.fullRouteUrl;
           mapsRow.classList.remove("hidden");
@@ -1677,6 +1749,7 @@
               passengerCancelToken: token,
               pixQrSvgDataUri: saved.pixQrSvgDataUri,
               whatsappShareText: saved.whatsappShareText,
+              driverVehicle: snap.driverVehicle || saved.driverVehicle || null,
             },
             saved.pickup || null,
             saved.dropoff || null,
@@ -1687,7 +1760,23 @@
         }
       }
 
-      function startNewBooking() {
+      async function startNewBooking() {
+        const hasActivePending =
+          (currentOpenRequest && (currentOpenRequest.status === "OPEN" || currentOpenRequest.status === "DECLINED")) ||
+          (currentReceipt && currentLiveStatus !== "COMPLETED" && currentLiveStatus !== "CANCELLED");
+        if (hasActivePending) {
+          const ok = window.openrideConfirmModal
+            ? await window.openrideConfirmModal({
+                title: "Sair desta viagem e iniciar uma nova?",
+                message:
+                  "Você ainda possui uma solicitação ou corrida ativa nesta tela. Iniciar uma nova corrida remove o acompanhamento local deste navegador (a corrida NÃO é cancelada automaticamente). Deseja continuar?",
+                confirmLabel: "Iniciar nova corrida",
+                cancelLabel: "Voltar ao acompanhamento",
+                danger: false,
+              })
+            : window.confirm("Você ainda possui uma corrida/pedido ativo. Deseja abrir um novo formulário?");
+          if (!ok) return;
+        }
         clearActiveBookingFromStorage();
         clearOpenRequestFromStorage();
         if (liveBookingEvt) {
@@ -1703,6 +1792,8 @@
           passengerGpsWatchId = null;
         }
         currentReceipt = null;
+        currentDriverVehicle = null;
+        currentLiveStatus = null;
         currentCancelToken = null;
         currentOffer = null;
         currentOpenRequest = null;
@@ -1727,8 +1818,13 @@
         if (qPickup) document.getElementById("pickupInput").value = qPickup;
         if (qDropoff) document.getElementById("dropoffInput").value = qDropoff;
 
-        const res = await fetch("/api/public/drivers");
-        const data = await res.json();
+        let data = { mode: "real", drivers: [] };
+        try {
+          const res = await fetch("/api/public/drivers");
+          if (res.ok) data = await res.json();
+        } catch {
+          document.getElementById("statusMsg").innerHTML = `<span class="error">Sem conexão com o servidor. Verifique sua internet e recarregue a página.</span>`;
+        }
         availableDrivers = data.drivers || [];
 
         const modePill = document.getElementById("modePill");
@@ -1776,6 +1872,10 @@
         } else {
           document.getElementById("driverSelectorWrap").classList.add("hidden");
           renderOpenModeHeader();
+          if (!requestedDriverId) {
+            document.getElementById("statusMsg").textContent =
+              "Nenhum motorista verificado disponível agora — você pode publicar seu Pedido Aberto mesmo assim e motoristas recém-aprovados serão avisados.";
+          }
         }
 
         // Wave 9.2: If passenger visited a permanent /book/:driverId link whose driver is pending/suspended/not found, show honest status!
@@ -1815,29 +1915,33 @@
         const text = document.getElementById("naturalText").value;
         const msg = document.getElementById("statusMsg");
         msg.textContent = "Geocodificando origem e destino no Brasil (0 tokens de IA)...";
-        const res = await fetch("/api/public/parse-intent", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, driverId: activeDriverId || undefined }),
-        });
-        const data = await res.json();
-        if (!data.ok) {
-          msg.innerHTML = `<span class="error">${escapeHtml(data.reason)}</span>`;
-          return;
+        try {
+          const res = await fetch("/api/public/parse-intent", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text, driverId: activeDriverId || undefined }),
+          });
+          const data = await res.json();
+          if (!data.ok) {
+            msg.innerHTML = `<span class="error">${escapeHtml(data.reason || "Não foi possível interpretar a frase.")}</span>`;
+            return;
+          }
+          setSelectedPlace("pickup", {
+            label: data.pickup.zoneLabel,
+            lat: data.pickup.lat,
+            lng: data.pickup.lng,
+          });
+          setSelectedPlace("dropoff", {
+            label: data.dropoff.zoneLabel,
+            lat: data.dropoff.lat,
+            lng: data.dropoff.lng,
+          });
+          syncScheduleIsoToLocal(data.scheduledAtIso);
+          msg.textContent = `Interpretado deterministicamente (0 tokens): ${data.pickup.zoneLabel} → ${data.dropoff.zoneLabel} (${data.scheduledAtIso})`;
+          if (window.openrideToast) window.openrideToast("Rota e horário preenchidos automaticamente!", "success");
+        } catch {
+          msg.innerHTML = `<span class="error">Erro de rede ao interpretar a frase. Tente novamente.</span>`;
         }
-        setSelectedPlace("pickup", {
-          label: data.pickup.zoneLabel,
-          lat: data.pickup.lat,
-          lng: data.pickup.lng,
-        });
-        setSelectedPlace("dropoff", {
-          label: data.dropoff.zoneLabel,
-          lat: data.dropoff.lat,
-          lng: data.dropoff.lng,
-        });
-        syncScheduleIsoToLocal(data.scheduledAtIso);
-        msg.textContent = `Interpretado deterministicamente (0 tokens): ${data.pickup.zoneLabel} → ${data.dropoff.zoneLabel} (${data.scheduledAtIso})`;
-        if (window.openrideToast) window.openrideToast("Rota e horário preenchidos automaticamente!", "success");
       }
 
       async function ensurePlaceResolved(kind) {
@@ -1854,6 +1958,7 @@
         const msg = document.getElementById("statusMsg");
         const quoteCard = document.getElementById("quoteCard");
         const receiptCard = document.getElementById("receiptCard");
+        const btn = document.getElementById("quoteBtn");
         receiptCard.classList.add("hidden");
 
         if (!activeDriverId) {
@@ -1861,78 +1966,87 @@
           return;
         }
 
+        btn.disabled = true;
         msg.textContent = "Resolvendo endereços e consultando agente A2A...";
 
-        const pickup = await ensurePlaceResolved("pickup");
-        const dropoff = await ensurePlaceResolved("dropoff");
-        if (!pickup || !dropoff) {
-          msg.innerHTML = `<span class="error">Informe uma Origem e um Destino válidos no Brasil (ex.: Avenida Paulista, São Paulo e Aeroporto de Congonhas).</span>`;
-          return;
-        }
+        try {
+          const pickup = await ensurePlaceResolved("pickup");
+          const dropoff = await ensurePlaceResolved("dropoff");
+          if (!pickup || !dropoff) {
+            msg.innerHTML = `<span class="error">Informe uma Origem e um Destino válidos no Brasil (ex.: Avenida Paulista, São Paulo e Aeroporto de Congonhas).</span>`;
+            return;
+          }
 
-        const cleanName =
-          document
-            .getElementById("passengerName")
-            .value.toLowerCase()
-            .replace(/[^a-z0-9]/g, "")
-            .slice(0, 12) || "web";
-        currentPassengerId = `pax_${cleanName}_${getPassengerSessionId()}`;
+          const cleanName =
+            document
+              .getElementById("passengerName")
+              .value.toLowerCase()
+              .replace(/[^a-z0-9]/g, "")
+              .slice(0, 12) || "web";
+          currentPassengerId = `pax_${cleanName}_${getPassengerSessionId()}`;
 
-        const res = await fetch("/api/public/quote", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            driverId: activeDriverId,
-            passengerId: currentPassengerId,
-            pickup: {
-              lat: pickup.lat,
-              lng: pickup.lng,
-              zoneLabel: String(pickup.zoneLabel || pickup.label || "Origem").slice(0, 120),
-              addressDetail: pickup.label ? String(pickup.label).slice(0, 240) : undefined,
-            },
-            dropoff: {
-              lat: dropoff.lat,
-              lng: dropoff.lng,
-              zoneLabel: String(dropoff.zoneLabel || dropoff.label || "Destino").slice(0, 120),
-              addressDetail: dropoff.label ? String(dropoff.label).slice(0, 240) : undefined,
-            },
-            scheduledAtIso: document.getElementById("scheduledAt").value.trim(),
-            allowHandoff: true,
-          }),
-        });
-        const data = await res.json();
+          const res = await fetch("/api/public/quote", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              driverId: activeDriverId,
+              passengerId: currentPassengerId,
+              pickup: {
+                lat: pickup.lat,
+                lng: pickup.lng,
+                zoneLabel: String(pickup.zoneLabel || pickup.label || "Origem").slice(0, 120),
+                addressDetail: pickup.label ? String(pickup.label).slice(0, 240) : undefined,
+              },
+              dropoff: {
+                lat: dropoff.lat,
+                lng: dropoff.lng,
+                zoneLabel: String(dropoff.zoneLabel || dropoff.label || "Destino").slice(0, 120),
+                addressDetail: dropoff.label ? String(dropoff.label).slice(0, 240) : undefined,
+              },
+              scheduledAtIso: document.getElementById("scheduledAt").value.trim(),
+              allowHandoff: true,
+            }),
+          });
+          const data = await res.json();
 
-        if (data.response?.kind === "openride.quote_offer") {
-          currentOffer = data.response;
-          const o = currentOffer;
-          const handoffBadge = o.viaHandoffFromDriverId
-            ? `<div style="margin-bottom:10px;"><span class="pill handoff">Handoff Federado A2A: ${escapeHtml(o.handoffChain.join(" → "))}</span></div>`
-            : "";
-          document.getElementById("quoteDetails").innerHTML = `
-            ${handoffBadge}
-            <div class="quote-highlight">
-              <div class="quote-metric">
-                <div class="q-label">Motorista executor</div>
-                <div class="q-val" style="font-size:1.02rem;">${escapeHtml(o.providerDisplayName)}</div>
+          if (data.response?.kind === "openride.quote_offer") {
+            currentOffer = data.response;
+            const o = currentOffer;
+            const handoffBadge = o.viaHandoffFromDriverId
+              ? `<div style="margin-bottom:10px;"><span class="pill handoff">Handoff Federado A2A: ${escapeHtml(o.handoffChain.join(" → "))}</span></div>`
+              : "";
+            document.getElementById("quoteDetails").innerHTML = `
+              ${handoffBadge}
+              <div class="quote-highlight">
+                <div class="quote-metric">
+                  <div class="q-label">Motorista executor</div>
+                  <div class="q-val" style="font-size:1.02rem;">${escapeHtml(o.providerDisplayName)}</div>
+                </div>
+                <div class="quote-metric" style="border-color:var(--border-accent);background:var(--green-soft);">
+                  <div class="q-label">Valor fechado</div>
+                  <div class="q-val" style="color:var(--green);">R$ ${formatBrl(o.fareBrl)}</div>
+                </div>
+                <div class="quote-metric">
+                  <div class="q-label">Distância &amp; tempo</div>
+                  <div class="q-val" style="font-size:1.02rem;">${formatBrl(o.estimatedDistanceKm)} km · ${o.estimatedDurationMin} min</div>
+                </div>
               </div>
-              <div class="quote-metric" style="border-color:var(--border-accent);background:var(--green-soft);">
-                <div class="q-label">Valor fechado</div>
-                <div class="q-val" style="color:var(--green);">R$ ${formatBrl(o.fareBrl)}</div>
-              </div>
-              <div class="quote-metric">
-                <div class="q-label">Distância &amp; tempo</div>
-                <div class="q-val" style="font-size:1.02rem;">${formatBrl(o.estimatedDistanceKm)} km · ${o.estimatedDurationMin} min</div>
-              </div>
-            </div>
-            <div class="muted" style="font-size:0.82rem;">Taxa da plataforma: <strong>R$ 0,00</strong> · Tokens LLM gastos: ${o.policyAudit.llmTokensUsed}</div>
-          `;
-          quoteCard.classList.remove("hidden");
-          msg.textContent = "Cotação pronta para confirmação.";
-          quoteCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        } else {
+              <div class="muted" style="font-size:0.82rem;">Taxa da plataforma: <strong>R$ 0,00</strong> · Tokens LLM gastos: ${o.policyAudit.llmTokensUsed}</div>
+            `;
+            quoteCard.classList.remove("hidden");
+            msg.textContent = "Cotação pronta para confirmação.";
+            quoteCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          } else {
+            currentOffer = null;
+            quoteCard.classList.add("hidden");
+            msg.innerHTML = `<span class="error">${escapeHtml(data.response?.reason || data.error || "Não foi possível cotar.")}</span>`;
+          }
+        } catch (err) {
           currentOffer = null;
           quoteCard.classList.add("hidden");
-          msg.innerHTML = `<span class="error">${escapeHtml(data.response?.reason || data.error || "Não foi possível cotar.")}</span>`;
+          msg.innerHTML = `<span class="error">${escapeHtml(err instanceof Error ? err.message : "Erro de rede ao solicitar cotação.")}</span>`;
+        } finally {
+          btn.disabled = false;
         }
       }
 
@@ -1944,6 +2058,8 @@
         msg.textContent = "Assinando mandato AP2 Ed25519 e gravando reserva atômica...";
 
         try {
+          const passengerContact = document.getElementById("passengerContact")?.value.trim() || undefined;
+          const notes = document.getElementById("openNotes")?.value.trim() || undefined;
           const res = await fetch("/api/public/confirm", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -1951,6 +2067,8 @@
               quoteId: currentOffer.quoteId,
               passengerId: currentPassengerId,
               idempotencyKey: `idem_${currentOffer.quoteId}`,
+              passengerContact,
+              notes,
             }),
           });
           const data = await res.json();
@@ -1963,6 +2081,7 @@
               dropoff: selectedDropoff,
               pixQrSvgDataUri: data.pixQrSvgDataUri || null,
               whatsappShareText: data.whatsappShareText || "",
+              driverVehicle: data.driverVehicle || null,
             });
             await renderConfirmedReceipt(data, selectedPickup, selectedDropoff);
             msg.textContent = "Corrida confirmada com sucesso!";
@@ -1997,31 +2116,41 @@
         btn.disabled = true;
         box.textContent = "Processando cancelamento seguro...";
 
-        const res = await fetch("/api/public/cancel", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            bookingId: currentReceipt.bookingId,
-            driverId: currentReceipt.providerDriverId,
-            cancelToken: currentCancelToken,
-            reason: "passenger_cancelled_from_web",
-          }),
-        });
-        const data = await res.json();
-        if (res.ok && data.response) {
-          clearActiveBookingFromStorage();
-          const c = data.response;
-          const refundLine = c.refundRequired
-            ? `<div><strong>Estorno Pix:</strong> R$ ${formatBrl(c.refundAmountCents / 100)} (${escapeHtml(c.paymentStatus)} · <code>${escapeHtml(c.refundId || "")}</code>)</div>`
-            : "";
-          box.innerHTML = `<div style="padding:12px;border:1px solid var(--amber);border-radius:10px;background:var(--bg-subtle);color:var(--text);">
-            <strong>Corrida Cancelada (${escapeHtml(c.bookingId)})</strong>
-            <div>${escapeHtml(c.explanation)}</div>
-            ${refundLine}
-          </div>`;
-        } else {
+        try {
+          const res = await fetch("/api/public/cancel", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              bookingId: currentReceipt.bookingId,
+              driverId: currentReceipt.providerDriverId,
+              cancelToken: currentCancelToken,
+              reason: "passenger_cancelled_from_web",
+            }),
+          });
+          const data = await res.json();
+          if (res.ok && data.response) {
+            currentLiveStatus = "CANCELLED";
+            clearActiveBookingFromStorage();
+            if (liveBookingEvt) {
+              liveBookingEvt.close();
+              liveBookingEvt = null;
+            }
+            const c = data.response;
+            const refundLine = c.refundRequired
+              ? `<div><strong>Estorno Pix:</strong> R$ ${formatBrl(c.refundAmountCents / 100)} (${escapeHtml(c.paymentStatus)} · <code>${escapeHtml(c.refundId || "")}</code>)</div>`
+              : "";
+            box.innerHTML = `<div style="padding:12px;border:1px solid var(--amber);border-radius:10px;background:var(--bg-subtle);color:var(--text);">
+              <strong>Corrida Cancelada (${escapeHtml(c.bookingId)})</strong>
+              <div>${escapeHtml(c.explanation)}</div>
+              ${refundLine}
+            </div>`;
+          } else {
+            btn.disabled = false;
+            box.innerHTML = `<span class="error">${escapeHtml(data.error || "Não foi possível cancelar esta corrida.")}</span>`;
+          }
+        } catch {
           btn.disabled = false;
-          box.innerHTML = `<span class="error">${escapeHtml(data.error || "Não foi possível cancelar esta corrida.")}</span>`;
+          box.innerHTML = `<span class="error">Erro de rede ao cancelar a corrida. Tente novamente.</span>`;
         }
       }
 

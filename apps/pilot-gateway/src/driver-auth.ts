@@ -35,6 +35,9 @@ export const DriverRegisterInputSchema = z.object({
   operatingCostPerKmCents: z.number().int().min(0).default(110),
   minNetPerKmCents: z.number().int().positive().default(190),
   pixKey: z.string().max(77, "Chave Pix deve ter no máximo 77 caracteres (padrão EMV BCB)").optional(),
+  vehicleModel: z.string().trim().min(2).max(60).optional(),
+  vehicleColor: z.string().trim().min(2).max(30).optional(),
+  vehiclePlate: z.string().trim().min(7).max(10).optional(),
   hasEarDeclaration: z.boolean().default(true),
   hasAppInsuranceDeclaration: z.boolean().default(true),
   emailAlertsEnabled: z.boolean().optional(),
@@ -43,6 +46,23 @@ export const DriverRegisterInputSchema = z.object({
   rememberMe: z.boolean().default(true),
 });
 export type DriverRegisterInput = z.infer<typeof DriverRegisterInputSchema>;
+
+export interface DriverVehicleInfo {
+  model?: string;
+  color?: string;
+  plate?: string;
+}
+
+export function normalizeBrazilLicensePlate(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (!cleaned) return undefined;
+  // Standard Mercosul (ABC1D23) or legacy BR (ABC1234)
+  if (!/^[A-Z]{3}\d[A-Z0-9]\d{2}$/.test(cleaned)) {
+    return undefined;
+  }
+  return cleaned;
+}
 
 export interface AuthenticatedDriver {
   driverId: string;
@@ -295,17 +315,22 @@ export interface VerificationQueueItem {
   displayName: string;
   email: string;
   city: string;
+  vehicle: DriverVehicleInfo;
   verification: DriverVerificationRecord;
   activeDocuments: KycDocumentMetadata[];
+  missingRequiredKinds: KycDocumentKind[];
 }
 
 interface VerificationRow {
   driver_id: string;
   status: DriverVerificationStatus;
   ear_confirmed: number;
+  crlv_confirmed: number;
   app_insurance_confirmed: number;
   cnh_category: CnhCategory | null;
   cnh_expires_at_iso: string | null;
+  crlv_exercise_year: number | null;
+  crlv_expires_at_iso: string | null;
   verification_method: KycVerificationMethod | null;
   reviewer_note: string | null;
   submitted_at_iso: string | null;
@@ -330,9 +355,12 @@ function rowToVerification(row: VerificationRow): DriverVerificationRecord {
     driverId: row.driver_id,
     status: row.status,
     earConfirmed: row.ear_confirmed === 1,
+    crlvConfirmed: row.crlv_confirmed === 1,
     appInsuranceConfirmed: row.app_insurance_confirmed === 1,
     cnhCategory: row.cnh_category ?? undefined,
     cnhExpiresAtIso: row.cnh_expires_at_iso ?? undefined,
+    crlvExerciseYear: row.crlv_exercise_year ?? undefined,
+    crlvExpiresAtIso: row.crlv_expires_at_iso ?? undefined,
     verificationMethod: row.verification_method ?? undefined,
     reviewerNote: row.reviewer_note ?? undefined,
     submittedAtIso: row.submitted_at_iso ?? undefined,
@@ -413,15 +441,27 @@ export class DriverAuthService {
         driver_id TEXT PRIMARY KEY,
         status TEXT NOT NULL CHECK (status IN ('PENDING_DOCUMENTS', 'UNDER_REVIEW', 'APPROVED', 'REJECTED', 'SUSPENDED')),
         ear_confirmed INTEGER NOT NULL DEFAULT 0,
+        crlv_confirmed INTEGER NOT NULL DEFAULT 0,
         app_insurance_confirmed INTEGER NOT NULL DEFAULT 0,
         cnh_category TEXT,
         cnh_expires_at_iso TEXT,
+        crlv_exercise_year INTEGER,
+        crlv_expires_at_iso TEXT,
         verification_method TEXT,
         reviewer_note TEXT,
         submitted_at_iso TEXT,
         reviewed_at_iso TEXT,
         docs_purged_at_iso TEXT,
         updated_at_iso TEXT NOT NULL,
+        FOREIGN KEY (driver_id) REFERENCES driver_accounts(driver_id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS driver_password_resets (
+        token_hash TEXT PRIMARY KEY,
+        driver_id TEXT NOT NULL,
+        created_at_iso TEXT NOT NULL,
+        expires_at_iso TEXT NOT NULL,
+        used_at_iso TEXT,
         FOREIGN KEY (driver_id) REFERENCES driver_accounts(driver_id) ON DELETE CASCADE
       );
 
@@ -459,6 +499,7 @@ export class DriverAuthService {
       CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON driver_sessions (expires_at_iso);
       CREATE INDEX IF NOT EXISTS idx_kyc_docs_driver ON driver_verification_docs (driver_id, purged_at_iso);
       CREATE INDEX IF NOT EXISTS idx_verifications_status_expiry ON driver_verifications (status, cnh_expires_at_iso);
+      CREATE INDEX IF NOT EXISTS idx_password_resets_expiry ON driver_password_resets (expires_at_iso);
     `);
 
     const alertCols = this.db
@@ -492,6 +533,37 @@ export class DriverAuthService {
         `ALTER TABLE driver_accounts ADD COLUMN finance_cloud_sync_enabled INTEGER NOT NULL DEFAULT 0;`,
       );
     }
+    if (!accountColNames.has("vehicle_model")) {
+      this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN vehicle_model TEXT;`);
+    }
+    if (!accountColNames.has("vehicle_color")) {
+      this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN vehicle_color TEXT;`);
+    }
+    if (!accountColNames.has("vehicle_plate_enc")) {
+      this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN vehicle_plate_enc TEXT;`);
+    }
+
+    const verCols = this.db
+      .prepare(`PRAGMA table_info(driver_verifications)`)
+      .all() as Array<{ name: string }>;
+    const verColNames = new Set(verCols.map((c) => c.name));
+    if (!verColNames.has("crlv_confirmed")) {
+      this.db.exec(
+        `ALTER TABLE driver_verifications ADD COLUMN crlv_confirmed INTEGER NOT NULL DEFAULT 0;`,
+      );
+      this.db.exec(
+        `UPDATE driver_verifications SET crlv_confirmed = 1 WHERE status = 'APPROVED' AND ear_confirmed = 1;`,
+      );
+    }
+    if (!verColNames.has("crlv_exercise_year")) {
+      this.db.exec(`ALTER TABLE driver_verifications ADD COLUMN crlv_exercise_year INTEGER;`);
+    }
+    if (!verColNames.has("crlv_expires_at_iso")) {
+      this.db.exec(`ALTER TABLE driver_verifications ADD COLUMN crlv_expires_at_iso TEXT;`);
+    }
+    this.db.exec(
+      `CREATE INDEX IF NOT EXISTS idx_verifications_crlv_expiry ON driver_verifications (status, crlv_expires_at_iso);`,
+    );
     this.db.exec(
       `CREATE UNIQUE INDEX IF NOT EXISTS idx_driver_accounts_public_slug
        ON driver_accounts (public_slug)
@@ -506,6 +578,9 @@ export class DriverAuthService {
     displayName: string;
     city: string;
     pixKey?: string;
+    vehicleModel?: string;
+    vehicleColor?: string;
+    vehiclePlate?: string;
     termsVersion?: string;
     termsAcceptedAtIso?: string;
   }): StoredDriverAccount {
@@ -526,13 +601,21 @@ export class DriverAuthService {
       cleanPix && this.tokenEncryptionKey
         ? encryptSecretToken(cleanPix, this.tokenEncryptionKey)
         : cleanPix;
+    const cleanModel = input.vehicleModel?.trim().slice(0, 60) || null;
+    const cleanColor = input.vehicleColor?.trim().slice(0, 30) || null;
+    const normPlate = normalizeBrazilLicensePlate(input.vehiclePlate) ?? null;
+    const storedPlate =
+      normPlate && this.tokenEncryptionKey
+        ? encryptSecretToken(normPlate, this.tokenEncryptionKey)
+        : normPlate;
 
     this.db
       .prepare(
         `INSERT INTO driver_accounts (
           driver_id, email, password_salt, password_hash, display_name, city, pix_key,
-          created_at_iso, terms_version, terms_accepted_at_iso
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          created_at_iso, terms_version, terms_accepted_at_iso,
+          vehicle_model, vehicle_color, vehicle_plate_enc
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         driverId,
@@ -545,6 +628,9 @@ export class DriverAuthService {
         now,
         input.termsVersion?.trim() || null,
         input.termsAcceptedAtIso?.trim() || null,
+        cleanModel,
+        cleanColor,
+        storedPlate,
       );
 
     return {
@@ -554,6 +640,153 @@ export class DriverAuthService {
       city: input.city.trim(),
       pixKey: cleanPix ?? undefined,
     };
+  }
+
+  getVehicleInfo(driverId: string): DriverVehicleInfo {
+    const row = this.db
+      .prepare(
+        `SELECT vehicle_model, vehicle_color, vehicle_plate_enc
+         FROM driver_accounts WHERE driver_id = ?`,
+      )
+      .get(driverId) as
+      | {
+          vehicle_model: string | null;
+          vehicle_color: string | null;
+          vehicle_plate_enc: string | null;
+        }
+      | undefined;
+    if (!row) return {};
+    const plate = this.decodeStoredPixKey(row.vehicle_plate_enc);
+    return {
+      model: row.vehicle_model ?? undefined,
+      color: row.vehicle_color ?? undefined,
+      plate: plate ?? undefined,
+    };
+  }
+
+  updateVehicleInfo(
+    driverId: string,
+    input: { model?: string | null; color?: string | null; plate?: string | null },
+  ): DriverVehicleInfo {
+    const existing = this.getVehicleInfo(driverId);
+    const nextModel =
+      input.model === undefined
+        ? existing.model ?? null
+        : input.model === null || input.model.trim() === ""
+          ? null
+          : input.model.trim().slice(0, 60);
+    const nextColor =
+      input.color === undefined
+        ? existing.color ?? null
+        : input.color === null || input.color.trim() === ""
+          ? null
+          : input.color.trim().slice(0, 30);
+
+    let nextPlate: string | null;
+    if (input.plate === undefined) {
+      nextPlate = existing.plate ?? null;
+    } else if (input.plate === null || input.plate.trim() === "") {
+      nextPlate = null;
+    } else {
+      const normalized = normalizeBrazilLicensePlate(input.plate);
+      if (!normalized) {
+        throw new Error(
+          "Placa inválida. Informe padrão Mercosul (ex.: ABC1D23) ou antigo (ex.: ABC-1234).",
+        );
+      }
+      nextPlate = normalized;
+    }
+
+    const storedPlate =
+      nextPlate && this.tokenEncryptionKey
+        ? encryptSecretToken(nextPlate, this.tokenEncryptionKey)
+        : nextPlate;
+
+    this.db
+      .prepare(
+        `UPDATE driver_accounts
+         SET vehicle_model = ?, vehicle_color = ?, vehicle_plate_enc = ?
+         WHERE driver_id = ?`,
+      )
+      .run(nextModel, nextColor, storedPlate, driverId);
+
+    return {
+      model: nextModel ?? undefined,
+      color: nextColor ?? undefined,
+      plate: nextPlate ?? undefined,
+    };
+  }
+
+  findAccountByEmail(email: string): { driverId: string; email: string; displayName: string } | undefined {
+    const emailNorm = email.trim().toLowerCase();
+    const row = this.db
+      .prepare(`SELECT driver_id, email, display_name FROM driver_accounts WHERE email = ?`)
+      .get(emailNorm) as { driver_id: string; email: string; display_name: string } | undefined;
+    if (!row) return undefined;
+    return { driverId: row.driver_id, email: row.email, displayName: row.display_name };
+  }
+
+  updatePassword(driverId: string, newPassword: string, revokeAllSessions = true): void {
+    const { salt, hash } = hashPassword(newPassword);
+    this.db
+      .prepare(`UPDATE driver_accounts SET password_salt = ?, password_hash = ? WHERE driver_id = ?`)
+      .run(salt, hash, driverId);
+    if (revokeAllSessions) {
+      this.db.prepare(`DELETE FROM driver_sessions WHERE driver_id = ?`).run(driverId);
+    }
+  }
+
+  createPasswordResetToken(
+    driverId: string,
+    ttlSeconds = 900,
+    nowMs: number = Date.now(),
+  ): { rawToken: string; expiresAtIso: string } {
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresAtIso = new Date(nowMs + ttlSeconds * 1000).toISOString();
+    this.db
+      .prepare(`DELETE FROM driver_password_resets WHERE driver_id = ? OR expires_at_iso <= ?`)
+      .run(driverId, nowIso);
+    const rawToken = crypto.randomBytes(24).toString("hex");
+    const tokenHash = hashSessionToken(rawToken);
+    this.db
+      .prepare(
+        `INSERT INTO driver_password_resets (token_hash, driver_id, created_at_iso, expires_at_iso, used_at_iso)
+         VALUES (?, ?, ?, ?, NULL)`,
+      )
+      .run(tokenHash, driverId, nowIso, expiresAtIso);
+    return { rawToken, expiresAtIso };
+  }
+
+  consumePasswordResetToken(
+    rawToken: string,
+    newPassword: string,
+    nowMs: number = Date.now(),
+  ): { ok: true; driverId: string } | { ok: false; error: string } {
+    const clean = rawToken.trim();
+    if (!clean || clean.length < 16) {
+      return { ok: false, error: "Token de redefinição inválido." };
+    }
+    const tokenHash = hashSessionToken(clean);
+    const nowIso = new Date(nowMs).toISOString();
+    const row = this.db
+      .prepare(
+        `SELECT token_hash, driver_id, expires_at_iso, used_at_iso
+         FROM driver_password_resets
+         WHERE token_hash = ?`,
+      )
+      .get(tokenHash) as
+      | { token_hash: string; driver_id: string; expires_at_iso: string; used_at_iso: string | null }
+      | undefined;
+
+    if (!row || row.used_at_iso !== null || row.expires_at_iso <= nowIso) {
+      return { ok: false, error: "Token de redefinição inválido ou expirado. Solicite um novo link." };
+    }
+
+    this.db
+      .prepare(`UPDATE driver_password_resets SET used_at_iso = ? WHERE token_hash = ?`)
+      .run(nowIso, tokenHash);
+    this.updatePassword(row.driver_id, newPassword, true);
+    return { ok: true, driverId: row.driver_id };
   }
 
   getAccountPrivacyRecord(driverId: string): {
@@ -944,14 +1177,14 @@ export class DriverAuthService {
       .get(driverId) as unknown as VerificationRow | undefined;
     if (existing) return rowToVerification(existing);
 
-    const earConfirmed = initialStatus === "APPROVED" ? 1 : 0;
+    const confirmed = initialStatus === "APPROVED" ? 1 : 0;
     this.db
       .prepare(
         `INSERT INTO driver_verifications (
-          driver_id, status, ear_confirmed, app_insurance_confirmed, updated_at_iso
-        ) VALUES (?, ?, ?, ?, ?)`,
+          driver_id, status, ear_confirmed, crlv_confirmed, app_insurance_confirmed, updated_at_iso
+        ) VALUES (?, ?, ?, ?, ?, ?)`,
       )
-      .run(driverId, initialStatus, earConfirmed, earConfirmed, nowIso);
+      .run(driverId, initialStatus, confirmed, confirmed, confirmed, nowIso);
 
     const inserted = this.db
       .prepare(`SELECT * FROM driver_verifications WHERE driver_id = ?`)
@@ -966,6 +1199,14 @@ export class DriverAuthService {
     return row ? rowToVerification(row) : undefined;
   }
 
+  getMissingRequiredKycKinds(driverId: string): KycDocumentKind[] {
+    const activeKinds = new Set(this.listVerificationDocs(driverId, true).map((d) => d.kind));
+    const missing: KycDocumentKind[] = [];
+    if (!activeKinds.has("cnh_ear")) missing.push("cnh_ear");
+    if (!activeKinds.has("vehicle_crlv")) missing.push("vehicle_crlv");
+    return missing;
+  }
+
   attachVerificationDoc(input: {
     docId: string;
     driverId: string;
@@ -974,9 +1215,33 @@ export class DriverAuthService {
     byteSize: number;
     sha256: string;
     uploadedAtIso?: string;
-  }): { doc: KycDocumentMetadata; verification: DriverVerificationRecord } {
+  }): {
+    doc: KycDocumentMetadata;
+    verification: DriverVerificationRecord;
+    replacedDocIds: string[];
+    missingRequiredKinds: KycDocumentKind[];
+    readyForReview: boolean;
+  } {
     const now = input.uploadedAtIso ?? new Date().toISOString();
     this.ensureVerificationRecord(input.driverId, "PENDING_DOCUMENTS", now);
+
+    // Replace any previous active document of the same kind (prevents unbounded vault growth)
+    const previousSameKind = this.db
+      .prepare(
+        `SELECT doc_id FROM driver_verification_docs
+         WHERE driver_id = ? AND kind = ? AND purged_at_iso IS NULL`,
+      )
+      .all(input.driverId, input.kind) as Array<{ doc_id: string }>;
+    const replacedDocIds = previousSameKind.map((r) => r.doc_id);
+    if (replacedDocIds.length > 0) {
+      this.db
+        .prepare(
+          `UPDATE driver_verification_docs
+           SET purged_at_iso = ?
+           WHERE driver_id = ? AND kind = ? AND purged_at_iso IS NULL`,
+        )
+        .run(now, input.driverId, input.kind);
+    }
 
     this.db
       .prepare(
@@ -994,10 +1259,12 @@ export class DriverAuthService {
         now,
       );
 
-    // Once CNH EAR document is uploaded, transition into UNDER_REVIEW queue!
+    // STRICT DUAL-DOC GATE: transition to UNDER_REVIEW ONLY when BOTH cnh_ear AND vehicle_crlv are uploaded!
+    const missingRequiredKinds = this.getMissingRequiredKycKinds(input.driverId);
+    const readyForReview = missingRequiredKinds.length === 0;
     const current = this.getVerificationRecord(input.driverId)!;
     if (
-      input.kind === "cnh_ear" &&
+      readyForReview &&
       (current.status === "PENDING_DOCUMENTS" ||
         current.status === "REJECTED" ||
         current.status === "SUSPENDED")
@@ -1024,7 +1291,13 @@ export class DriverAuthService {
     const verRow = this.db
       .prepare(`SELECT * FROM driver_verifications WHERE driver_id = ?`)
       .get(input.driverId) as unknown as VerificationRow;
-    return { doc: rowToDocMeta(docRow), verification: rowToVerification(verRow) };
+    return {
+      doc: rowToDocMeta(docRow),
+      verification: rowToVerification(verRow),
+      replacedDocIds,
+      missingRequiredKinds,
+      readyForReview,
+    };
   }
 
   listVerificationDocs(driverId: string, onlyActive = true): KycDocumentMetadata[] {
@@ -1068,9 +1341,12 @@ export class DriverAuthService {
     driverId: string;
     status: "APPROVED" | "REJECTED" | "SUSPENDED";
     earConfirmed: boolean;
+    crlvConfirmed?: boolean;
     appInsuranceConfirmed: boolean;
     cnhCategory?: CnhCategory;
     cnhExpiresAtIso?: string;
+    crlvExerciseYear?: number;
+    crlvExpiresAtIso?: string;
     verificationMethod?: KycVerificationMethod;
     reviewerNote?: string;
     nowIso?: string;
@@ -1083,9 +1359,12 @@ export class DriverAuthService {
         `UPDATE driver_verifications
          SET status = ?,
              ear_confirmed = ?,
+             crlv_confirmed = ?,
              app_insurance_confirmed = ?,
              cnh_category = COALESCE(?, cnh_category),
              cnh_expires_at_iso = COALESCE(?, cnh_expires_at_iso),
+             crlv_exercise_year = COALESCE(?, crlv_exercise_year),
+             crlv_expires_at_iso = COALESCE(?, crlv_expires_at_iso),
              verification_method = COALESCE(?, verification_method),
              reviewer_note = ?,
              reviewed_at_iso = ?,
@@ -1095,9 +1374,12 @@ export class DriverAuthService {
       .run(
         input.status,
         input.earConfirmed ? 1 : 0,
+        input.crlvConfirmed ? 1 : 0,
         input.appInsuranceConfirmed ? 1 : 0,
         input.cnhCategory ?? null,
         input.cnhExpiresAtIso ?? null,
+        input.crlvExerciseYear ?? null,
+        input.crlvExpiresAtIso ?? null,
         input.verificationMethod ?? "cdt_vio_manual",
         input.reviewerNote ?? null,
         now,
@@ -1117,32 +1399,40 @@ export class DriverAuthService {
       .prepare(
         `SELECT driver_id FROM driver_verifications
          WHERE status = 'APPROVED'
-           AND cnh_expires_at_iso IS NOT NULL
-           AND cnh_expires_at_iso <= ?`,
+           AND (
+             (cnh_expires_at_iso IS NOT NULL AND cnh_expires_at_iso <= ?)
+             OR (crlv_expires_at_iso IS NOT NULL AND crlv_expires_at_iso <= ?)
+           )`,
       )
-      .all(nowIso) as Array<{ driver_id: string }>;
+      .all(nowIso, nowIso) as Array<{ driver_id: string }>;
     return rows.map((r) => r.driver_id);
   }
 
   suspendIfCnhExpired(driverId: string, nowMs: number = Date.now()): boolean {
     const rec = this.getVerificationRecord(driverId);
-    if (!rec || rec.status !== "APPROVED" || !rec.cnhExpiresAtIso) {
+    if (!rec || rec.status !== "APPROVED") {
       return false;
     }
-    const expMs = Date.parse(rec.cnhExpiresAtIso);
-    if (!Number.isFinite(expMs) || expMs > nowMs) {
+    const cnhExpMs = rec.cnhExpiresAtIso ? Date.parse(rec.cnhExpiresAtIso) : Number.NaN;
+    const crlvExpMs = rec.crlvExpiresAtIso ? Date.parse(rec.crlvExpiresAtIso) : Number.NaN;
+    const cnhExpired = Number.isFinite(cnhExpMs) && cnhExpMs <= nowMs;
+    const crlvExpired = Number.isFinite(crlvExpMs) && crlvExpMs <= nowMs;
+    if (!cnhExpired && !crlvExpired) {
       return false;
     }
     const nowIso = new Date(nowMs).toISOString();
+    const note = cnhExpired
+      ? "CNH vencida — envie a CNH Digital renovada com EAR (e CRLV-e em dia) para reativar."
+      : "CRLV do veículo vencido — envie o CRLV-e atualizado (junto com a CNH Digital) para reativar.";
     this.db
       .prepare(
         `UPDATE driver_verifications
          SET status = 'SUSPENDED',
-             reviewer_note = 'CNH vencida — envie a CNH Digital renovada com EAR para reativar.',
+             reviewer_note = ?,
              updated_at_iso = ?
          WHERE driver_id = ?`,
       )
-      .run(nowIso, driverId);
+      .run(note, nowIso, driverId);
     return true;
   }
 
@@ -1151,13 +1441,17 @@ export class DriverAuthService {
     return accounts.map((acc) => {
       const verification = this.ensureVerificationRecord(acc.driverId, "PENDING_DOCUMENTS");
       const activeDocuments = this.listVerificationDocs(acc.driverId, true);
+      const missingRequiredKinds = this.getMissingRequiredKycKinds(acc.driverId);
+      const vehicle = this.getVehicleInfo(acc.driverId);
       return {
         driverId: acc.driverId,
         displayName: acc.displayName,
         email: acc.email,
         city: acc.city,
+        vehicle,
         verification,
         activeDocuments,
+        missingRequiredKinds,
       };
     });
   }

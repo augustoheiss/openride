@@ -109,9 +109,24 @@ function formatFromDisplayHeader(fromEmail: string, fromName?: string): string {
 }
 
 function encodeRfc2047Utf8(value: string): string {
-  const clean = stripCrlf(value);
+  const clean = stripCrlf(value).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
   if (/^[\x20-\x7E]+$/.test(clean)) return clean;
-  return `=?UTF-8?B?${Buffer.from(clean, "utf-8").toString("base64")}?=`;
+  // RFC 2047: each encoded-word MUST be <= 75 chars ("=?UTF-8?B?" 10 + base64 <= 60 + "?=" 2 = 72)
+  const words: string[] = [];
+  let chunk = "";
+  for (const ch of clean) {
+    const candidate = chunk + ch;
+    if (Buffer.byteLength(candidate, "utf-8") > 42 && chunk.length > 0) {
+      words.push(`=?UTF-8?B?${Buffer.from(chunk, "utf-8").toString("base64")}?=`);
+      chunk = ch;
+    } else {
+      chunk = candidate;
+    }
+  }
+  if (chunk.length > 0) {
+    words.push(`=?UTF-8?B?${Buffer.from(chunk, "utf-8").toString("base64")}?=`);
+  }
+  return words.join("\r\n ");
 }
 
 function wrapBase64(b64: string, lineLen = 76): string {
@@ -161,12 +176,17 @@ export function formatOpenRideAlertEmail(
   });
   const distTxt = `${request.estimatedDistanceKm.toFixed(1).replace(".", ",")} km (${request.estimatedDurationMin} min)`;
 
+  const isDirectOnly = request.visibility === "direct_only";
   const subject = stripCrlf(
-    `🚗 Nova viagem avulsa (${priceRange}) — ${request.pickup.zoneLabel}`,
+    isDirectOnly
+      ? `⭐ Proposta Direta Exclusiva (${priceRange}) — ${request.pickup.zoneLabel}`
+      : `🚗 Nova viagem avulsa (${priceRange}) — ${request.pickup.zoneLabel}`,
   );
 
   const text = [
-    "Nova viagem avulsa no OpenRide (0% taxa)",
+    isDirectOnly
+      ? "⭐ Proposta Direta Exclusiva pelo seu link permanente OpenRide (0% taxa)"
+      : "Nova viagem avulsa no OpenRide (0% taxa)",
     `Distância até o embarque: ${anchorLine}`,
     `Origem: ${request.pickup.zoneLabel}`,
     `Destino: ${request.dropoff.zoneLabel}`,
@@ -188,13 +208,13 @@ export function formatOpenRideAlertEmail(
     `<tr><td style="padding:6px 0;color:#94a3b8;">Faixa do passageiro</td><td style="padding:6px 0;color:#34d399;font-weight:700;">${escapeHtml(priceRange)} (100% seu)</td></tr>`,
     `<tr><td style="padding:6px 0;color:#94a3b8;">Horário</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(when)} (Brasília)</td></tr>`,
     "</table>",
-    `<div style="margin-top:16px;text-align:center;"><a href="${escapeHtml(claimUrl)}" style="display:inline-block;padding:12px 22px;border-radius:8px;background:#10b981;color:#052e16;font-weight:800;text-decoration:none;">Ver e Aceitar Corrida →</a></div>`,
+    `<div style="margin-top:16px;text-align:center;"><a href="${escapeHtml(claimUrl)}" style="display:inline-block;padding:12px 22px;border-radius:8px;background:#10b981;color:#052e16;font-weight:800;text-decoration:none;">${isDirectOnly ? "Ver Proposta Direta →" : "Ver e Aceitar Corrida →"}</a></div>`,
     `<p style="margin:14px 0 0;font-size:12px;color:#94a3b8;word-break:break-all;">Link direto: <a href="${escapeHtml(claimUrl)}" style="color:#60a5fa;">${escapeHtml(claimUrl)}</a></p>`,
   ].join("");
 
   const html = renderEmailShell(
-    "Nova viagem avulsa próxima de você",
-    "OpenRide · 0% Taxa",
+    isDirectOnly ? "⭐ Nova proposta direta exclusiva para você" : "Nova viagem avulsa próxima de você",
+    isDirectOnly ? "OpenRide · Proposta Direta · 0% Taxa" : "OpenRide · 0% Taxa",
     bodyHtml,
     "Privacidade LGPD: o telefone/contato do passageiro só é revelado após você aceitar primeiro. Você pode pausar alertas em /meu-painel.",
   );
@@ -336,11 +356,19 @@ export function formatBookingConfirmedDriverEmail(input: {
       : `✅ Corrida Confirmada (${fareTxt}) — Reserva ${input.bookingId}`,
   );
   const pickupCoords = `${input.pickup.lat.toFixed(5)}, ${input.pickup.lng.toFixed(5)}`;
+  const when = new Date(input.scheduledAtIso).toLocaleString("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 
   const textLines = [
     header,
     `Reserva: ${input.bookingId}`,
     `Passageiro: ${input.passengerName}`,
+    `Horário: ${when} (Brasília)`,
   ];
   if (input.passengerContact) {
     textLines.push(`Contato do passageiro: ${input.passengerContact}`);
@@ -367,6 +395,7 @@ export function formatBookingConfirmedDriverEmail(input: {
     '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;margin-bottom:14px;">',
     `<tr><td style="padding:6px 0;color:#94a3b8;width:36%;">Reserva</td><td style="padding:6px 0;color:#f8fafc;font-weight:600;">${escapeHtml(input.bookingId)}</td></tr>`,
     `<tr><td style="padding:6px 0;color:#94a3b8;">Passageiro</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(input.passengerName)}</td></tr>`,
+    `<tr><td style="padding:6px 0;color:#94a3b8;">Horário</td><td style="padding:6px 0;color:#f8fafc;font-weight:600;">${escapeHtml(when)} (Brasília)</td></tr>`,
     contactRow,
     `<tr><td style="padding:6px 0;color:#94a3b8;">Valor fechado</td><td style="padding:6px 0;color:#34d399;font-weight:700;">${escapeHtml(fareTxt)} (100% seu)</td></tr>`,
     `<tr><td style="padding:6px 0;color:#94a3b8;">Embarque</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(input.pickup.zoneLabel)} (${escapeHtml(pickupCoords)})</td></tr>`,
@@ -387,6 +416,129 @@ export function formatBookingConfirmedDriverEmail(input: {
   );
 
   return { subject, text: textLines.join("\n"), html };
+}
+
+export function formatKycSubmittedReviewerEmail(input: {
+  driverId: string;
+  displayName: string;
+  city: string;
+  uploadedKinds: string[];
+  publicBaseUrl: string;
+}): { subject: string; text: string; html: string } {
+  const base = input.publicBaseUrl.replace(/\/+$/, "");
+  const reviewUrl = `${base}/admin/verificacao`;
+  const docsTxt = input.uploadedKinds.join(", ");
+  const subject = stripCrlf(`🛡️ Nova documentação completa para revisão — ${input.displayName}`);
+  const text = [
+    `Motorista pronto para verificação CNH+EAR + CRLV no OpenRide:`,
+    `Nome: ${input.displayName} (${input.driverId})`,
+    `Cidade: ${input.city}`,
+    `Documentos no cofre cifrado: ${docsTxt}`,
+    "",
+    `Abrir painel de verificação: ${reviewUrl}`,
+  ].join("\n");
+  const bodyHtml = [
+    `<p style="margin:0 0 12px;">Um motorista concluiu o envio dos documentos obrigatórios (<strong>CNH + EAR</strong> e <strong>CRLV-e</strong>) e aguarda conferência no App Vio (SERPRO):</p>`,
+    `<p style="margin:0 0 12px;"><strong>${escapeHtml(input.displayName)}</strong> (<code>${escapeHtml(input.driverId)}</code>) · ${escapeHtml(input.city)}<br/>Documentos: ${escapeHtml(docsTxt)}</p>`,
+    `<div style="text-align:center;margin-top:14px;"><a href="${escapeHtml(reviewUrl)}" style="display:inline-block;padding:11px 20px;border-radius:8px;background:#10b981;color:#052e16;font-weight:800;text-decoration:none;">Revisar em /admin/verificacao →</a></div>`,
+  ].join("");
+  return {
+    subject,
+    text,
+    html: renderEmailShell(
+      "Documentação pronta para revisão",
+      "OpenRide · Cofre KYC LGPD",
+      bodyHtml,
+      "Lembrete LGPD: ao aprovar ou rejeitar, todos os arquivos cifrados são apagados do disco automaticamente.",
+    ),
+  };
+}
+
+export function formatKycDecisionDriverEmail(input: {
+  displayName: string;
+  decision: "APPROVED" | "REJECTED" | "SUSPENDED";
+  reviewerNote?: string;
+  publicBookingUrl?: string;
+  publicBaseUrl: string;
+}): { subject: string; text: string; html: string } {
+  const base = input.publicBaseUrl.replace(/\/+$/, "");
+  const panelUrl = `${base}/meu-painel`;
+  const isApproved = input.decision === "APPROVED";
+  const subject = stripCrlf(
+    isApproved
+      ? `✅ Cadastro Aprovado no OpenRide — Seu link já está ativo!`
+      : input.decision === "REJECTED"
+        ? `⚠️ Documentação precisa de ajuste — OpenRide`
+        : `⏸️ Perfil temporariamente suspenso — OpenRide`,
+  );
+  const textLines = [
+    `Olá, ${input.displayName}!`,
+    isApproved
+      ? "Sua documentação (CNH + EAR e CRLV-e) foi verificada e APROVADA! Seus arquivos originais já foram apagados do servidor (LGPD)."
+      : `Sua verificação recebeu status ${input.decision}.`,
+  ];
+  if (input.reviewerNote) textLines.push(`Observação do revisor: ${input.reviewerNote}`);
+  if (isApproved && input.publicBookingUrl) {
+    textLines.push(`Seu link permanente para passageiros: ${input.publicBookingUrl}`);
+  }
+  textLines.push(`Acessar meu painel: ${panelUrl}`);
+
+  const bodyHtml = [
+    `<p style="margin:0 0 10px;">Olá, <strong>${escapeHtml(input.displayName)}</strong>!</p>`,
+    isApproved
+      ? `<p style="margin:0 0 12px;color:#34d399;font-weight:600;">Sua verificação (CNH + EAR e CRLV-e) foi APROVADA e seu agente A2A já está ativo na rede! Os arquivos enviados foram apagados do servidor (LGPD).</p>`
+      : `<p style="margin:0 0 12px;color:#fbbf24;">Sua documentação recebeu status <strong>${escapeHtml(input.decision)}</strong>. Confira a observação abaixo e reenvie pelo painel:</p>`,
+    input.reviewerNote
+      ? `<p style="margin:0 0 12px;padding:10px 12px;border-radius:8px;background:#0f172a;border:1px solid #334155;">Observação: ${escapeHtml(input.reviewerNote)}</p>`
+      : "",
+    isApproved && input.publicBookingUrl
+      ? `<p style="margin:0 0 12px;font-size:13px;">Seu link permanente: <a href="${escapeHtml(input.publicBookingUrl)}" style="color:#60a5fa;">${escapeHtml(input.publicBookingUrl)}</a></p>`
+      : "",
+    `<div style="text-align:center;margin-top:14px;"><a href="${escapeHtml(panelUrl)}" style="display:inline-block;padding:11px 20px;border-radius:8px;background:#10b981;color:#052e16;font-weight:800;text-decoration:none;">Abrir Meu Painel →</a></div>`,
+  ].join("");
+
+  return {
+    subject,
+    text: textLines.join("\n"),
+    html: renderEmailShell(
+      isApproved ? "Cadastro aprovado!" : "Atualização da verificação documental",
+      "OpenRide · Verificação CNH + CRLV",
+      bodyHtml,
+      "OpenRide Protocol — Taxa 0% · Privacidade LGPD.",
+    ),
+  };
+}
+
+export function formatPasswordResetEmail(input: {
+  displayName: string;
+  resetUrl: string;
+  expiresMinutes: number;
+}): { subject: string; text: string; html: string } {
+  const subject = "🔑 Redefinição de senha — OpenRide";
+  const text = [
+    `Olá, ${input.displayName}!`,
+    `Recebemos um pedido para redefinir a senha da sua conta de motorista no OpenRide.`,
+    `Use o link abaixo (válido por ${input.expiresMinutes} minutos e de uso único):`,
+    input.resetUrl,
+    "",
+    "Se você não solicitou esta troca, ignore este e-mail.",
+  ].join("\n");
+  const bodyHtml = [
+    `<p style="margin:0 0 10px;">Olá, <strong>${escapeHtml(input.displayName)}</strong>!</p>`,
+    `<p style="margin:0 0 14px;">Clique no botão abaixo para escolher uma nova senha (link de uso único válido por <strong>${input.expiresMinutes} minutos</strong>):</p>`,
+    `<div style="text-align:center;margin:16px 0;"><a href="${escapeHtml(input.resetUrl)}" style="display:inline-block;padding:11px 22px;border-radius:8px;background:#10b981;color:#052e16;font-weight:800;text-decoration:none;">Redefinir Minha Senha →</a></div>`,
+    `<p style="margin:0;font-size:12px;color:#94a3b8;word-break:break-all;">Ou copie o link: ${escapeHtml(input.resetUrl)}</p>`,
+  ].join("");
+  return {
+    subject,
+    text,
+    html: renderEmailShell(
+      "Redefinição de senha solicitada",
+      "OpenRide · Segurança da Conta",
+      bodyHtml,
+      "Se você não pediu esta redefinição, ignore com segurança — sua senha atual permanece inalterada.",
+    ),
+  };
 }
 
 export function formatTestAlertEmail(
@@ -698,15 +850,20 @@ class SmtpClientSession {
     this.detachListeners();
     this.buffer = "";
     this.lineQueue.length = 0;
+    const sniName = net.isIP(servername) === 0 ? servername : undefined;
     const tlsSocket = await new Promise<tls.TLSSocket>((resolve, reject) => {
       const sock = tls.connect(
         {
           socket: this.socket as net.Socket,
-          servername,
+          servername: sniName,
           rejectUnauthorized: true,
         },
-        () => resolve(sock),
+        () => {
+          sock.off("error", reject);
+          resolve(sock);
+        },
       );
+      this.socket = sock;
       sock.once("error", reject);
     });
     this.socket = tlsSocket;
@@ -793,27 +950,51 @@ export class SmtpEmailNotifier implements EmailAlertNotifierPort {
     const messageId = `${crypto.randomUUID()}@${domainPart}`;
 
     const sessionRef: { current: SmtpClientSession | null } = { current: null };
+    const rawSocketRef: { current: net.Socket | tls.TLSSocket | null } = { current: null };
+    let aborted = false;
     let timeoutHandle: NodeJS.Timeout | undefined;
+    const sniName = net.isIP(this.safeHost) === 0 ? this.safeHost : undefined;
+    const assertNotAborted = () => {
+      if (aborted) {
+        throw new Error(`Tempo limite esgotado (${timeoutMs}ms) ao enviar e-mail via SMTP.`);
+      }
+    };
     try {
       const work = async (): Promise<EmailAlertSendResult> => {
         const socket = await new Promise<net.Socket | tls.TLSSocket>((resolve, reject) => {
+          const onError = (err: Error) => reject(err);
           const s = this.useImplicitTls
             ? tls.connect(
-                { host: this.safeHost, port: this.cfg.port, servername: this.safeHost, rejectUnauthorized: true },
-                () => resolve(s),
+                { host: this.safeHost, port: this.cfg.port, servername: sniName, rejectUnauthorized: true },
+                () => {
+                  s.off("error", onError);
+                  resolve(s);
+                },
               )
-            : net.createConnection({ host: this.safeHost, port: this.cfg.port }, () => resolve(s));
-          s.once("error", reject);
+            : net.createConnection({ host: this.safeHost, port: this.cfg.port }, () => {
+                s.off("error", onError);
+                resolve(s);
+              });
+          rawSocketRef.current = s;
+          s.setTimeout(timeoutMs, () => s.destroy(new Error("SMTP socket timeout")));
+          s.once("error", onError);
         });
+
+        if (aborted) {
+          socket.destroy();
+          return { ok: false, provider: "smtp", error: `Tempo limite esgotado (${timeoutMs}ms) ao enviar e-mail via SMTP.` };
+        }
 
         const session = new SmtpClientSession(socket);
         sessionRef.current = session;
         const greeting = await session.readResponse();
+        assertNotAborted();
         if (greeting.code !== 220) {
           return { ok: false, provider: "smtp", error: `SMTP greeting falhou (${greeting.raw})` };
         }
 
         let ehlo = await session.sendCommand("EHLO openride.network");
+        assertNotAborted();
         if (ehlo.code !== 250) {
           return { ok: false, provider: "smtp", error: `SMTP EHLO falhou (${ehlo.raw})` };
         }
@@ -822,11 +1003,14 @@ export class SmtpEmailNotifier implements EmailAlertNotifierPort {
           const supportsStartTls = ehlo.lines.some((l) => /STARTTLS/i.test(l));
           if (supportsStartTls) {
             const st = await session.sendCommand("STARTTLS");
+            assertNotAborted();
             if (st.code !== 220) {
               return { ok: false, provider: "smtp", error: `SMTP STARTTLS falhou (${st.raw})` };
             }
             await session.upgradeToTls(this.safeHost);
+            assertNotAborted();
             ehlo = await session.sendCommand("EHLO openride.network");
+            assertNotAborted();
             if (ehlo.code !== 250) {
               return { ok: false, provider: "smtp", error: `SMTP EHLO pós-TLS falhou (${ehlo.raw})` };
             }
@@ -849,19 +1033,23 @@ export class SmtpEmailNotifier implements EmailAlertNotifierPort {
           if (!hasLogin && hasPlain) {
             const plainToken = Buffer.from(`\0${user}\0${pass}`, "utf-8").toString("base64");
             const authRes = await session.sendCommand(`AUTH PLAIN ${plainToken}`);
+            assertNotAborted();
             if (authRes.code !== 235) {
               return { ok: false, provider: "smtp", error: `SMTP AUTH PLAIN falhou (${authRes.raw})` };
             }
           } else {
             const r1 = await session.sendCommand("AUTH LOGIN");
+            assertNotAborted();
             if (r1.code !== 334) {
               return { ok: false, provider: "smtp", error: `SMTP AUTH LOGIN falhou (${r1.raw})` };
             }
             const r2 = await session.sendCommand(Buffer.from(user, "utf-8").toString("base64"));
+            assertNotAborted();
             if (r2.code !== 334) {
               return { ok: false, provider: "smtp", error: `SMTP usuário rejeitado (${r2.raw})` };
             }
             const r3 = await session.sendCommand(Buffer.from(pass, "utf-8").toString("base64"));
+            assertNotAborted();
             if (r3.code !== 235) {
               return { ok: false, provider: "smtp", error: `SMTP senha rejeitada (${r3.raw})` };
             }
@@ -869,16 +1057,19 @@ export class SmtpEmailNotifier implements EmailAlertNotifierPort {
         }
 
         const mailFrom = await session.sendCommand(`MAIL FROM:<${fromEmail}>`);
+        assertNotAborted();
         if (mailFrom.code !== 250) {
           return { ok: false, provider: "smtp", error: `SMTP MAIL FROM falhou (${mailFrom.raw})` };
         }
 
         const rcptTo = await session.sendCommand(`RCPT TO:<${toEmail}>`);
+        assertNotAborted();
         if (rcptTo.code !== 250 && rcptTo.code !== 251) {
           return { ok: false, provider: "smtp", error: `SMTP RCPT TO falhou (${rcptTo.raw})` };
         }
 
         const dataCmd = await session.sendCommand("DATA");
+        assertNotAborted();
         if (dataCmd.code !== 354) {
           return { ok: false, provider: "smtp", error: `SMTP DATA falhou (${dataCmd.raw})` };
         }
@@ -891,6 +1082,7 @@ export class SmtpEmailNotifier implements EmailAlertNotifierPort {
           messageId,
         });
         const dataDone = await session.sendRawData(mime);
+        assertNotAborted();
         if (dataDone.code !== 250) {
           return { ok: false, provider: "smtp", error: `SMTP envio falhou (${dataDone.raw})` };
         }
@@ -905,7 +1097,9 @@ export class SmtpEmailNotifier implements EmailAlertNotifierPort {
 
       const timeoutPromise = new Promise<EmailAlertSendResult>((resolve) => {
         timeoutHandle = setTimeout(() => {
+          aborted = true;
           sessionRef.current?.destroy();
+          rawSocketRef.current?.destroy();
           resolve({
             ok: false,
             provider: "smtp",
@@ -922,8 +1116,10 @@ export class SmtpEmailNotifier implements EmailAlertNotifierPort {
         error: err instanceof Error ? err.message : "Erro ao enviar e-mail via SMTP.",
       };
     } finally {
+      aborted = true;
       if (timeoutHandle) clearTimeout(timeoutHandle);
       sessionRef.current?.destroy();
+      rawSocketRef.current?.destroy();
     }
   }
 }

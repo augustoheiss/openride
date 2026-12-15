@@ -72,6 +72,25 @@
     }, 3400);
   };
 
+  window.openrideEscapeHtml = function (value) {
+    return String(value ?? "").replace(/[&<>"']/g, (ch) => {
+      switch (ch) {
+        case "&":
+          return "&amp;";
+        case "<":
+          return "&lt;";
+        case ">":
+          return "&gt;";
+        case '"':
+          return "&quot;";
+        case "'":
+          return "&#39;";
+        default:
+          return ch;
+      }
+    });
+  };
+
   window.openrideCopyText = async function (text, successMsg) {
     const val = String(text || "");
     if (!val) return false;
@@ -79,14 +98,19 @@
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(val);
       } else {
+        const container = document.querySelector("dialog[open]") || document.body;
         const tmp = document.createElement("textarea");
         tmp.value = val;
+        tmp.setAttribute("readonly", "readonly");
         tmp.style.position = "fixed";
         tmp.style.opacity = "0";
-        document.body.appendChild(tmp);
+        container.appendChild(tmp);
         tmp.select();
-        document.execCommand("copy");
-        document.body.removeChild(tmp);
+        const copied = document.execCommand("copy");
+        container.removeChild(tmp);
+        if (!copied) {
+          throw new Error("execCommand copy returned false");
+        }
       }
       if (successMsg) window.openrideToast(successMsg, "success");
       return true;
@@ -99,8 +123,17 @@
   window.openrideGetPublicConfig = function () {
     if (!window.__openridePublicConfigPromise) {
       window.__openridePublicConfigPromise = fetch("/api/public/config")
-        .then((r) => (r.ok ? r.json() : {}))
-        .catch(() => ({}));
+        .then((r) => {
+          if (!r.ok) {
+            window.__openridePublicConfigPromise = null;
+            return {};
+          }
+          return r.json();
+        })
+        .catch(() => {
+          window.__openridePublicConfigPromise = null;
+          return {};
+        });
     }
     return window.__openridePublicConfigPromise;
   };
@@ -178,6 +211,10 @@
       dialog.addEventListener("click", onBackdrop);
 
       if (typeof dialog.showModal === "function") {
+        if (dialog.open) {
+          finish(false);
+          return;
+        }
         dialog.showModal();
         cancelBtn.focus();
       } else {

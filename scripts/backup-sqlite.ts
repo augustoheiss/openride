@@ -35,10 +35,13 @@ function formatDateFolder(date: Date): string {
  */
 export function backupSqliteDatabases(options: BackupSqliteOptions): BackupSqliteResult {
   const now = options.now ?? new Date();
-  const retentionDays = options.retentionDays ?? 14;
+  const rawRetention = options.retentionDays ?? 14;
+  const retentionDays =
+    Number.isFinite(rawRetention) && rawRetention >= 1 ? Math.floor(rawRetention) : 14;
   const dbDir = path.join(options.dataDir, "db");
   const backupRootDir = options.backupRootDir ?? path.join(options.dataDir, "backups");
-  const snapshotDir = path.join(backupRootDir, formatDateFolder(now));
+  const todayFolder = formatDateFolder(now);
+  const snapshotDir = path.join(backupRootDir, todayFolder);
 
   fs.mkdirSync(snapshotDir, { recursive: true });
 
@@ -52,37 +55,44 @@ export function backupSqliteDatabases(options: BackupSqliteOptions): BackupSqlit
     for (const entry of entries) {
       const sourcePath = path.join(dbDir, entry.name);
       const targetPath = path.join(snapshotDir, entry.name);
+      const tempPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
 
-      // Remove existing file from same-day re-run so VACUUM INTO succeeds cleanly
-      if (fs.existsSync(targetPath)) {
-        fs.rmSync(targetPath, { force: true });
+      if (fs.existsSync(tempPath)) {
+        fs.rmSync(tempPath, { force: true });
       }
 
-      const srcDb = new DatabaseSync(sourcePath);
       try {
-        srcDb.exec("PRAGMA busy_timeout = 5000;");
-        srcDb.exec(`VACUUM INTO '${escapeSqlStringLiteral(targetPath)}';`);
-      } finally {
-        srcDb.close();
-      }
+        const srcDb = new DatabaseSync(sourcePath);
+        try {
+          srcDb.exec("PRAGMA busy_timeout = 5000;");
+          srcDb.exec(`VACUUM INTO '${escapeSqlStringLiteral(tempPath)}';`);
+        } finally {
+          srcDb.close();
+        }
 
-      // Verify integrity of the freshly created snapshot
-      const verifyDb = new DatabaseSync(targetPath, { readOnly: true });
-      let integrityOk = false;
-      try {
-        const row = verifyDb.prepare("PRAGMA integrity_check;").get() as
-          | { integrity_check?: string }
-          | undefined;
-        integrityOk = row?.integrity_check === "ok";
-      } finally {
-        verifyDb.close();
-      }
+        // Verify integrity on the temporary snapshot BEFORE replacing any previous good backup!
+        const verifyDb = new DatabaseSync(tempPath, { readOnly: true });
+        let integrityOk = false;
+        try {
+          const row = verifyDb.prepare("PRAGMA integrity_check;").get() as
+            | { integrity_check?: string }
+            | undefined;
+          integrityOk = row?.integrity_check === "ok";
+        } finally {
+          verifyDb.close();
+        }
 
-      if (!integrityOk) {
-        throw new Error(`Backup integrity check failed for ${targetPath}`);
-      }
+        if (!integrityOk) {
+          throw new Error(`Backup integrity check failed for ${targetPath}`);
+        }
 
-      backedUpFiles.push({ source: sourcePath, target: targetPath, integrityOk });
+        // Atomic swap: preserves the existing good same-day backup if anything above failed
+        fs.renameSync(tempPath, targetPath);
+        backedUpFiles.push({ source: sourcePath, target: targetPath, integrityOk });
+      } catch (err) {
+        fs.rmSync(tempPath, { force: true });
+        throw err;
+      }
     }
   }
 
@@ -107,12 +117,14 @@ export function backupSqliteDatabases(options: BackupSqliteOptions): BackupSqlit
     }
   }
 
-  // Prune old daily snapshot folders beyond retentionDays
+  // Prune old daily snapshot folders beyond retentionDays (never prune today's freshly created snapshot!)
   const prunedDirectories: string[] = [];
-  const cutoffMs = now.getTime() - retentionDays * 24 * 3_600_000;
+  const todayStartUtcMs = Date.parse(`${todayFolder}T00:00:00.000Z`);
+  const cutoffMs = todayStartUtcMs - retentionDays * 24 * 3_600_000;
   if (fs.existsSync(backupRootDir)) {
     for (const entry of fs.readdirSync(backupRootDir, { withFileTypes: true })) {
       if (!entry.isDirectory() || !/^\d{4}-\d{2}-\d{2}$/.test(entry.name)) continue;
+      if (entry.name === todayFolder) continue;
       const folderTimeMs = Date.parse(`${entry.name}T00:00:00.000Z`);
       if (Number.isFinite(folderTimeMs) && folderTimeMs < cutoffMs) {
         const full = path.join(backupRootDir, entry.name);
@@ -136,7 +148,9 @@ if (isDirectEntry) {
   const dataDir =
     dataDirArg ??
     path.resolve(import.meta.dirname, `../data/${mode === "real" ? "pilot-real" : "pilot"}`);
-  const retentionDays = Number(process.env.OPENRIDE_BACKUP_RETENTION_DAYS || 14);
+  const parsedRetention = Number(process.env.OPENRIDE_BACKUP_RETENTION_DAYS);
+  const retentionDays =
+    Number.isFinite(parsedRetention) && parsedRetention >= 1 ? Math.floor(parsedRetention) : 14;
 
   const result = backupSqliteDatabases({ dataDir, retentionDays });
   console.log(

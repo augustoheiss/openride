@@ -15,6 +15,10 @@ function csvEscape(value: string | number | undefined | null, delimiter = ","): 
   return s;
 }
 
+function stripCommentNewlines(value: string | number | undefined | null): string {
+  return String(value ?? "").replace(/[\r\n]+/g, " ");
+}
+
 /**
  * Neutralizes CSV Formula Injection (DDE / Excel formulas starting with =, +, -, @, tab, CR)
  * when exporting human-facing spreadsheets (excel_tabular). Pure numeric strings are preserved.
@@ -23,10 +27,61 @@ function sanitizeExcelFormulaCell(value: string | number | undefined | null): st
   if (value === undefined || value === null) return "";
   if (typeof value === "number") return String(value);
   const s = String(value);
-  if (/^[\t\r]*[=+\-@]/.test(s) && !/^-?\d+(?:[.,]\d+)?$/.test(s.trim())) {
+  if (
+    (/^\s*[=+\-@]/.test(s) || /^[\t\r]/.test(s)) &&
+    !/^-?\d+(?:[.,]\d+)?$/.test(s.trim())
+  ) {
     return `'${s}`;
   }
   return s;
+}
+
+/**
+ * RFC-4180 aware row splitter that handles embedded newlines inside quoted fields
+ * while preserving `#` comment lines outside quotes.
+ */
+function splitCsvRecords(text: string): string[] {
+  const records: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          current += '""';
+          i += 1;
+        } else {
+          inQuotes = false;
+          current += ch;
+        }
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"') {
+      // Only treat `"` as quote opener if not inside a # comment line
+      if (!current.trimStart().startsWith("#")) {
+        inQuotes = true;
+      }
+      current += ch;
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && text[i + 1] === "\n") {
+        i += 1;
+      }
+      const trimmed = current.trim();
+      if (trimmed.length > 0) {
+        records.push(trimmed);
+      }
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  const tail = current.trim();
+  if (tail.length > 0) {
+    records.push(tail);
+  }
+  return records;
 }
 
 function parseCsvLine(line: string, delimiter = ","): string[] {
@@ -60,15 +115,29 @@ function parseCsvLine(line: string, delimiter = ","): string[] {
 }
 
 function parseAmountToCents(raw: string): number {
-  const cleaned = raw.trim().replace(/^R\$\s*/i, "");
+  const cleaned = raw.trim().replace(/^R\$\s*/i, "").replace(/\s+/g, "");
   if (!cleaned) return 0;
-  // Support both "1234.56" and PT-BR "1.234,56"
-  const normalized =
-    cleaned.includes(",") && cleaned.includes(".")
-      ? cleaned.replace(/\./g, "").replace(",", ".")
-      : cleaned.includes(",")
-        ? cleaned.replace(",", ".")
-        : cleaned;
+  let normalized: string;
+  const hasComma = cleaned.includes(",");
+  const hasDot = cleaned.includes(".");
+  if (hasComma && hasDot) {
+    // Whichever separator appears last is the decimal separator ("1.234,56" vs "1,234.56")
+    if (cleaned.lastIndexOf(",") > cleaned.lastIndexOf(".")) {
+      normalized = cleaned.replace(/\./g, "").replace(",", ".");
+    } else {
+      normalized = cleaned.replace(/,/g, "");
+    }
+  } else if (hasComma) {
+    normalized = /^[1-9]\d{0,2}(?:,\d{3})+$/.test(cleaned)
+      ? cleaned.replace(/,/g, "")
+      : cleaned.replace(",", ".");
+  } else if (hasDot) {
+    normalized = /^[1-9]\d{0,2}(?:\.\d{3})+$/.test(cleaned)
+      ? cleaned.replace(/\./g, "")
+      : cleaned;
+  } else {
+    normalized = cleaned;
+  }
   const num = Number(normalized);
   if (!Number.isFinite(num) || num < 0) return 0;
   return Math.round(num * 100);
@@ -145,8 +214,8 @@ export function exportFinanceCsv(input: {
   if (input.format === "sekundo_omni") {
     const lines: string[] = [
       "#SEKUNDO_OMNI_CSV,v1",
-      `#ORIGEM,openride,${csvEscape(input.driverId)},${exportedAt}`,
-      `#CONFIG,timezone,${csvEscape(input.goals.timezone)}`,
+      `#ORIGEM,openride,${csvEscape(stripCommentNewlines(input.driverId))},${stripCommentNewlines(exportedAt)}`,
+      `#CONFIG,timezone,${csvEscape(stripCommentNewlines(input.goals.timezone))}`,
       `#CONFIG,monthly_revenue_target_cents,${input.goals.monthlyRevenueTargetCents}`,
       `#CONFIG,monthly_survival_expense_cents,${input.goals.monthlySurvivalExpenseCents}`,
       `#CONFIG,hourly_target_cents,${input.goals.hourlyTargetCents}`,
@@ -190,9 +259,9 @@ export function exportFinanceCsv(input: {
   // Default: moeda_v3 (Assistente Moeda Backup v3)
   const lines: string[] = [
     "## COIN ASSISTANT BACKUP v3 ##",
-    `# OPENRIDE_DRIVER_ID=${input.driverId}`,
-    `# EXPORTED_AT=${exportedAt}`,
-    `# TIMEZONE=${input.goals.timezone}`,
+    `# OPENRIDE_DRIVER_ID=${stripCommentNewlines(input.driverId)}`,
+    `# EXPORTED_AT=${stripCommentNewlines(exportedAt)}`,
+    `# TIMEZONE=${stripCommentNewlines(input.goals.timezone)}`,
     `# MONTHLY_REVENUE_TARGET_BRL=${(input.goals.monthlyRevenueTargetCents / 100).toFixed(2)}`,
     `# MONTHLY_SURVIVAL_EXPENSE_BRL=${(input.goals.monthlySurvivalExpenseCents / 100).toFixed(2)}`,
     `# HOURLY_TARGET_BRL=${(input.goals.hourlyTargetCents / 100).toFixed(2)}`,
@@ -239,10 +308,7 @@ export function parseFinanceCsvImport(csvText: string): {
   skippedRows: number;
 } {
   const cleanText = csvText.replace(/^\uFEFF/, "");
-  const rawLines = cleanText
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0);
+  const rawLines = splitCsvRecords(cleanText);
 
   if (rawLines.length === 0) {
     return { detectedFormat: "moeda_v3", entries: [], skippedRows: 0 };
@@ -315,7 +381,10 @@ export function parseFinanceCsvImport(csvText: string): {
     const get = (...keys: string[]): string => {
       for (const k of keys) {
         const idx = headers.indexOf(k);
-        if (idx !== -1 && cols[idx] !== undefined) return cols[idx]!.trim();
+        if (idx !== -1 && cols[idx] !== undefined) {
+          const val = cols[idx]!.trim();
+          if (val !== "") return val;
+        }
       }
       return "";
     };

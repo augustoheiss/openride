@@ -192,28 +192,46 @@ function extractScheduledTimeAndPax(
   }
 
   const timeMatch = /\b(\d{1,2})\s*(?:h|:)\s*(\d{2})?\b/.exec(normalized);
-  let brtHour = 8;
-  let minute = 15;
+  const hasExplicitDate = normalized.includes("amanha") || normalized.includes("hoje") || /\b\d{4}-\d{2}-\d{2}\b/.test(normalized);
+  let utcDate: Date;
   if (timeMatch) {
     const h = Number(timeMatch[1]);
     const m = timeMatch[2] ? Number(timeMatch[2]) : 0;
-    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
-      brtHour = h;
-      minute = m;
+    const brtHour = h >= 0 && h <= 23 ? h : 8;
+    const minute = m >= 0 && m <= 59 ? m : 15;
+    utcDate = new Date(
+      Date.UTC(
+        baseDate.getUTCFullYear(),
+        baseDate.getUTCMonth(),
+        baseDate.getUTCDate(),
+        brtHour + 3,
+        minute,
+        0,
+        0,
+      ),
+    );
+    // If user said a clock time without "hoje"/explicit date and that time already passed today, bump to tomorrow
+    if (!hasExplicitDate && utcDate.getTime() < refDate.getTime() - 5 * 60_000) {
+      utcDate = new Date(utcDate.getTime() + 24 * 3_600_000);
     }
+  } else if (normalized.includes("amanha") || /\b\d{4}-\d{2}-\d{2}\b/.test(normalized)) {
+    utcDate = new Date(
+      Date.UTC(
+        baseDate.getUTCFullYear(),
+        baseDate.getUTCMonth(),
+        baseDate.getUTCDate(),
+        8 + 3,
+        15,
+        0,
+        0,
+      ),
+    );
+  } else {
+    // No time specified for today -> default to +30 min from reference time (never SCHEDULE_IN_PAST)
+    const plus30 = new Date(refDate.getTime() + 30 * 60_000);
+    plus30.setSeconds(0, 0);
+    utcDate = plus30;
   }
-
-  const utcDate = new Date(
-    Date.UTC(
-      baseDate.getUTCFullYear(),
-      baseDate.getUTCMonth(),
-      baseDate.getUTCDate(),
-      brtHour + 3,
-      minute,
-      0,
-      0,
-    ),
-  );
 
   const paxMatch = /\b([1-6])\s*(?:passageiro|passageiros|pessoa|pessoas|pax)\b/.exec(normalized);
   const passengersCount = paxMatch ? Number(paxMatch[1]) : 1;
@@ -280,7 +298,7 @@ export async function parseNaturalRideIntentAsync(
   );
 
   const defaultCityNorm = options.defaultCity ? normalizeZone(options.defaultCity) : undefined;
-  const allowCuritibaShortcut = !defaultCityNorm || defaultCityNorm === "curitiba";
+  const allowCuritibaShortcut = defaultCityNorm === "curitiba";
 
   const resolveEndpoint = async (rawTerm: string): Promise<RidePlace | null> => {
     if (allowCuritibaShortcut) {

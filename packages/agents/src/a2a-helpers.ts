@@ -143,7 +143,7 @@ export function buildDriverAgentCard(policy: DriverPolicy, baseUrl: string): Age
 }
 
 export function extractAgentCardMetadata(card: AgentCard): OpenRideAgentCardMetadata | null {
-  const ext = card.capabilities?.extensions.find((e) => e.uri === OPENRIDE_EXTENSION_URI);
+  const ext = card.capabilities?.extensions?.find((e) => e.uri === OPENRIDE_EXTENSION_URI);
   if (!ext?.params) return null;
   const parsed = OpenRideAgentCardMetadataSchema.safeParse(ext.params);
   return parsed.success ? parsed.data : null;

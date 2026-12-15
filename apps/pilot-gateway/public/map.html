@@ -313,11 +313,12 @@
       let lastXrayRefreshMs = 0;
 
       function escapeHtml(str) {
-        return String(str)
+        return String(str ?? "")
           .replace(/&/g, "&amp;")
           .replace(/</g, "&lt;")
           .replace(/>/g, "&gt;")
-          .replace(/"/g, "&quot;");
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
       }
 
       function formatBr(num) {
@@ -371,7 +372,11 @@
             ? `${formatBr(intel.avgSpeedKmhInH3Disk)} km/h`
             : "--";
         const radiusKm = (intel.approxRadiusMeters / 1000).toFixed(1).replace(".", ",");
-        const pickupQuery = encodeURIComponent(place.label || `${place.lat.toFixed(5)}, ${place.lng.toFixed(5)}`);
+        const pickupTarget =
+          place.source === "gps" || place.source === "map-click" || !place.label
+            ? `${place.lat.toFixed(6)}, ${place.lng.toFixed(6)}`
+            : place.label;
+        const pickupQuery = encodeURIComponent(pickupTarget);
 
         box.innerHTML = `
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -871,7 +876,8 @@
                 `<strong>Você está aqui (GPS)</strong><br/>` +
                   `<code>${lat.toFixed(6)}, ${lng.toFixed(6)}</code><br/>` +
                   `Precisão aproximada: ±${accuracy} m<br/>` +
-                  `<span style="font-size:11px;color:#475569;">Privado: exibido apenas no seu navegador.</span>`,
+                  `<span style="font-size:11px;color:#475569;">Privado: exibido apenas no seu navegador (não enviado ao servidor).</span><br/>` +
+                  `<a href="/book?pickup=${encodeURIComponent(`${lat.toFixed(6)}, ${lng.toFixed(6)}`)}" style="color:#0284c7;font-weight:700;font-size:12px;">Pedir corrida daqui →</a>`,
               )
               .addTo(userGpsLayer);
 
@@ -879,12 +885,6 @@
             if (!userGpsCenteredOnce) {
               userGpsCenteredOnce = true;
               map.setView([lat, lng], 15);
-              if (currentMode === "real" && !selectedXrayPoint) {
-                inspectRoadAtPoint(
-                  { label: "Minha localização atual (GPS)", lat, lng, source: "gps" },
-                  false,
-                );
-              }
             }
 
             btn.textContent = "⏹ Parar Meu GPS";

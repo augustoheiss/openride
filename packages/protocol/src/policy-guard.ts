@@ -73,8 +73,14 @@ export function calculateProfitability(
   }
 
   const extraWaitMin = input.extraWaitMinutes ?? 0;
+  if (!Number.isFinite(extraWaitMin) || extraWaitMin < 0) {
+    throw new RangeError("extraWaitMinutes must be a non-negative finite number");
+  }
   const referralCreditCents = input.referralCreditCents ?? 0;
-  const totalKm = Number((input.tripKm + input.deadheadKm).toFixed(3));
+  if (!Number.isFinite(referralCreditCents) || referralCreditCents < 0) {
+    throw new RangeError("referralCreditCents must be a non-negative finite number");
+  }
+  const totalKm = Math.max(0.001, Number((input.tripKm + input.deadheadKm).toFixed(3)));
 
   const distanceFareCents = Math.round(input.tripKm * policy.pricePerKmCents);
   const timeFareCents = Math.round(input.tripMinutes * policy.pricePerMinCents);
@@ -254,6 +260,7 @@ export interface OfferGuardCandidate {
   dropoffZone: string;
   tripKm: number;
   deadheadKm: number;
+  extraWaitMinutes?: number;
   referralCreditCents?: number;
 }
 
@@ -276,6 +283,32 @@ export function validateProposedOffer(
       "Proposed fare must be a positive integer in cents",
     );
   }
+  if (!Number.isFinite(candidate.tripKm) || candidate.tripKm <= 0) {
+    throw new PolicyViolationError(
+      "POLICY_FLOOR_VIOLATION",
+      "tripKm must be a positive finite number",
+    );
+  }
+  if (!Number.isFinite(candidate.deadheadKm) || candidate.deadheadKm < 0) {
+    throw new PolicyViolationError(
+      "POLICY_FLOOR_VIOLATION",
+      "deadheadKm must be a non-negative finite number",
+    );
+  }
+  const extraWaitMinutes = candidate.extraWaitMinutes ?? 0;
+  if (!Number.isFinite(extraWaitMinutes) || extraWaitMinutes < 0) {
+    throw new PolicyViolationError(
+      "POLICY_FLOOR_VIOLATION",
+      "extraWaitMinutes must be a non-negative finite number",
+    );
+  }
+  const referralCreditCents = candidate.referralCreditCents ?? 0;
+  if (!Number.isFinite(referralCreditCents) || referralCreditCents < 0) {
+    throw new PolicyViolationError(
+      "POLICY_FLOOR_VIOLATION",
+      "referralCreditCents must be a non-negative finite number",
+    );
+  }
 
   const avoided = new Set(policy.avoidZones.map(normalizeZone));
   if (
@@ -295,17 +328,19 @@ export function validateProposedOffer(
     );
   }
 
-  if (candidate.fareCents < policy.minFareCents) {
+  const extraWaitCents = Math.round(extraWaitMinutes * policy.extraWaitPerMinCents);
+  const effectiveMinFareCents = policy.minFareCents + extraWaitCents;
+  if (candidate.fareCents < effectiveMinFareCents) {
     throw new PolicyViolationError(
       "POLICY_FLOOR_VIOLATION",
-      `Proposed fare R$ ${centsToBrl(candidate.fareCents).toFixed(2)} violates driver minimum fare R$ ${centsToBrl(policy.minFareCents).toFixed(2)}`,
+      `Proposed fare R$ ${centsToBrl(candidate.fareCents).toFixed(2)} violates driver minimum fare R$ ${centsToBrl(effectiveMinFareCents).toFixed(2)}`,
     );
   }
 
   const totalKm = Math.max(0.1, candidate.tripKm + candidate.deadheadKm);
   const operatingCostCents = Math.round(totalKm * policy.operatingCostPerKmCents);
-  const referralCreditCents = candidate.referralCreditCents ?? 0;
-  const netProfitCents = candidate.fareCents - operatingCostCents - referralCreditCents;
+  const netProfitCents =
+    candidate.fareCents - operatingCostCents - referralCreditCents - extraWaitCents;
   const netPerKmCents = Math.floor(netProfitCents / totalKm);
 
   if (netPerKmCents < policy.minNetPerKmCents) {
@@ -324,7 +359,7 @@ export function validateProposedOffer(
 
 const CPF_PATTERN = /\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/;
 const BR_PHONE_PATTERN = /\b(?:\+?55\s?)?(?:\(?\d{2}\)?\s?)?9\d{4}-?\d{4}\b/;
-const MERCOSUL_OR_OLD_PLATE_PATTERN = /\b[A-Z]{3}-?\d[A-Z0-9]\d{2}\b/;
+const MERCOSUL_OR_OLD_PLATE_PATTERN = /\b[A-Z]{3}-?\d[A-Z0-9]\d{2}\b/i;
 
 /**
  * LGPD Public-by-Design guard for AgentCard metadata.

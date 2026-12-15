@@ -66,6 +66,7 @@ import {
   buildClearSessionCookieHeader,
   buildReviewerSessionCookieHeader,
   buildSessionCookieHeader,
+  normalizeBrazilLicensePlate,
   type AuthenticatedDriver,
 } from "./driver-auth.js";
 import { DEFAULT_LANDMARKS, parseNaturalRideIntentAsync } from "./intent-parser.js";
@@ -90,7 +91,10 @@ import {
 import {
   createEmailAlertNotifierFromEnv,
   formatBookingConfirmedDriverEmail,
+  formatKycDecisionDriverEmail,
+  formatKycSubmittedReviewerEmail,
   formatOpenRidesDigestEmail,
+  formatPasswordResetEmail,
   formatTestAlertEmail,
   normalizeEmailAddress,
   type EmailAlertNotifierPort,
@@ -166,6 +170,8 @@ export interface PilotGatewayOptions {
   legalOperatorName?: string;
   /** Optional privacy/DPO contact email displayed on /termos and /privacidade */
   legalContactEmail?: string;
+  /** Optional operator email notified when a driver finishes uploading CNH+EAR + CRLV for review */
+  reviewerAlertEmail?: string;
   /** Legal forum description displayed on /termos and /privacidade */
   legalForum?: string;
 }
@@ -360,8 +366,29 @@ export async function startPilotGateway(
   const telemetryPingRateLimiter = new SlidingWindowRateLimiter(60, 60_000);
   const a2aProxyRateLimiter = new SlidingWindowRateLimiter(120, 60_000);
   const financeApiKeyRateLimiter = new SlidingWindowRateLimiter(20, 15 * 60_000);
+  const kycUploadRateLimiter = new SlidingWindowRateLimiter(15, 15 * 60_000);
+  const forgotPasswordRateLimiter = new SlidingWindowRateLimiter(5, 15 * 60_000);
+  const publicGeocodeRateLimiter = new SlidingWindowRateLimiter(60, 60_000);
+  const publicRouteRateLimiter = new SlidingWindowRateLimiter(60, 60_000);
+  const publicQuoteRateLimiter = new SlidingWindowRateLimiter(30, 60_000);
+  const publicConfirmRateLimiter = new SlidingWindowRateLimiter(20, 60_000);
   const getClientIp = (req: express.Request): string => {
     return req.ip || req.socket.remoteAddress || "unknown";
+  };
+  const safeWriteSse = (
+    clientRes: express.Response,
+    payload: string,
+    onDead?: () => void,
+  ): void => {
+    if (clientRes.writableEnded || clientRes.destroyed) {
+      onDead?.();
+      return;
+    }
+    try {
+      clientRes.write(payload);
+    } catch {
+      onDead?.();
+    }
   };
   const geocoder: GeocodingPort = options.geocoder ?? new OsmBrazilGeocoder();
   const routingPort = new OsrmRoutingAdapter({
@@ -374,8 +401,8 @@ export async function startPilotGateway(
     const targets = driverAlertClients.get(ev.agentId);
     if (!targets || targets.size === 0) return;
     const payload = `data: ${JSON.stringify(ev)}\n\n`;
-    for (const res of targets) {
-      res.write(payload);
+    for (const res of [...targets]) {
+      safeWriteSse(res, payload, () => targets.delete(res));
     }
   };
 
@@ -594,7 +621,7 @@ export async function startPilotGateway(
   }, options.directoryRefreshIntervalMs ?? 180_000);
   directoryRefreshTimer.unref();
 
-  const enforceAllApprovedCnhValidity = async (nowMs: number = Date.now()): Promise<void> => {
+  const enforceAllApprovedCnhValidity = async (nowMs: number = nowFn().getTime()): Promise<void> => {
     if (!requireKyc) return;
     // PERF-01 fix: indexed lookup of ONLY expired APPROVED rows instead of scanning every account!
     const expiredDriverIds = auth.listExpiredApprovedDriverIds(nowMs);
@@ -778,6 +805,14 @@ export async function startPilotGateway(
   const legalContactEmail = rawLegalContactEmail
     ? normalizeEmailAddress(rawLegalContactEmail)
     : null;
+  const rawReviewerAlertEmail = (
+    options.reviewerAlertEmail ??
+    process.env.OPENRIDE_REVIEWER_ALERT_EMAIL ??
+    ""
+  ).trim();
+  const reviewerAlertEmail =
+    (rawReviewerAlertEmail ? normalizeEmailAddress(rawReviewerAlertEmail) : null) ??
+    legalContactEmail;
   const legalForum =
     (options.legalForum ?? process.env.OPENRIDE_LEGAL_FORUM ?? "").trim() ||
     "Foro do domicílio do consumidor (quando aplicável, Art. 101, I, CDC) ou foro competente conforme a legislação brasileira.";
@@ -836,6 +871,7 @@ export async function startPilotGateway(
           nowMs,
         },
         alertRadiusKm: pref.alertRadiusKm,
+        driverId,
       },
       nowMs,
     );
@@ -948,7 +984,7 @@ export async function startPilotGateway(
 
       const nowMs = nowFn().getTime();
       const nowIso = new Date(nowMs).toISOString();
-      const openRequests = openRideBoard.listOpenRequests(nowIso);
+      const openRequests = openRideBoard.listOpenRequestsForDriver(driverId, nowIso);
       if (openRequests.length === 0) return;
 
       await dispatchOpenRidesDigestForDriver({
@@ -1110,8 +1146,11 @@ export async function startPilotGateway(
     const targets = openRequestStreamClients.get(requestId);
     if (!targets || targets.size === 0) return;
     const msg = `data: ${JSON.stringify(payload)}\n\n`;
-    for (const clientRes of targets) {
-      clientRes.write(msg);
+    for (const clientRes of [...targets]) {
+      safeWriteSse(clientRes, msg, () => {
+        targets.delete(clientRes);
+        if (targets.size === 0) openRequestStreamClients.delete(requestId);
+      });
     }
   };
 
@@ -1129,8 +1168,8 @@ export async function startPilotGateway(
         summary,
         data,
       })}\n\n`;
-      for (const clientRes of targets) {
-        clientRes.write(msg);
+      for (const clientRes of [...targets]) {
+        safeWriteSse(clientRes, msg, () => targets.delete(clientRes));
       }
     }
   };
@@ -1230,10 +1269,13 @@ export async function startPilotGateway(
     const settlement = srv.ledger.getBookingSettlement(driverId, bookingId);
     const tracking = srv.ledger.getBookingTracking(driverId, bookingId);
     if (!slot && !settlement && !tracking) return null;
+    const vehicle = auth.getVehicleInfo(driverId);
+    const hasVehicle = Boolean(vehicle.model || vehicle.color || vehicle.plate);
     return {
       bookingId,
       driverId,
       driverDisplayName: srv.policy.displayName,
+      driverVehicle: hasVehicle ? vehicle : undefined,
       liveStatus:
         tracking?.liveStatus ??
         (settlement?.rideStatus === "COMPLETED"
@@ -1273,8 +1315,11 @@ export async function startPilotGateway(
     const snap = buildBookingTrackingSnapshot(driverId, bookingId);
     if (!snap) return;
     const payload = `data: ${JSON.stringify(snap)}\n\n`;
-    for (const res of targets) {
-      res.write(payload);
+    for (const res of [...targets]) {
+      safeWriteSse(res, payload, () => {
+        targets.delete(res);
+        if (targets.size === 0) bookingTrackingClients.delete(key);
+      });
     }
   };
 
@@ -1283,8 +1328,8 @@ export async function startPilotGateway(
   const broadcastTelemetrySnapshot = () => {
     if (telemetrySseClients.size === 0) return;
     const payload = `data: ${JSON.stringify({ mode, ...telemetry.getSnapshot() })}\n\n`;
-    for (const res of telemetrySseClients) {
-      res.write(payload);
+    for (const res of [...telemetrySseClients]) {
+      safeWriteSse(res, payload, () => telemetrySseClients.delete(res));
     }
   };
   const telemetryBroadcastTimer = setInterval(broadcastTelemetrySnapshot, 1000);
@@ -1373,7 +1418,13 @@ export async function startPilotGateway(
 
   app.use(express.json({ limit: "8mb" }));
   const publicDir = path.resolve(import.meta.dirname, "../public");
-  app.use("/assets", express.static(publicDir));
+  // Prevent serving raw *.html pages under /assets (ensures /admin/verificacao X-Robots-Tag cannot be bypassed)
+  app.use("/assets", (req, res, next) => {
+    if (/\.html?$/i.test(req.path)) {
+      return res.status(404).end();
+    }
+    return next();
+  }, express.static(publicDir));
 
   // Serve Leaflet locally from node_modules
   const leafletDistDir = path.join(path.dirname(require.resolve("leaflet/package.json")), "dist");
@@ -1755,12 +1806,52 @@ export async function startPilotGateway(
             "É obrigatório ler e aceitar os Termos de Uso e a Política de Privacidade (LGPD) para criar sua conta de motorista.",
         });
       }
+      if (input.hasEarDeclaration !== true) {
+        return res.status(400).json({
+          code: "EAR_DECLARATION_REQUIRED",
+          error:
+            "É obrigatório declarar que sua CNH possui a observação EAR (Exerce Atividade Remunerada) conforme Lei 13.640/2018.",
+        });
+      }
+      const cleanPix = input.pixKey?.trim() ?? "";
+      if (cleanPix.length > 0) {
+        try {
+          generatePixBrCode({
+            pixKey: cleanPix,
+            merchantName: input.displayName || "OPENRIDE",
+            merchantCity: input.city || "SAO PAULO",
+            amountCents: 1000,
+            txid: "OPENRIDECHECK",
+          });
+        } catch (pixErr) {
+          return res.status(422).json({
+            code: "INVALID_PIX_KEY",
+            error:
+              pixErr instanceof Error
+                ? `Chave Pix incompatível com o padrão EMV BR Code: ${pixErr.message}`
+                : "Chave Pix inválida.",
+          });
+        }
+      }
+      let normalizedPlate: string | undefined;
+      if (input.vehiclePlate && input.vehiclePlate.trim().length > 0) {
+        normalizedPlate = normalizeBrazilLicensePlate(input.vehiclePlate);
+        if (!normalizedPlate) {
+          return res.status(422).json({
+            code: "INVALID_LICENSE_PLATE",
+            error: "Placa do veículo inválida. Informe padrão Mercosul (ex.: ABC1D23) ou antigo (ex.: ABC-1234).",
+          });
+        }
+      }
       const account = auth.createAccount({
         email: input.email,
         password: input.password,
         displayName: input.displayName,
         city: input.city,
-        pixKey: input.pixKey,
+        pixKey: cleanPix || undefined,
+        vehicleModel: input.vehicleModel,
+        vehicleColor: input.vehicleColor,
+        vehiclePlate: normalizedPlate,
         termsVersion: input.termsVersion?.trim() || CURRENT_TERMS_VERSION,
         termsAcceptedAtIso: nowFn().toISOString(),
       });
@@ -1842,9 +1933,9 @@ export async function startPilotGateway(
           email: account.email,
           city: account.city,
           bookingUrl: `/book/${account.driverId}`,
-          publicBookingUrl: `${getPublicBaseUrl()}/book/${encodeURIComponent(account.driverId)}`,
+          publicBookingUrl: `${getPublicBaseUrl(req)}/book/${encodeURIComponent(account.driverId)}`,
           a2aAgentCardUrl: runningSrv ? `${runningSrv.url}/.well-known/agent-card.json` : undefined,
-          a2aCardPublicUrl: `${getPublicBaseUrl()}/a2a/${encodeURIComponent(account.driverId)}/.well-known/agent-card.json`,
+          a2aCardPublicUrl: `${getPublicBaseUrl(req)}/a2a/${encodeURIComponent(account.driverId)}/.well-known/agent-card.json`,
         },
       });
     } catch (err) {
@@ -1900,6 +1991,138 @@ export async function startPilotGateway(
       return res.status(401).json({ authenticated: false, mode });
     }
     return res.json({ authenticated: true, mode, driver: session });
+  });
+
+  app.post("/api/auth/forgot-password", async (req, res) => {
+    const rawEmail = String(req.body?.email ?? "").trim();
+    const normEmail = normalizeEmailAddress(rawEmail);
+    const rateKey = `forgot:${getClientIp(req)}:${normEmail ?? "invalid"}`;
+    const rate = forgotPasswordRateLimiter.check(rateKey);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas solicitações de redefinição. Aguarde ${Math.ceil(rate.retryAfterSeconds / 60)} minuto(s).`,
+      });
+    }
+    forgotPasswordRateLimiter.recordFailure(rateKey);
+
+    if (!normEmail) {
+      return res.status(400).json({ error: "Informe um endereço de e-mail válido." });
+    }
+
+    const emailDeliveryConfigured = emailAlertNotifier.providerName !== "disabled";
+    const genericMessage = emailDeliveryConfigured
+      ? "Se existir uma conta cadastrada com este e-mail, enviamos um link de redefinição válido por 15 minutos."
+      : "O envio automático de e-mail não está configurado neste servidor no momento. Entre em contato com o operador do piloto para redefinir seu acesso.";
+
+    const acc = auth.findAccountByEmail(normEmail);
+    if (acc && emailDeliveryConfigured) {
+      const { rawToken } = auth.createPasswordResetToken(acc.driverId, 900, nowFn().getTime());
+      const resetUrl = `${getPublicBaseUrl(req)}/meu-painel?resetToken=${encodeURIComponent(rawToken)}`;
+      const mail = formatPasswordResetEmail({
+        displayName: acc.displayName,
+        resetUrl,
+        expiresMinutes: 15,
+      });
+      void emailAlertNotifier
+        .sendEmailAlert({
+          toEmail: acc.email,
+          subject: mail.subject,
+          text: mail.text,
+          html: mail.html,
+        })
+        .catch(() => {});
+    }
+
+    return res.json({
+      ok: true,
+      emailDeliveryConfigured,
+      message: genericMessage,
+    });
+  });
+
+  app.post("/api/auth/reset-password", (req, res) => {
+    const rateKey = `reset:${getClientIp(req)}`;
+    const rate = forgotPasswordRateLimiter.check(rateKey);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas tentativas de redefinição. Aguarde ${Math.ceil(rate.retryAfterSeconds / 60)} minuto(s).`,
+      });
+    }
+
+    const token = String(req.body?.token ?? "").trim();
+    const newPassword = String(req.body?.newPassword ?? "");
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      return res.status(400).json({
+        error: "A nova senha deve ter entre 8 e 128 caracteres.",
+      });
+    }
+
+    const consumed = auth.consumePasswordResetToken(token, newPassword, nowFn().getTime());
+    if (!consumed.ok) {
+      forgotPasswordRateLimiter.recordFailure(rateKey);
+      return res.status(400).json({ error: consumed.error });
+    }
+    forgotPasswordRateLimiter.reset(rateKey);
+    return res.json({
+      ok: true,
+      message: "Senha redefinida com sucesso! Todas as sessões anteriores foram encerradas. Faça login com a nova senha.",
+    });
+  });
+
+  app.post("/api/me/password", requireOwnDriverSession, (req, res) => {
+    const session = getDriverSession(req);
+    const rateKey = `chpw:${session.driverId}`;
+    const rate = loginRateLimiter.check(rateKey);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas tentativas inválidas. Aguarde ${Math.ceil(rate.retryAfterSeconds / 60)} minuto(s).`,
+      });
+    }
+
+    const currentPassword = String(req.body?.currentPassword ?? "");
+    const newPassword = String(req.body?.newPassword ?? "");
+    if (!auth.verifyDriverPassword(session.driverId, currentPassword)) {
+      loginRateLimiter.recordFailure(rateKey);
+      return res.status(403).json({ error: "Senha atual incorreta." });
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      return res.status(400).json({ error: "A nova senha deve ter entre 8 e 128 caracteres." });
+    }
+    if (newPassword === currentPassword) {
+      return res.status(400).json({ error: "A nova senha deve ser diferente da senha atual." });
+    }
+
+    loginRateLimiter.reset(rateKey);
+    auth.updatePassword(session.driverId, newPassword, true);
+    const freshSession = auth.createSession(session.driverId, true, nowFn().getTime());
+    const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+    res.setHeader(
+      "Set-Cookie",
+      buildSessionCookieHeader(freshSession.rawToken, freshSession.maxAgeSeconds, isHttps),
+    );
+    return res.json({
+      ok: true,
+      message: "Senha alterada com sucesso. Outros dispositivos foram desconectados.",
+    });
+  });
+
+  app.put("/api/me/vehicle", requireOwnDriverSession, (req, res) => {
+    const session = getDriverSession(req);
+    try {
+      const updated = auth.updateVehicleInfo(session.driverId, {
+        model: req.body?.model === undefined ? undefined : (req.body.model === null ? null : String(req.body.model)),
+        color: req.body?.color === undefined ? undefined : (req.body.color === null ? null : String(req.body.color)),
+        plate: req.body?.plate === undefined ? undefined : (req.body.plate === null ? null : String(req.body.plate)),
+      });
+      return res.json({ ok: true, vehicle: updated });
+    } catch (err) {
+      return res.status(422).json({
+        error: err instanceof Error ? err.message : "Dados do veículo inválidos.",
+      });
+    }
   });
 
   // ------------------------------------------------------------------
@@ -2047,6 +2270,8 @@ export async function startPilotGateway(
       ),
       verification,
       verificationDocs: auth.listVerificationDocs(session.driverId, true),
+      missingRequiredKinds: auth.getMissingRequiredKycKinds(session.driverId),
+      vehicle: auth.getVehicleInfo(session.driverId),
       policy,
       activeSlots,
       passengerContactsByBooking: srv
@@ -2312,6 +2537,7 @@ export async function startPilotGateway(
       termsVersion: CURRENT_TERMS_VERSION,
       legalOperatorName,
       account: auth.getAccountPrivacyRecord(session.driverId) ?? null,
+      vehicle: auth.getVehicleInfo(session.driverId),
       policy,
       verification: auth.getVerificationRecord(session.driverId) ?? null,
       verificationDocuments: auth.listVerificationDocs(session.driverId, false),
@@ -2508,11 +2734,22 @@ export async function startPilotGateway(
       agentActive: drivers.has(session.driverId),
       verification,
       activeDocuments: auth.listVerificationDocs(session.driverId, true),
+      missingRequiredKinds: auth.getMissingRequiredKycKinds(session.driverId),
     });
   });
 
   app.post("/api/me/verification/documents", requireOwnDriverSession, (req, res) => {
     const session = getDriverSession(req);
+    const rateKey = `kyc:${session.driverId}`;
+    const rate = kycUploadRateLimiter.check(rateKey);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitos envios de documentos em sequência. Aguarde ${rate.retryAfterSeconds}s.`,
+      });
+    }
+    kycUploadRateLimiter.recordFailure(rateKey);
+
     const kind = String(req.body?.kind ?? "") as KycDocumentKind;
     if (kind !== "cnh_ear" && kind !== "app_insurance" && kind !== "vehicle_crlv") {
       return res.status(400).json({
@@ -2529,24 +2766,63 @@ export async function startPilotGateway(
     const buffer = Buffer.from(cleanB64, "base64");
 
     try {
+      const prevStatus = auth.getVerificationRecord(session.driverId)?.status;
       const stored = kycVault.storeDocument(buffer);
-      const { doc, verification } = auth.attachVerificationDoc({
-        docId: stored.docId,
-        driverId: session.driverId,
-        kind,
-        mimeType: stored.mimeType,
-        byteSize: stored.byteSize,
-        sha256: stored.sha256,
-      });
+      const { doc, verification, replacedDocIds, missingRequiredKinds, readyForReview } =
+        auth.attachVerificationDoc({
+          docId: stored.docId,
+          driverId: session.driverId,
+          kind,
+          mimeType: stored.mimeType,
+          byteSize: stored.byteSize,
+          sha256: stored.sha256,
+        });
+
+      for (const oldDocId of replacedDocIds) {
+        kycVault.purgeDocument(oldDocId);
+      }
 
       onTrace({
-        timestampIso: new Date().toISOString(),
+        timestampIso: nowFn().toISOString(),
         agentId: session.driverId,
         phase: "discovery",
         summary: `Documento KYC '${kind}' enviado ao cofre criptografado AES-256-GCM (status: ${verification.status}).`,
       });
 
-      return res.status(201).json({ ok: true, doc, verification });
+      if (
+        readyForReview &&
+        verification.status === "UNDER_REVIEW" &&
+        prevStatus !== "UNDER_REVIEW" &&
+        reviewerAlertEmail &&
+        emailAlertNotifier.providerName !== "disabled"
+      ) {
+        const uploadedKinds = auth
+          .listVerificationDocs(session.driverId, true)
+          .map((d) => d.kind);
+        const mail = formatKycSubmittedReviewerEmail({
+          driverId: session.driverId,
+          displayName: session.displayName,
+          city: session.city,
+          uploadedKinds,
+          publicBaseUrl: getPublicBaseUrl(req),
+        });
+        void emailAlertNotifier
+          .sendEmailAlert({
+            toEmail: reviewerAlertEmail,
+            subject: mail.subject,
+            text: mail.text,
+            html: mail.html,
+          })
+          .catch(() => {});
+      }
+
+      return res.status(201).json({
+        ok: true,
+        doc,
+        verification,
+        missingRequiredKinds,
+        readyForReview,
+      });
     } catch (err) {
       if (err instanceof KycDocumentValidationError) {
         return res.status(err.statusCode).json({ error: err.message });
@@ -2645,20 +2921,46 @@ export async function startPilotGateway(
     }
 
     const earConfirmed = req.body?.earConfirmed === true;
-    const appInsuranceConfirmed = req.body?.appInsuranceConfirmed !== false;
+    const crlvConfirmed = req.body?.crlvConfirmed === true;
+    const appInsuranceConfirmed = req.body?.appInsuranceConfirmed === true;
     const cnhCategory = req.body?.cnhCategory ? String(req.body.cnhCategory).toUpperCase() : undefined;
     const cnhExpiresAtIso = req.body?.cnhExpiresAtIso
       ? String(req.body.cnhExpiresAtIso).trim()
+      : undefined;
+    const rawCrlvYear = req.body?.crlvExerciseYear;
+    const crlvExerciseYear =
+      rawCrlvYear !== undefined && rawCrlvYear !== null && String(rawCrlvYear).trim() !== ""
+        ? Number(rawCrlvYear)
+        : undefined;
+    const crlvExpiresAtIso = req.body?.crlvExpiresAtIso
+      ? String(req.body.crlvExpiresAtIso).trim()
       : undefined;
     const reviewerNote = req.body?.reviewerNote ? String(req.body.reviewerNote).trim().slice(0, 300) : undefined;
     const verificationMethod = (req.body?.verificationMethod ?? "cdt_vio_manual") as KycVerificationMethod;
 
     const validCategories = new Set(["B", "C", "D", "E", "AB", "AC", "AD", "AE"]);
+    const nowMs = nowFn().getTime();
 
     if (decision === "APPROVED") {
+      const missingDocs = auth.getMissingRequiredKycKinds(driverId);
+      if (missingDocs.length > 0) {
+        const labels = missingDocs.map((k) =>
+          k === "cnh_ear" ? "CNH Digital com EAR" : "CRLV-e (Licenciamento do Veículo)",
+        );
+        return res.status(422).json({
+          code: "MISSING_REQUIRED_KYC_DOCS",
+          missingRequiredKinds: missingDocs,
+          error: `Aprovação bloqueada: faltam documentos obrigatórios no cofre cifrado (${labels.join(" e ")}).`,
+        });
+      }
       if (!earConfirmed) {
         return res.status(422).json({
           error: "Aprovação bloqueada: é obrigatório confirmar a observação EAR na CNH válida.",
+        });
+      }
+      if (!crlvConfirmed) {
+        return res.status(422).json({
+          error: "Aprovação bloqueada: é obrigatório confirmar o CRLV-e (licenciamento em dia) do veículo.",
         });
       }
       if (!cnhCategory || !validCategories.has(cnhCategory)) {
@@ -2667,10 +2969,26 @@ export async function startPilotGateway(
         });
       }
       const expMs = cnhExpiresAtIso ? Date.parse(cnhExpiresAtIso) : Number.NaN;
-      if (!cnhExpiresAtIso || !Number.isFinite(expMs) || expMs <= Date.now()) {
+      if (!cnhExpiresAtIso || !Number.isFinite(expMs) || expMs <= nowMs) {
         return res.status(422).json({
           error: "Informe uma data de validade da CNH estritamente futura (ISO 8601).",
         });
+      }
+      if (
+        crlvExerciseYear !== undefined &&
+        (!Number.isInteger(crlvExerciseYear) || crlvExerciseYear < 2020 || crlvExerciseYear > 2035)
+      ) {
+        return res.status(422).json({
+          error: "Informe um ano de exercício do CRLV válido (entre 2020 e 2035).",
+        });
+      }
+      if (crlvExpiresAtIso) {
+        const crlvExpMs = Date.parse(crlvExpiresAtIso);
+        if (!Number.isFinite(crlvExpMs) || crlvExpMs <= nowMs) {
+          return res.status(422).json({
+            error: "A validade do CRLV (se informada) deve ser uma data futura (ISO 8601).",
+          });
+        }
       }
     } else if (!reviewerNote || reviewerNote.length < 4) {
       return res.status(422).json({
@@ -2682,17 +3000,24 @@ export async function startPilotGateway(
       driverId,
       status: decision,
       earConfirmed: decision === "APPROVED",
+      crlvConfirmed: decision === "APPROVED",
       appInsuranceConfirmed: decision === "APPROVED" ? appInsuranceConfirmed : false,
       cnhCategory: decision === "APPROVED" ? (cnhCategory as CnhCategory) : undefined,
       cnhExpiresAtIso: decision === "APPROVED" ? new Date(cnhExpiresAtIso!).toISOString() : undefined,
+      crlvExerciseYear: decision === "APPROVED" ? crlvExerciseYear : undefined,
+      crlvExpiresAtIso:
+        decision === "APPROVED" && crlvExpiresAtIso
+          ? new Date(crlvExpiresAtIso).toISOString()
+          : undefined,
       verificationMethod,
       reviewerNote:
         reviewerNote ??
-        (decision === "APPROVED" ? "CNH Digital com EAR conferida e validada." : undefined),
+        (decision === "APPROVED" ? "CNH Digital com EAR e CRLV-e do veículo conferidos e validados." : undefined),
+      nowIso: new Date(nowMs).toISOString(),
     });
 
-    // LGPD MINIMIZATION: zero-fill and unlink all uploaded CNH/APP docs immediately upon decision!
-    const purgedDocIds = auth.markDriverDocsPurged(driverId);
+    // LGPD MINIMIZATION: zero-fill and unlink all uploaded CNH/CRLV/APP docs immediately upon decision!
+    const purgedDocIds = auth.markDriverDocsPurged(driverId, new Date(nowMs).toISOString());
     for (const id of purgedDocIds) {
       kycVault.purgeDocument(id);
     }
@@ -2712,13 +3037,36 @@ export async function startPilotGateway(
       void dispatchPendingOpenRidesForDriver(driverId, { ignoreCooldown: true });
 
       onTrace({
-        timestampIso: new Date().toISOString(),
+        timestampIso: new Date(nowMs).toISOString(),
         agentId: driverId,
         phase: "discovery",
-        summary: `Verificação CNH + EAR APROVADA! Agente A2A publicado e ${purgedDocIds.length} documento(s) expurgados (LGPD).`,
+        summary: `Verificação CNH+EAR + CRLV-e APROVADA! Agente A2A publicado e ${purgedDocIds.length} documento(s) expurgados (LGPD).`,
       });
     } else {
       await decommissionDriverAgent(driverId);
+    }
+
+    // Notify driver by email about the KYC decision (best-effort)
+    const accInfo = auth.getAccountPrivacyRecord(driverId);
+    if (accInfo?.email && emailAlertNotifier.providerName !== "disabled") {
+      const pubBase = getPublicBaseUrl(req);
+      const slugOrId = auth.getPublicSlug(driverId) || driverId;
+      const mail = formatKycDecisionDriverEmail({
+        displayName: accInfo.displayName,
+        decision,
+        reviewerNote: verification.reviewerNote,
+        publicBookingUrl:
+          decision === "APPROVED" ? `${pubBase}/book/${encodeURIComponent(slugOrId)}` : undefined,
+        publicBaseUrl: pubBase,
+      });
+      void emailAlertNotifier
+        .sendEmailAlert({
+          toEmail: accInfo.email,
+          subject: mail.subject,
+          text: mail.text,
+          html: mail.html,
+        })
+        .catch(() => {});
     }
 
     const latestVerification = auth.getVerificationRecord(driverId) ?? verification;
@@ -3186,12 +3534,16 @@ export async function startPilotGateway(
     const srv = drivers.get(session.driverId);
     if (!srv) {
       const v = auth.getVerificationRecord(session.driverId);
-      const isExpired = v?.status === "SUSPENDED" && v.cnhExpiresAtIso && Date.parse(v.cnhExpiresAtIso) <= Date.now();
+      const nowMs = nowFn().getTime();
+      const isCnhExpired = v?.status === "SUSPENDED" && Boolean(v.cnhExpiresAtIso && Date.parse(v.cnhExpiresAtIso) <= nowMs);
+      const isCrlvExpired = v?.status === "SUSPENDED" && Boolean(v.crlvExpiresAtIso && Date.parse(v.crlvExpiresAtIso) <= nowMs);
       return res.status(403).json({
-        code: isExpired ? "DRIVER_CNH_EXPIRED" : "DRIVER_NOT_VERIFIED",
-        error: isExpired
-          ? "Sua CNH venceu e o perfil foi suspenso. Reenvie a CNH renovada para ficar online."
-          : "Seu perfil precisa estar aprovado na verificação CNH + EAR antes de ficar online no mapa.",
+        code: isCnhExpired ? "DRIVER_CNH_EXPIRED" : isCrlvExpired ? "DRIVER_CRLV_EXPIRED" : "DRIVER_NOT_VERIFIED",
+        error: isCnhExpired
+          ? "Sua CNH venceu e o perfil foi suspenso. Reenvie a CNH renovada (e CRLV-e em dia) para ficar online."
+          : isCrlvExpired
+            ? "O CRLV-e do seu veículo venceu e o perfil foi suspenso. Reenvie a documentação atualizada para ficar online."
+            : "Seu perfil precisa estar aprovado na verificação CNH + EAR e CRLV-e antes de ficar online no mapa.",
       });
     }
 
@@ -3543,6 +3895,15 @@ export async function startPilotGateway(
   // Public Passenger Discovery, Keyless Brazil Geocoding & AP2 Booking API
   // ------------------------------------------------------------------
   app.get("/api/public/geocode", async (req, res) => {
+    const geoKey = `geo:${getClientIp(req)}`;
+    const geoRate = publicGeocodeRateLimiter.check(geoKey);
+    if (!geoRate.allowed) {
+      res.setHeader("Retry-After", String(geoRate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas buscas de endereço em sequência. Aguarde ${geoRate.retryAfterSeconds}s.`,
+      });
+    }
+    publicGeocodeRateLimiter.recordFailure(geoKey);
     const q = String(req.query.q ?? "").trim();
     if (q.length < 2) {
       return res.json({ places: [] });
@@ -3552,6 +3913,15 @@ export async function startPilotGateway(
   });
 
   app.get("/api/public/route-preview", async (req, res) => {
+    const routeKey = `route:${getClientIp(req)}`;
+    const routeRate = publicRouteRateLimiter.check(routeKey);
+    if (!routeRate.allowed) {
+      res.setHeader("Retry-After", String(routeRate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas consultas de rota em sequência. Aguarde ${routeRate.retryAfterSeconds}s.`,
+      });
+    }
+    publicRouteRateLimiter.recordFailure(routeKey);
     const fromLat = Number(req.query.fromLat);
     const fromLng = Number(req.query.fromLng);
     const toLat = Number(req.query.toLat);
@@ -3781,104 +4151,146 @@ export async function startPilotGateway(
       });
     }
 
-    const settlement = await paymentAdapter.prepareSettlement({
-      bookingId,
-      providerDriverId: srv.driverId,
-      grossFareCents: acceptedFareCents,
-      referralCreditCents: 0,
-      method: "pix_on_pickup",
-    });
-
-    const pixQrSvgDataUri = settlement.pixPayload
-      ? await renderPixQrSvgDataUri(settlement.pixPayload)
-      : undefined;
-    const passengerCancelToken = crypto.randomBytes(32).toString("hex");
-    const cancelTokenHash = crypto.createHash("sha256").update(passengerCancelToken).digest("hex");
-
-    const driverLocForCost = driverLastKnownCoords.get(srv.driverId) ?? srv.policy.baseLocation;
-    const estDeadheadKm = Number(haversineKm(driverLocForCost, r.pickup).toFixed(2));
-    const estOperatingCostCents = Math.round(
-      (r.estimatedDistanceKm + estDeadheadKm) * srv.policy.operatingCostPerKmCents,
-    );
-
-    srv.ledger.upsertBookingSettlement({
-      bookingId,
-      driverId: srv.driverId,
-      passengerId: r.passengerId,
-      paymentMethod: settlement.method,
-      paymentStatus: settlement.status,
-      referenceCode: settlement.referenceCode,
-      grossFareCents: acceptedFareCents,
-      cancelTokenHash,
-      bookedAtIso: nowIso,
-      tripKm: r.estimatedDistanceKm,
-      deadheadKm: estDeadheadKm,
-      estimatedDurationMin: r.estimatedDurationMin,
-      operatingCostCents: estOperatingCostCents,
-      referralCreditCents: 0,
-    });
-
-    const driverLoc = driverLastKnownCoords.get(srv.driverId) ?? srv.policy.baseLocation;
-    srv.ledger.upsertBookingTracking({
-      bookingId,
-      driverId: srv.driverId,
-      liveStatus: "CONFIRMED",
-      pickupLat: r.pickup.lat,
-      pickupLng: r.pickup.lng,
-      pickupLabel: r.pickup.zoneLabel,
-      dropoffLat: r.dropoff.lat,
-      dropoffLng: r.dropoff.lng,
-      dropoffLabel: r.dropoff.zoneLabel,
-      driverLat: driverLoc.lat,
-      driverLng: driverLoc.lng,
-      driverSpeedKmh: 0,
-      updatedAtIso: nowIso,
-    });
-
-    const receipt: RideBookingReceipt = {
-      kind: "openride.booking_receipt",
-      bookingId,
-      idempotencyKey,
-      quoteId,
-      requestId: r.requestId,
-      providerDriverId: srv.driverId,
-      providerDisplayName: srv.policy.displayName,
-      handoffChain: [srv.driverId],
-      passengerId: r.passengerId,
-      scheduledAtIso: r.scheduledAtIso,
-      estimatedEndAtIso: r.estimatedEndAtIso,
-      fareCents: acceptedFareCents,
-      fareBrl: centsToBrl(acceptedFareCents),
-      paymentSettlement: settlement,
-      confirmedAtIso: nowIso,
+    let settlement: Awaited<ReturnType<typeof paymentAdapter.prepareSettlement>>;
+    let pixQrSvgDataUri: string | undefined;
+    let passengerCancelToken: string;
+    let receipt: RideBookingReceipt;
+    let navigationLinks: ReturnType<typeof buildRideNavigationLinks>;
+    let confirmedBooking: {
+      response: RideBookingReceipt;
+      whatsappShareText: string;
+      passengerCancelToken: string;
+      cancellationPolicySummary: string;
+      pixQrSvgDataUri?: string;
+      navigationLinks: ReturnType<typeof buildRideNavigationLinks>;
+      driverVehicle?: { model?: string; color?: string; plate?: string };
     };
+    let finalized: OpenRideRequestPublic | null = null;
 
-    const navigationLinks = buildRideNavigationLinks(r.pickup, r.dropoff);
-    const whatsappShareText = [
-      `Olá! Minha corrida avulsa via OpenRide (${bookingId}) foi aceita por ${srv.policy.displayName} para ${r.scheduledAtIso} — R$ ${centsToBrl(acceptedFareCents).toFixed(2).replace(".", ",")} (Pix direto, 0% taxa).`,
-      `📍 Embarque (Maps): ${navigationLinks.pickupNavigationUrl}`,
-      `🗺️ Rota completa (Maps): ${navigationLinks.fullRouteUrl}`,
-    ].join("\n");
-    const cancellationPolicySummary = formatCancellationPolicySummary(
-      srv.policy.cancellationPolicy,
-      "pix_on_pickup",
-    );
+    try {
+      settlement = await paymentAdapter.prepareSettlement({
+        bookingId,
+        providerDriverId: srv.driverId,
+        grossFareCents: acceptedFareCents,
+        referralCreditCents: 0,
+        method: "pix_on_pickup",
+      });
 
-    const confirmedBooking = {
-      response: receipt,
-      whatsappShareText,
-      passengerCancelToken,
-      cancellationPolicySummary,
-      pixQrSvgDataUri,
-      navigationLinks,
-    };
+      pixQrSvgDataUri = settlement.pixPayload
+        ? await renderPixQrSvgDataUri(settlement.pixPayload)
+        : undefined;
+      passengerCancelToken = crypto.randomBytes(32).toString("hex");
+      const cancelTokenHash = crypto.createHash("sha256").update(passengerCancelToken).digest("hex");
 
-    const finalized = openRideBoard.finalizeClaim(r.requestId, srv.driverId, {
-      bookingId,
-      driverDisplayName: srv.policy.displayName,
-      confirmedBookingPayload: confirmedBooking,
-      nowIso,
-    });
+      const driverLocForCost = driverLastKnownCoords.get(srv.driverId) ?? srv.policy.baseLocation;
+      const estDeadheadKm = Number(haversineKm(driverLocForCost, r.pickup).toFixed(2));
+      const estOperatingCostCents = Math.round(
+        (r.estimatedDistanceKm + estDeadheadKm) * srv.policy.operatingCostPerKmCents,
+      );
+
+      srv.ledger.upsertBookingSettlement({
+        bookingId,
+        driverId: srv.driverId,
+        passengerId: r.passengerId,
+        paymentMethod: settlement.method,
+        paymentStatus: settlement.status,
+        referenceCode: settlement.referenceCode,
+        grossFareCents: acceptedFareCents,
+        cancelTokenHash,
+        bookedAtIso: nowIso,
+        tripKm: r.estimatedDistanceKm,
+        deadheadKm: estDeadheadKm,
+        estimatedDurationMin: r.estimatedDurationMin,
+        operatingCostCents: estOperatingCostCents,
+        referralCreditCents: 0,
+      });
+
+      const driverLoc = driverLastKnownCoords.get(srv.driverId) ?? srv.policy.baseLocation;
+      srv.ledger.upsertBookingTracking({
+        bookingId,
+        driverId: srv.driverId,
+        liveStatus: "CONFIRMED",
+        pickupLat: r.pickup.lat,
+        pickupLng: r.pickup.lng,
+        pickupLabel: r.pickup.zoneLabel,
+        dropoffLat: r.dropoff.lat,
+        dropoffLng: r.dropoff.lng,
+        dropoffLabel: r.dropoff.zoneLabel,
+        driverLat: driverLoc.lat,
+        driverLng: driverLoc.lng,
+        driverSpeedKmh: 0,
+        updatedAtIso: nowIso,
+      });
+
+      receipt = {
+        kind: "openride.booking_receipt",
+        bookingId,
+        idempotencyKey,
+        quoteId,
+        requestId: r.requestId,
+        providerDriverId: srv.driverId,
+        providerDisplayName: srv.policy.displayName,
+        handoffChain: [srv.driverId],
+        passengerId: r.passengerId,
+        scheduledAtIso: r.scheduledAtIso,
+        estimatedEndAtIso: r.estimatedEndAtIso,
+        fareCents: acceptedFareCents,
+        fareBrl: centsToBrl(acceptedFareCents),
+        paymentSettlement: settlement,
+        confirmedAtIso: nowIso,
+      };
+
+      navigationLinks = buildRideNavigationLinks(r.pickup, r.dropoff);
+      const vehicleInfo = auth.getVehicleInfo(srv.driverId);
+      const hasVehicle = Boolean(vehicleInfo.model || vehicleInfo.color || vehicleInfo.plate);
+      const whatsappShareText = [
+        `Olá! Minha corrida avulsa via OpenRide (${bookingId}) foi aceita por ${srv.policy.displayName} para ${r.scheduledAtIso} — R$ ${centsToBrl(acceptedFareCents).toFixed(2).replace(".", ",")} (Pix direto, 0% taxa).`,
+        `📍 Embarque (Maps): ${navigationLinks.pickupNavigationUrl}`,
+        `🗺️ Rota completa (Maps): ${navigationLinks.fullRouteUrl}`,
+      ].join("\n");
+      const cancellationPolicySummary = formatCancellationPolicySummary(
+        srv.policy.cancellationPolicy,
+        "pix_on_pickup",
+      );
+
+      confirmedBooking = {
+        response: receipt,
+        whatsappShareText,
+        passengerCancelToken,
+        cancellationPolicySummary,
+        pixQrSvgDataUri,
+        navigationLinks,
+        driverVehicle: hasVehicle ? vehicleInfo : undefined,
+      };
+
+      finalized = openRideBoard.finalizeClaim(r.requestId, srv.driverId, {
+        bookingId,
+        driverDisplayName: srv.policy.displayName,
+        confirmedBookingPayload: confirmedBooking,
+        nowIso,
+      });
+    } catch (acceptErr) {
+      // Compensating rollback so an open request never stays orphaned in CLAIMED with booking_id = NULL
+      try {
+        srv.ledger.beginBookingCancellation({
+          driverId: srv.driverId,
+          bookingId,
+          actor: "driver",
+          reason: "accept_internal_error_rollback",
+          policy: srv.policy.cancellationPolicy,
+          cancelledAtIso: nowFn().toISOString(),
+        });
+      } catch {
+        // Ignore rollback ledger error if slot wasn't persisted
+      }
+      openRideBoard.revertClaim(r.requestId, srv.driverId, nowFn().toISOString());
+      return res.status(500).json({
+        error:
+          acceptErr instanceof Error
+            ? `Falha ao finalizar aceite da corrida (reaberta automaticamente): ${acceptErr.message}`
+            : "Falha interna ao finalizar aceite da corrida.",
+      });
+    }
 
     broadcastOpenRequestEvent(r.requestId, {
       type: "claimed",
@@ -3996,7 +4408,12 @@ export async function startPilotGateway(
       })}\n\n`,
     );
 
-    if (initial.request.status !== "OPEN" && initial.request.status !== "DECLINED") {
+    // Keep SSE open if CLAIMED is still mid-finalization (!confirmedBooking) so passenger gets the final payload!
+    const isTerminal =
+      initial.request.status === "EXPIRED" ||
+      initial.request.status === "CANCELLED" ||
+      (initial.request.status === "CLAIMED" && Boolean(initial.confirmedBooking));
+    if (isTerminal) {
       res.end();
       return;
     }
@@ -4135,8 +4552,8 @@ export async function startPilotGateway(
               targetDriverId,
             },
           })}\n\n`;
-          for (const clientRes of directTargets) {
-            clientRes.write(directMsg);
+          for (const clientRes of [...directTargets]) {
+            safeWriteSse(clientRes, directMsg, () => directTargets.delete(clientRes));
           }
         }
       } else {
@@ -4254,6 +4671,15 @@ export async function startPilotGateway(
   });
 
   app.post("/api/public/quote", async (req, res) => {
+    const quoteRateKey = `quote:${getClientIp(req)}`;
+    const quoteRate = publicQuoteRateLimiter.check(quoteRateKey);
+    if (!quoteRate.allowed) {
+      res.setHeader("Retry-After", String(quoteRate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas solicitações de cotação em sequência. Aguarde ${quoteRate.retryAfterSeconds}s.`,
+      });
+    }
+    publicQuoteRateLimiter.recordFailure(quoteRateKey);
     try {
       await enforceAllApprovedCnhValidity();
       const rawTargetDriverId = String(req.body?.driverId ?? "").trim();
@@ -4264,14 +4690,24 @@ export async function startPilotGateway(
       if (requireKyc && targetDriverId) {
         const kycRec = auth.getVerificationRecord(targetDriverId);
         if (kycRec && kycRec.status !== "APPROVED") {
-          const isExpired =
+          const nowMs = nowFn().getTime();
+          const isCnhExpired =
             kycRec.status === "SUSPENDED" &&
-            Boolean(kycRec.cnhExpiresAtIso && Date.parse(kycRec.cnhExpiresAtIso) <= Date.now());
+            Boolean(kycRec.cnhExpiresAtIso && Date.parse(kycRec.cnhExpiresAtIso) <= nowMs);
+          const isCrlvExpired =
+            kycRec.status === "SUSPENDED" &&
+            Boolean(kycRec.crlvExpiresAtIso && Date.parse(kycRec.crlvExpiresAtIso) <= nowMs);
           return res.status(403).json({
-            code: isExpired ? "DRIVER_CNH_EXPIRED" : "DRIVER_NOT_VERIFIED",
-            error: isExpired
+            code: isCnhExpired
+              ? "DRIVER_CNH_EXPIRED"
+              : isCrlvExpired
+                ? "DRIVER_CRLV_EXPIRED"
+                : "DRIVER_NOT_VERIFIED",
+            error: isCnhExpired
               ? "Este motorista está temporariamente suspenso por CNH vencida."
-              : "Este motorista ainda não teve a CNH + EAR verificada e aprovada.",
+              : isCrlvExpired
+                ? "Este motorista está temporariamente suspenso por CRLV-e vencido."
+                : "Este motorista ainda não teve a CNH + EAR e CRLV-e verificados e aprovados.",
           });
         }
       }
@@ -4363,6 +4799,15 @@ export async function startPilotGateway(
   });
 
   app.post("/api/public/confirm", async (req, res) => {
+    const confirmRateKey = `confirm:${getClientIp(req)}`;
+    const confirmRate = publicConfirmRateLimiter.check(confirmRateKey);
+    if (!confirmRate.allowed) {
+      res.setHeader("Retry-After", String(confirmRate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas confirmações em sequência. Aguarde ${confirmRate.retryAfterSeconds}s.`,
+      });
+    }
+    publicConfirmRateLimiter.recordFailure(confirmRateKey);
     try {
       pruneRecentOffers();
       const quoteId = String(req.body?.quoteId ?? "");
@@ -4401,8 +4846,26 @@ export async function startPilotGateway(
       );
 
       const targetSrv = drivers.get(offer.providerDriverId);
+      const requestedPaymentMethod =
+        typeof req.body?.paymentMethod === "string" ? req.body.paymentMethod.trim() : undefined;
+      if (
+        targetSrv?.policy.defaultPaymentMode === "pix_api_prepaid" &&
+        requestedPaymentMethod &&
+        requestedPaymentMethod !== "pix_api_prepaid"
+      ) {
+        return res.status(422).json({
+          code: "PAYMENT_MODE_REQUIRED",
+          error:
+            "Este motorista exige Pix antecipado (pix_api_prepaid) para confirmar a reserva.",
+        });
+      }
       const chosenPaymentMethod =
-        req.body?.paymentMethod ?? targetSrv?.policy.defaultPaymentMode ?? "pix_on_pickup";
+        requestedPaymentMethod ?? targetSrv?.policy.defaultPaymentMode ?? "pix_on_pickup";
+      const rawPassengerContact =
+        typeof req.body?.passengerContact === "string"
+          ? req.body.passengerContact.trim().slice(0, 40)
+          : undefined;
+      const passengerContact = rawPassengerContact && rawPassengerContact.length > 0 ? rawPassengerContact : undefined;
 
       const cmd = RideConfirmCommandSchema.parse({
         kind: "openride.confirm_booking",
@@ -4429,8 +4892,13 @@ export async function startPilotGateway(
       let cancellationPolicySummary: string | undefined;
       let pixQrSvgDataUri: string | undefined;
       let navigationLinks: ReturnType<typeof buildRideNavigationLinks> | undefined;
+      let driverVehicle: { model?: string; color?: string; plate?: string } | undefined;
       if (confirmed.response.kind === "openride.booking_receipt") {
         const r = confirmed.response;
+        const vInfo = auth.getVehicleInfo(r.providerDriverId);
+        if (vInfo.model || vInfo.color || vInfo.plate) {
+          driverVehicle = vInfo;
+        }
         if (cached?.pickup) {
           navigationLinks = buildRideNavigationLinks(cached.pickup, cached.dropoff);
         }
@@ -4510,6 +4978,7 @@ export async function startPilotGateway(
               driverId: r.providerDriverId,
               bookingId: r.bookingId,
               passengerName: r.passengerId,
+              passengerContact,
               fareCents: r.fareCents,
               pickup: {
                 lat: cached.pickup.lat,
@@ -4535,6 +5004,7 @@ export async function startPilotGateway(
         cancellationPolicySummary,
         pixQrSvgDataUri,
         navigationLinks,
+        driverVehicle,
       });
     } catch (err) {
       return res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
@@ -4863,12 +5333,14 @@ export async function startPilotGateway(
       },
       getDriverFinanceContext: buildDriverFinanceContext,
       listAllDriverFinanceContexts: () => {
+        // Only inspect accounts that explicitly opted into Cloud Vault so unapproved / Local-First accounts never spawn empty SQLite files on disk!
         const ids = new Set<string>([
           ...drivers.keys(),
           ...auth.listAccounts().map((a) => a.driverId),
         ]);
         const list: DriverFinanceContext[] = [];
         for (const id of ids) {
+          if (!auth.getFinanceCloudSyncEnabled(id)) continue;
           const ctx = buildDriverFinanceContext(id);
           if (ctx) list.push(ctx);
         }

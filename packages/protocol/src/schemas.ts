@@ -35,9 +35,11 @@ export const ServiceAreaSchema = z.object({
 });
 export type ServiceArea = z.infer<typeof ServiceAreaSchema>;
 
+export const SAFE_IDENTIFIER_RE = /^[A-Za-z0-9._:-]{2,64}$/;
+
 export const OpenRideAgentCardMetadataSchema = z.object({
   protocolVersion: z.literal(OPENRIDE_PROTOCOL_VERSION),
-  driverId: z.string().min(2).max(64),
+  driverId: z.string().regex(SAFE_IDENTIFIER_RE, "driverId must contain only safe ASCII identifier characters"),
   displayName: z.string().min(2).max(80),
   serviceArea: ServiceAreaSchema,
   vehicleClass: VehicleClassSchema,
@@ -60,7 +62,7 @@ export const WorkingWindowSchema = z
 export type WorkingWindow = z.infer<typeof WorkingWindowSchema>;
 
 export const TrustedPeerSchema = z.object({
-  agentId: z.string().min(2).max(64),
+  agentId: z.string().regex(SAFE_IDENTIFIER_RE, "agentId must contain only safe ASCII identifier characters"),
   displayName: z.string().min(2).max(80),
   url: z.string().url(),
   /** Referral credit in integer cents agreed bilaterally when handing off a confirmed ride */
@@ -93,7 +95,7 @@ export const CancellationPolicySchema = z.object({
 export type CancellationPolicy = z.infer<typeof CancellationPolicySchema>;
 
 export const DriverPolicySchema = z.object({
-  driverId: z.string().min(2).max(64),
+  driverId: z.string().regex(SAFE_IDENTIFIER_RE, "driverId must contain only safe ASCII identifier characters"),
   displayName: z.string().min(2).max(80),
   vehicleClass: VehicleClassSchema,
   serviceArea: ServiceAreaSchema,
@@ -149,7 +151,7 @@ export const RideHandoffRequestSchema = z.object({
   maxHops: z.number().int().min(1).max(3),
   visitedAgentIds: z.array(z.string().min(2)).min(1),
   deadlineIso: z.string().datetime({ offset: true }),
-  referralCreditCents: z.number().int().min(0),
+  referralCreditCents: z.number().int().min(0).max(10_000),
   rideRequest: RideQuoteRequestSchema,
 });
 export type RideHandoffRequest = z.infer<typeof RideHandoffRequestSchema>;

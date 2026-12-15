@@ -77,6 +77,14 @@ export function calculateCancellationRefund(input: {
   const startMs = Date.parse(input.scheduledAtIso);
   const endMs = Date.parse(input.estimatedEndAtIso);
 
+  if (!Number.isFinite(nowMs)) {
+    return {
+      allowed: false,
+      code: "RIDE_ALREADY_STARTED",
+      reason: "Carimbo de data/hora do cancelamento inválido.",
+    };
+  }
+
   if (input.actor === "passenger") {
     if (Number.isFinite(endMs) && nowMs >= endMs) {
       return {

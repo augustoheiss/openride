@@ -425,7 +425,11 @@ export class OpenRideBoardService {
       this.db.exec("COMMIT;");
       return result;
     } catch (err) {
-      this.db.exec("ROLLBACK;");
+      try {
+        this.db.exec("ROLLBACK;");
+      } catch {
+        // SQLite may have already rolled back
+      }
       throw err;
     }
   }
@@ -435,9 +439,26 @@ export class OpenRideBoardService {
       .prepare(
         `UPDATE open_ride_requests
          SET status = 'EXPIRED', updated_at_iso = ?
-         WHERE status = 'OPEN' AND expires_at_iso <= ?`,
+         WHERE status IN ('OPEN', 'DECLINED') AND expires_at_iso <= ?`,
       )
       .run(nowIso, nowIso);
+    // Reap orphaned half-claims (process crashed or settlement threw between beginClaim and finalizeClaim)
+    const staleClaimCutoffIso = new Date(Date.parse(nowIso) - 60_000).toISOString();
+    this.db
+      .prepare(
+        `UPDATE open_ride_requests
+         SET status = 'OPEN',
+             claimed_by_driver_id = NULL,
+             claimed_by_display_name = NULL,
+             claimed_fare_cents = NULL,
+             booking_id = NULL,
+             claimed_payload_json = NULL,
+             updated_at_iso = ?
+         WHERE status = 'CLAIMED'
+           AND booking_id IS NULL
+           AND updated_at_iso <= ?`,
+      )
+      .run(nowIso, staleClaimCutoffIso);
   }
 
   createRequest(
@@ -827,6 +848,14 @@ export class OpenRideBoardService {
           reason: `Este pedido não pode ser reaberto (${row.status}).`,
         };
       }
+      const schedMs = Date.parse(row.scheduled_at_iso);
+      if (!Number.isFinite(schedMs) || schedMs < nowMs - 10 * 60_000) {
+        return {
+          ok: false,
+          code: "ALREADY_CLOSED",
+          reason: "O horário agendado desta proposta já passou e não pode ser reaberto no mural.",
+        };
+      }
 
       const currentExpMs = Date.parse(row.expires_at_iso);
       const nextExpIso = new Date(Math.max(currentExpMs, nowMs + 30 * 60_000)).toISOString();
@@ -957,11 +986,22 @@ export class OpenRideBoardService {
   }): boolean {
     const channel: AlertDeliveryChannel = input.channel ?? "whatsapp";
     const sentAtIso = input.nowIso ?? new Date().toISOString();
+    const stalePendingIso = new Date(Date.parse(sentAtIso) - 120_000).toISOString();
     const res = this.db
       .prepare(
-        `INSERT OR IGNORE INTO open_request_alert_log (
+        `INSERT INTO open_request_alert_log (
            request_id, driver_id, channel, anchor_source, distance_km, provider, delivery_status, sent_at_iso
-         ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
+         ON CONFLICT(request_id, driver_id, channel) DO UPDATE SET
+           anchor_source = excluded.anchor_source,
+           distance_km = excluded.distance_km,
+           provider = excluded.provider,
+           delivery_status = 'pending',
+           external_id = NULL,
+           error_message = NULL,
+           sent_at_iso = excluded.sent_at_iso
+         WHERE delivery_status IN ('failed', 'skipped_disabled')
+            OR (delivery_status = 'pending' AND sent_at_iso <= ?)`,
       )
       .run(
         input.requestId,
@@ -971,6 +1011,7 @@ export class OpenRideBoardService {
         input.distanceKm,
         input.provider,
         sentAtIso,
+        stalePendingIso,
       );
     return Number(res.changes) > 0;
   }
@@ -985,6 +1026,10 @@ export class OpenRideBoardService {
     nowIso?: string;
   }): void {
     const channel: AlertDeliveryChannel = input.channel ?? "whatsapp";
+    const safeError =
+      input.errorMessage !== undefined && input.errorMessage !== null
+        ? String(input.errorMessage).slice(0, 240)
+        : null;
     this.db
       .prepare(
         `UPDATE open_request_alert_log
@@ -994,7 +1039,7 @@ export class OpenRideBoardService {
       .run(
         input.deliveryStatus,
         input.externalId ?? null,
-        input.errorMessage ? input.errorMessage.slice(0, 240) : null,
+        safeError,
         input.nowIso ?? new Date().toISOString(),
         input.requestId,
         input.driverId,

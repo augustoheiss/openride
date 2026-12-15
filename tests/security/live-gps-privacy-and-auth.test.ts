@@ -103,7 +103,17 @@ describe("Onda 6 — GPS Ao Vivo Autenticado, Sincronização de Corrida Ativa &
     expect(spoofJson.vehicle.bookableDriverId).toBeUndefined();
     gw.telemetry.removeVehicle("spoof-attempt-01");
 
-    // 5. Approve driver via reviewer console
+    // 5. Upload mandatory CNH+EAR & CRLV-e docs and approve driver via reviewer console
+    const syntheticPdfB64 = Buffer.from("%PDF-1.4\n1 0 obj\n(GPS_TEST_DOC)\nendobj\n%%EOF", "utf-8").toString("base64");
+    for (const kind of ["cnh_ear", "vehicle_crlv"] as const) {
+      const up = await fetch(`${gw.url}/api/me/verification/documents`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: driverCookie },
+        body: JSON.stringify({ kind, dataBase64: syntheticPdfB64 }),
+      });
+      expect(up.status).toBe(201);
+    }
+
     const revLogin = await fetch(`${gw.url}/api/admin/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -118,6 +128,7 @@ describe("Onda 6 — GPS Ao Vivo Autenticado, Sincronização de Corrida Ativa &
       body: JSON.stringify({
         decision: "APPROVED",
         earConfirmed: true,
+        crlvConfirmed: true,
         appInsuranceConfirmed: true,
         cnhCategory: "B",
         cnhExpiresAtIso: "2029-12-31T23:59:59Z",

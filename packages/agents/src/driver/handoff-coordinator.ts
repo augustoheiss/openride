@@ -257,6 +257,7 @@ export class HandoffCoordinator {
     const timedFetch: typeof fetch = (input, init) =>
       fetch(input, {
         ...init,
+        redirect: "error",
         signal: init?.signal
           ? AbortSignal.any([init.signal, deadlineSignal])
           : deadlineSignal,
@@ -297,6 +298,20 @@ export class HandoffCoordinator {
 
     const data = extractDataPayloadFromTaskOrMessage(result);
     const parsedOffer = RideQuoteOfferSchema.safeParse(data);
-    return parsedOffer.success ? parsedOffer.data : null;
+    if (!parsedOffer.success) return null;
+    const offer = parsedOffer.data;
+    const visited = new Set(handoffPayload.visitedAgentIds);
+    const expMs = Date.parse(offer.expiresAtIso);
+    if (
+      offer.requestId !== handoffPayload.rideRequest.requestId ||
+      visited.has(offer.providerDriverId) ||
+      !Number.isFinite(expMs) ||
+      expMs <= Date.now() ||
+      (handoffPayload.rideRequest.maxBudgetCents !== undefined &&
+        offer.fareCents > handoffPayload.rideRequest.maxBudgetCents)
+    ) {
+      return null;
+    }
+    return offer;
   }
 }

@@ -80,6 +80,7 @@ export interface DriverAgentExecutorOptions {
 
 export class DriverAgentExecutor implements AgentExecutor {
   private static readonly MAX_RECEIPTS_CACHE = 1000;
+  private static readonly MAX_QUOTES_CACHE = 2000;
   private readonly quotes = new Map<string, StoredQuote>();
   private readonly receiptsByIdempotency = new Map<string, RideBookingReceipt>();
 
@@ -91,6 +92,11 @@ export class DriverAgentExecutor implements AgentExecutor {
       if (Date.parse(stored.offer.expiresAtIso) < expiredCutoffMs) {
         this.quotes.delete(quoteId);
       }
+    }
+    while (this.quotes.size > DriverAgentExecutor.MAX_QUOTES_CACHE) {
+      const oldestQuoteKey = this.quotes.keys().next().value;
+      if (oldestQuoteKey === undefined) break;
+      this.quotes.delete(oldestQuoteKey);
     }
     while (this.receiptsByIdempotency.size > DriverAgentExecutor.MAX_RECEIPTS_CACHE) {
       const oldestKey = this.receiptsByIdempotency.keys().next().value;
@@ -567,18 +573,24 @@ export class DriverAgentExecutor implements AgentExecutor {
     ctx: RequestContext,
     eventBus: ExecutionEventBus,
   ): Promise<void> {
-    // Peer JWT Authentication Gate
-    if (this.opts.requirePeerAuthForHandoff && !ctx.context.user?.isAuthenticated) {
-      this.publishRejection(ctx, eventBus, {
-        kind: "openride.rejection",
-        requestId: handoff.rideRequest.requestId,
-        providerDriverId: this.opts.policy.driverId,
-        code: "UNAUTHORIZED_PEER",
-        reason: "Handoff requires a valid closed-network peer Bearer JWT",
-        attemptedHandoffPeers: [],
-        llmTokensUsed: 0,
-      });
-      return;
+    // Peer JWT Authentication + Scope Gate
+    if (this.opts.requirePeerAuthForHandoff) {
+      const peerUser = ctx.context.user as
+        | { isAuthenticated?: boolean; userName?: string; scopes?: string[] }
+        | undefined;
+      const peerScopes = Array.isArray(peerUser?.scopes) ? peerUser.scopes : [];
+      if (!peerUser?.isAuthenticated || !peerScopes.includes("openride:handoff")) {
+        this.publishRejection(ctx, eventBus, {
+          kind: "openride.rejection",
+          requestId: handoff.rideRequest.requestId,
+          providerDriverId: this.opts.policy.driverId,
+          code: "UNAUTHORIZED_PEER",
+          reason: "Handoff requires a valid closed-network peer Bearer JWT with 'openride:handoff' scope",
+          attemptedHandoffPeers: [],
+          llmTokensUsed: 0,
+        });
+        return;
+      }
     }
 
     const validation = validateIncomingHandoff(handoff, this.opts.policy.driverId);
@@ -706,6 +718,7 @@ export class DriverAgentExecutor implements AgentExecutor {
           dropoffZone: stored.request.dropoff.zoneLabel,
           tripKm: stored.route.tripKm,
           deadheadKm: stored.route.deadheadKm,
+          extraWaitMinutes: counter.extraWaitMinutes,
           referralCreditCents: stored.referralCreditCents,
         },
         this.opts.policy,
@@ -735,10 +748,37 @@ export class DriverAgentExecutor implements AgentExecutor {
       return;
     }
 
+    const extendedEndAtIso =
+      counter.extraWaitMinutes > 0
+        ? new Date(
+            Date.parse(stored.offer.estimatedEndAtIso) + counter.extraWaitMinutes * 60_000,
+          ).toISOString()
+        : stored.offer.estimatedEndAtIso;
+
+    if (counter.extraWaitMinutes > 0) {
+      const avail = await this.opts.mcpToolkit.checkAvailability({
+        startAtIso: stored.offer.scheduledAtIso,
+        endAtIso: extendedEndAtIso,
+      });
+      if (!avail.available) {
+        this.publishRejection(ctx, eventBus, {
+          kind: "openride.rejection",
+          requestId: stored.request.requestId,
+          providerDriverId: this.opts.policy.driverId,
+          code: "SLOT_CONFLICT",
+          reason: `Extra wait of ${counter.extraWaitMinutes} min conflicts with another scheduled slot.`,
+          attemptedHandoffPeers: [],
+          llmTokensUsed: proposal.tokensUsed,
+        });
+        return;
+      }
+    }
+
     const updatedOffer: RideQuoteOffer = {
       ...stored.offer,
       fareCents: proposal.proposedFareCents,
       fareBrl: centsToBrl(proposal.proposedFareCents),
+      estimatedEndAtIso: extendedEndAtIso,
       expiresAtIso: new Date(Date.now() + this.opts.policy.quoteTtlSeconds * 1000).toISOString(),
       policyAudit: {
         deterministic: !proposal.llmInvoked,
@@ -942,6 +982,7 @@ export class DriverAgentExecutor implements AgentExecutor {
     });
 
     if (!confirmRes.ok) {
+      await this.opts.mcpToolkit.releaseHold(cmd.quoteId).catch(() => {});
       this.publishRejection(ctx, eventBus, {
         kind: "openride.rejection",
         requestId: stored.request.requestId,
@@ -1081,6 +1122,25 @@ export class DriverAgentExecutor implements AgentExecutor {
     ctx: RequestContext,
     eventBus: ExecutionEventBus,
   ): Promise<void> {
+    // SECURITY INVARIANT: actor="driver" MUST be authenticated as this driver's own agent!
+    if (cmd.actor === "driver") {
+      const user = ctx.context.user as
+        | { isAuthenticated?: boolean; userName?: string; scopes?: string[] }
+        | undefined;
+      if (!user?.isAuthenticated || user.userName !== this.opts.policy.driverId) {
+        this.publishRejection(ctx, eventBus, {
+          kind: "openride.rejection",
+          requestId: cmd.bookingId,
+          providerDriverId: this.opts.policy.driverId,
+          code: "UNAUTHORIZED_PEER",
+          reason: "Cancelamento como motorista via A2A exige autenticação JWT do próprio motorista.",
+          attemptedHandoffPeers: [],
+          llmTokensUsed: 0,
+        });
+        return;
+      }
+    }
+
     const slot = this.opts.ledger.getBookingById(this.opts.policy.driverId, cmd.bookingId);
     if (!slot || (cmd.actor === "passenger" && slot.passengerId !== cmd.passengerId)) {
       this.publishRejection(ctx, eventBus, {
@@ -1122,6 +1182,49 @@ export class DriverAgentExecutor implements AgentExecutor {
       return;
     }
 
+    let finalPaymentStatus = began.settlement.paymentStatus;
+    let finalExplanation = began.explanation;
+
+    if (
+      began.needsPixApiRefund &&
+      began.endToEndId &&
+      began.refundId &&
+      began.refundCents > 0 &&
+      typeof this.opts.paymentPort.refundPixPayment === "function"
+    ) {
+      const refundRes = await this.opts.paymentPort.refundPixPayment({
+        providerDriverId: this.opts.policy.driverId,
+        bookingId: cmd.bookingId,
+        endToEndId: began.endToEndId,
+        refundId: began.refundId,
+        amountCents: began.refundCents,
+        reason: cmd.reason,
+      });
+      if (refundRes.ok) {
+        finalPaymentStatus = "refunded";
+        this.opts.ledger.completeBookingRefund({
+          driverId: this.opts.policy.driverId,
+          bookingId: cmd.bookingId,
+          status: "refunded",
+          refundId: began.refundId,
+          refundedCents: began.refundCents,
+          note: `Estorno Pix BCB confirmado (${refundRes.providerReference}).`,
+        });
+        finalExplanation = `${began.explanation} Estorno Pix automático concluído (${refundRes.providerReference}).`;
+      } else {
+        finalPaymentStatus = "refund_pending";
+        this.opts.ledger.completeBookingRefund({
+          driverId: this.opts.policy.driverId,
+          bookingId: cmd.bookingId,
+          status: "refund_pending",
+          refundId: began.refundId,
+          refundedCents: began.refundCents,
+          note: refundRes.reason,
+        });
+        finalExplanation = `${began.explanation} Atenção: estorno ficou PENDENTE (${refundRes.reason}).`;
+      }
+    }
+
     const receipt: RideCancellationReceipt = {
       kind: "openride.cancellation_receipt",
       bookingId: cmd.bookingId,
@@ -1129,14 +1232,14 @@ export class DriverAgentExecutor implements AgentExecutor {
       cancelledBy: cmd.actor,
       cancelledAtIso: began.settlement.cancelledAtIso ?? new Date().toISOString(),
       reason: cmd.reason,
-      paymentStatus: began.settlement.paymentStatus,
+      paymentStatus: finalPaymentStatus,
       refundRequired: began.needsPixApiRefund,
       refundAmountCents: began.refundCents,
       retainedAmountCents: began.retainedCents,
       refundPercent: began.refundPercent,
       refundId: began.refundId,
       endToEndId: began.endToEndId,
-      explanation: began.explanation,
+      explanation: finalExplanation,
     };
 
     eventBus.publish(

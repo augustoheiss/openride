@@ -155,7 +155,17 @@ describe("Onda 8.3 — Digest Unificado por Raio & Aviso Retroativo de Viagens A
     await new Promise((r) => setTimeout(r, 80));
     expect(emailNotifier.sent.length).toBe(0);
 
-    // 3. Reviewer approves Driver 1 -> MUST send EXACTLY 1 combined digest email with Ride A + Ride B (NOT Ride Far!)
+    // 3. Upload mandatory CNH+EAR & CRLV-e docs, then reviewer approves Driver 1
+    //    -> MUST send EXACTLY 1 combined digest email with Ride A + Ride B (NOT Ride Far!)
+    const syntheticPdfB64 = Buffer.from("%PDF-1.4\n1 0 obj\n(DIGEST_DOC)\nendobj\n%%EOF", "utf-8").toString("base64");
+    for (const kind of ["cnh_ear", "vehicle_crlv"] as const) {
+      const up = await fetch(`${gw.url}/api/me/verification/documents`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: d1Cookie },
+        body: JSON.stringify({ kind, dataBase64: syntheticPdfB64 }),
+      });
+      expect(up.status).toBe(201);
+    }
     const revLogin = await fetch(`${gw.url}/api/admin/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -168,6 +178,7 @@ describe("Onda 8.3 — Digest Unificado por Raio & Aviso Retroativo de Viagens A
       body: JSON.stringify({
         decision: "APPROVED",
         earConfirmed: true,
+        crlvConfirmed: true,
         appInsuranceConfirmed: true,
         cnhCategory: "B",
         cnhExpiresAtIso: "2029-12-31T23:59:59Z",
@@ -175,10 +186,10 @@ describe("Onda 8.3 — Digest Unificado por Raio & Aviso Retroativo de Viagens A
     });
     expect(approve1.status).toBe(200);
 
-    await waitFor(() => emailNotifier.sent.length >= 1 ? emailNotifier.sent[0] : undefined);
+    const rideDigests = () => emailNotifier.sent.filter((m) => !m.subject.includes("Cadastro Aprovado"));
+    const firstDigest = await waitFor(() => rideDigests()[0]);
     await new Promise((r) => setTimeout(r, 80));
-    expect(emailNotifier.sent.length).toBe(1);
-    const firstDigest = emailNotifier.sent[0]!;
+    expect(rideDigests().length).toBe(1);
     expect(firstDigest.toEmail).toBe("drv1-digest@example.com");
     expect(firstDigest.subject).toContain("2 viagens avulsas");
     expect(firstDigest.text).toContain(rideA);
@@ -207,7 +218,7 @@ describe("Onda 8.3 — Digest Unificado por Raio & Aviso Retroativo de Viagens A
     });
 
     const secondDigest = await waitFor(() =>
-      emailNotifier.sent.find((m, idx) => idx >= 1 && m.toEmail === "drv1-digest@example.com"),
+      rideDigests().find((m, idx) => idx >= 1 && m.toEmail === "drv1-digest@example.com"),
     );
     expect(secondDigest.subject).toContain("3 viagens avulsas");
     expect(secondDigest.text).toContain(rideA);
@@ -284,12 +295,22 @@ describe("Onda 8.3 — Digest Unificado por Raio & Aviso Retroativo de Viagens A
     });
     expect(pref5.status).toBe(200);
 
+    for (const kind of ["cnh_ear", "vehicle_crlv"] as const) {
+      const up2 = await fetch(`${gw.url}/api/me/verification/documents`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: d2Cookie },
+        body: JSON.stringify({ kind, dataBase64: syntheticPdfB64 }),
+      });
+      expect(up2.status).toBe(201);
+    }
+
     const approve2 = await fetch(`${gw.url}/api/admin/verifications/${d2Id}/decision`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Cookie: revCookie },
       body: JSON.stringify({
         decision: "APPROVED",
         earConfirmed: true,
+        crlvConfirmed: true,
         appInsuranceConfirmed: true,
         cnhCategory: "B",
         cnhExpiresAtIso: "2029-12-31T23:59:59Z",
@@ -298,7 +319,7 @@ describe("Onda 8.3 — Digest Unificado por Raio & Aviso Retroativo de Viagens A
     expect(approve2.status).toBe(200);
 
     const d2Initial = await waitFor(() =>
-      emailNotifier.sent.find((m) => m.toEmail === "drv2-digest@example.com"),
+      rideDigests().find((m) => m.toEmail === "drv2-digest@example.com"),
     );
     expect(d2Initial.text).not.toContain(rideMid);
 

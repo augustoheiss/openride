@@ -185,7 +185,18 @@ describe("Onda 8 — Alerta Automático WhatsApp por Raio, Destino Encadeado & L
     await setPrefs(far.cookie, "(11) 99222-0002", 10);
     await setPrefs(unverified.cookie, "(11) 99333-0003", 10);
 
-    // Approve near & far (leave unverified PENDING_DOCUMENTS!)
+    // Upload mandatory CNH+EAR & CRLV-e docs and approve near & far (leave unverified PENDING_DOCUMENTS!)
+    const syntheticPdfB64 = Buffer.from("%PDF-1.4\n1 0 obj\n(WA_DOC)\nendobj\n%%EOF", "utf-8").toString("base64");
+    for (const drv of [near, far]) {
+      for (const kind of ["cnh_ear", "vehicle_crlv"] as const) {
+        const up = await fetch(`${gw.url}/api/me/verification/documents`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: drv.cookie },
+          body: JSON.stringify({ kind, dataBase64: syntheticPdfB64 }),
+        });
+        expect(up.status).toBe(201);
+      }
+    }
     const revLogin = await fetch(`${gw.url}/api/admin/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -199,6 +210,7 @@ describe("Onda 8 — Alerta Automático WhatsApp por Raio, Destino Encadeado & L
         body: JSON.stringify({
           decision: "APPROVED",
           earConfirmed: true,
+          crlvConfirmed: true,
           appInsuranceConfirmed: true,
           cnhCategory: "B",
           cnhExpiresAtIso: "2029-12-31T23:59:59Z",

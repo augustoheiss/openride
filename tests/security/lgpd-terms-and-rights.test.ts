@@ -157,6 +157,17 @@ describe("Onda 8.2 — Termos de Uso, Política LGPD (/termos & /privacidade) & 
     const vaultFilePath = path.join(dataDir, "kyc-vault", `${uploadJson.doc.docId}.enc`);
     expect(fs.existsSync(vaultFilePath)).toBe(true);
 
+    const crlvInitRes = await fetch(`${gw.url}/api/me/verification/documents`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({
+        kind: "vehicle_crlv",
+        mimeType: "image/png",
+        dataBase64: TINY_PNG_BASE64,
+      }),
+    });
+    expect(crlvInitRes.status).toBe(201);
+
     // 5. LGPD Art. 18 export includes versioned consent & excludes password secrets
     const exportRes = await fetch(`${gw.url}/api/me/privacy/export?download=1`, {
       headers: { Cookie: cookie },
@@ -175,7 +186,7 @@ describe("Onda 8.2 — Termos de Uso, Política LGPD (/termos & /privacidade) & 
     expect(exportJson.account.driverId).toBe(driverId);
     expect(exportJson.account.termsVersion).toBe(CURRENT_TERMS_VERSION);
     expect(exportJson.account.termsAcceptedAtIso).toBeTruthy();
-    expect(exportJson.verificationDocuments.length).toBe(1);
+    expect(exportJson.verificationDocuments.length).toBe(2);
 
     // 6. Approve driver, push live GPS, accept an open ride, mark IN_PROGRESS
     const revLogin = await fetch(`${gw.url}/api/admin/auth/login`, {
@@ -190,6 +201,7 @@ describe("Onda 8.2 — Termos de Uso, Política LGPD (/termos & /privacidade) & 
       body: JSON.stringify({
         decision: "APPROVED",
         earConfirmed: true,
+        crlvConfirmed: true,
         appInsuranceConfirmed: true,
         cnhCategory: "B",
         cnhExpiresAtIso: "2029-12-31T23:59:59Z",

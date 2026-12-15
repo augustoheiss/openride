@@ -3,6 +3,8 @@
  * Zero external dependencies, zero gateway fees, 100% compatible with Brazilian banks.
  */
 
+import crypto from "node:crypto";
+
 export interface PixBrCodeInput {
   /** Driver or project Pix key (EVP random key, email, phone +55..., or CNPJ/CPF stored privately outside Git) */
   pixKey: string;
@@ -50,8 +52,17 @@ export function sanitizeEmvAscii(raw: string, maxLen: number): string {
 
 export function sanitizePixTxid(raw?: string): string {
   if (!raw) return "***";
-  const cleaned = raw.replace(/[^A-Za-z0-9]/g, "").slice(0, 25);
-  return cleaned.length > 0 ? cleaned : "***";
+  const cleaned = raw.replace(/[^A-Za-z0-9]/g, "");
+  if (cleaned.length === 0) return "***";
+  if (cleaned.length <= 25) return cleaned;
+  // Deterministic 25-char BCB-compliant txid via SHA-256 so long driverId prefixes never collide
+  const hashSuffix = crypto
+    .createHash("sha256")
+    .update(raw)
+    .digest("hex")
+    .slice(0, 23)
+    .toUpperCase();
+  return `OR${hashSuffix}`;
 }
 
 function tlv(tag: string, value: string): string {
@@ -67,9 +78,16 @@ export function generatePixBrCode(input: PixBrCodeInput): string {
   if (!pixKey) {
     throw new RangeError("pixKey must be a non-empty string");
   }
+  if (!/^[\x21-\x7E]+$/.test(pixKey)) {
+    throw new RangeError("pixKey must contain only printable ASCII characters without spaces");
+  }
   if (input.amountCents !== undefined) {
     if (!Number.isSafeInteger(input.amountCents) || input.amountCents <= 0) {
       throw new RangeError("amountCents must be a positive safe integer");
+    }
+    const formattedAmount = (input.amountCents / 100).toFixed(2);
+    if (formattedAmount.length > 13) {
+      throw new RangeError("amountCents exceeds EMVCo Tag 54 13-character limit");
     }
   }
 

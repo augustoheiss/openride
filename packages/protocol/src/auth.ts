@@ -42,8 +42,13 @@ export class HmacJwtPeerAuth implements PeerAuthPort {
   async verifyToken(token: string): Promise<VerifiedPeer> {
     try {
       const { payload } = await jwtVerify(token, this.secretKey, {
+        algorithms: ["HS256"],
         audience: NETWORK_AUDIENCE,
       });
+
+      if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp)) {
+        throw new UnauthorizedPeerError("Missing required exp claim in peer JWT");
+      }
 
       const agentId = typeof payload.sub === "string" ? payload.sub : "";
       if (!agentId) {

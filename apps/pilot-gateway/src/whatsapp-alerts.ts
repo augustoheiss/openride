@@ -21,19 +21,37 @@ export interface WhatsAppAlertNotifierPort {
  * Accepts "(11) 99999-8888", "11999998888", "+55 11 99999-8888", or international E.164.
  */
 export function normalizeBrazilWhatsAppE164(raw: string): string | null {
-  const digits = raw.replace(/\D/g, "");
+  const trimmed = raw.trim();
+  const digits = trimmed.replace(/\D/g, "");
   if (!digits) return null;
 
+  // Explicit international E.164 (leading "+") MUST be checked first so +1/+33/+34 aren't mangled with "55"!
+  if (trimmed.startsWith("+")) {
+    if (digits.startsWith("55")) {
+      // Handle "+55 011 99999-8888" trunk zero after 55
+      const rest = digits.slice(2).replace(/^0/, "");
+      if (rest.length === 10 || rest.length === 11) {
+        return `55${rest}`;
+      }
+      return null;
+    }
+    if (digits.length >= 10 && digits.length <= 15) {
+      return digits;
+    }
+    return null;
+  }
+
+  // Brazilian local format with trunk zero ("011 99999-8888" or "011 3333-4444")
+  if (digits.startsWith("0") && (digits.length === 11 || digits.length === 12)) {
+    const withoutTrunk = digits.slice(1);
+    return `55${withoutTrunk}`;
+  }
   // Brazilian 10-digit (landline/old) or 11-digit (DDD + 9xxxx-xxxx) without country code
-  if (digits.length === 10 || digits.length === 11) {
+  if ((digits.length === 10 || digits.length === 11) && !digits.startsWith("0")) {
     return `55${digits}`;
   }
   // Brazilian with 55 prefix (12 or 13 digits)
   if ((digits.length === 12 || digits.length === 13) && digits.startsWith("55")) {
-    return digits;
-  }
-  // Other valid E.164 international numbers (10..15 digits with leading +)
-  if (raw.trim().startsWith("+") && digits.length >= 10 && digits.length <= 15) {
     return digits;
   }
   return null;
@@ -186,14 +204,24 @@ export class EvolutionApiWhatsAppNotifier implements WhatsAppAlertNotifierPort {
       });
       const json = (await res.json().catch(() => ({}))) as {
         key?: { id?: string };
-        message?: string;
-        error?: string;
+        message?: unknown;
+        error?: unknown;
+        response?: { message?: unknown };
       };
       if (!res.ok) {
+        const rawErr = json.message ?? json.response?.message ?? json.error;
+        const errText =
+          typeof rawErr === "string"
+            ? rawErr
+            : Array.isArray(rawErr)
+              ? rawErr.map((v) => String(v)).join("; ")
+              : rawErr && typeof rawErr === "object"
+                ? JSON.stringify(rawErr)
+                : `Evolution API HTTP ${res.status}`;
         return {
           ok: false,
           provider: "evolution_api",
-          error: json.message || json.error || `Evolution API HTTP ${res.status}`,
+          error: errText.slice(0, 240),
         };
       }
       return {

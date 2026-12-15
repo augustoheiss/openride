@@ -187,6 +187,29 @@
         </form>
         <div id="authMsg" class="muted" style="margin-top:10px;"></div>
 
+        <details id="forgotPasswordBox" class="dev-box" style="margin-top:12px;">
+          <summary>Esqueci minha senha (redefinir por e-mail)</summary>
+          <form id="forgotPasswordForm" style="margin-top:10px;">
+            <label for="forgotEmailInput">E-mail cadastrado</label>
+            <input id="forgotEmailInput" type="email" required autocomplete="email" placeholder="motorista@example.com" />
+            <button type="submit" class="secondary small">Enviar Link de Redefinição</button>
+          </form>
+          <div id="forgotMsg" class="muted" style="margin-top:8px;"></div>
+        </details>
+
+        <div id="resetPasswordWrap" class="hidden" style="margin-top:14px;padding:14px;border:1px solid var(--accent);border-radius:12px;background:var(--bg-subtle);">
+          <h3 style="margin:0 0 8px;">🔑 Definir Nova Senha</h3>
+          <form id="resetPasswordForm">
+            <input id="resetTokenHidden" type="hidden" />
+            <label for="resetNewPasswordInput">Nova senha (mínimo 8 caracteres)</label>
+            <input id="resetNewPasswordInput" type="password" required minlength="8" autocomplete="new-password" placeholder="••••••••" />
+            <label for="resetConfirmPasswordInput">Confirmar nova senha</label>
+            <input id="resetConfirmPasswordInput" type="password" required minlength="8" autocomplete="new-password" placeholder="••••••••" />
+            <button type="submit" class="green small">Salvar Nova Senha</button>
+          </form>
+          <div id="resetMsg" class="muted" style="margin-top:8px;"></div>
+        </div>
+
         <details id="legacyDemoBox" class="dev-box hidden">
           <summary>Modo Demo: acesso técnico local com Token Administrativo (dev only)</summary>
           <form id="legacyTokenForm" style="margin-top:8px;">
@@ -203,30 +226,49 @@
       <div class="or-tab-panel hidden" id="tab-operacao" role="tabpanel">
         <section class="card card--elevated hidden" id="kycCard">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-            <h2 style="margin:0;">🛡️ Verificação Obrigatória de Motorista (CNH + EAR)</h2>
+            <h2 style="margin:0;">🛡️ Verificação Obrigatória de Motorista (CNH + EAR e CRLV-e)</h2>
             <span class="pill" id="kycStatusPill">Verificando...</span>
           </div>
           <div id="kycStatusDetails" class="muted" style="margin-top:8px;"></div>
 
           <div id="kycUploadWrap" class="hidden" style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--border);">
             <p class="muted" style="margin-top:0;">
-              Envie o <strong>PDF oficial da CNH Digital (CDT)</strong> contendo a observação <strong>EAR</strong> (ou imagem legível até 5 MB). Por segurança LGPD, o arquivo é cifrado em <strong>AES-256-GCM</strong> e <strong>apagado do disco automaticamente</strong> após a validação.
+              Para ativar seu perfil, envie os <strong>2 documentos obrigatórios</strong> (PDF oficial do app <strong>Carteira Digital de Trânsito — CDT</strong> ou imagem legível até 5 MB cada). Por segurança LGPD, cada arquivo é cifrado em <strong>AES-256-GCM</strong> e <strong>apagado do disco automaticamente</strong> após a revisão.
             </p>
-            <div class="grid-2">
-              <div>
-                <label for="kycDocKind">Tipo de documento</label>
-                <select id="kycDocKind">
-                  <option value="cnh_ear">CNH Digital / Foto com EAR (obrigatório)</option>
-                  <option value="app_insurance">Comprovante de Seguro APP (opcional)</option>
-                  <option value="vehicle_crlv">CRLV do Veículo (opcional)</option>
-                </select>
+            <div style="display:grid;gap:10px;">
+              <div style="padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-subtle);">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+                  <strong>1. CNH Digital (CDT) com EAR <span style="color:var(--amber);">(Obrigatório)</span></strong>
+                  <span class="pill demo" id="kycSlotBadge_cnh_ear">Pendente</span>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                  <input id="kycFile_cnh_ear" type="file" accept=".pdf,image/jpeg,image/png" style="flex:1;min-width:200px;margin:0;" />
+                  <button type="button" class="green small" style="margin:0;width:auto;" onclick="uploadKycDocument('cnh_ear')">Enviar CNH + EAR</button>
+                </div>
               </div>
-              <div>
-                <label for="kycFileInput">Arquivo (PDF, JPG ou PNG — máx. 5 MB)</label>
-                <input id="kycFileInput" type="file" accept=".pdf,image/jpeg,image/png" />
+
+              <div style="padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-subtle);">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+                  <strong>2. CRLV-e — Licenciamento do Veículo (CDT) <span style="color:var(--amber);">(Obrigatório)</span></strong>
+                  <span class="pill demo" id="kycSlotBadge_vehicle_crlv">Pendente</span>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                  <input id="kycFile_vehicle_crlv" type="file" accept=".pdf,image/jpeg,image/png" style="flex:1;min-width:200px;margin:0;" />
+                  <button type="button" class="green small" style="margin:0;width:auto;" onclick="uploadKycDocument('vehicle_crlv')">Enviar CRLV-e</button>
+                </div>
+              </div>
+
+              <div style="padding:12px;border:1px solid var(--border);border-radius:10px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+                  <strong>3. Comprovante de Seguro APP <span class="muted">(Opcional / Recomendado)</span></strong>
+                  <span class="pill demo" id="kycSlotBadge_app_insurance">Opcional</span>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                  <input id="kycFile_app_insurance" type="file" accept=".pdf,image/jpeg,image/png" style="flex:1;min-width:200px;margin:0;" />
+                  <button type="button" class="secondary small" style="margin:0;width:auto;" onclick="uploadKycDocument('app_insurance')">Enviar Seguro APP</button>
+                </div>
               </div>
             </div>
-            <button type="button" class="green" onclick="uploadKycDocument()">Enviar Documento para Verificação</button>
             <div id="kycUploadMsg" class="muted" style="margin-top:8px;"></div>
           </div>
         </section>
@@ -728,6 +770,49 @@
           <div id="pixMsg" class="muted" style="margin-top:8px;"></div>
         </section>
 
+        <section class="card hidden" id="vehicleCard">
+          <h2>🚘 Identificação do Veículo (Privada · Exibida Só Após Confirmação)</h2>
+          <p class="muted" style="margin-top:0;font-size:0.84rem;">
+            A placa é cifrada em AES-256-GCM e <strong>nunca</strong> aparece no diretório público ou AgentCard — é revelada apenas ao passageiro com corrida confirmada, para encontrar seu carro no embarque.
+          </p>
+          <div class="grid-3">
+            <div>
+              <label for="meVehicleModel">Modelo</label>
+              <input id="meVehicleModel" maxlength="60" placeholder="Ex.: Corolla XEi" />
+            </div>
+            <div>
+              <label for="meVehicleColor">Cor</label>
+              <input id="meVehicleColor" maxlength="30" placeholder="Ex.: Prata" />
+            </div>
+            <div>
+              <label for="meVehiclePlate">Placa (Mercosul ou antiga)</label>
+              <input id="meVehiclePlate" maxlength="10" placeholder="Ex.: ABC1D23" style="text-transform:uppercase;" />
+            </div>
+          </div>
+          <button type="button" class="green small" onclick="saveVehicleInfo()">Salvar Dados do Veículo</button>
+          <div id="vehicleMsg" class="muted" style="margin-top:8px;"></div>
+        </section>
+
+        <section class="card hidden" id="passwordCard">
+          <h2>🔑 Alterar Senha de Acesso</h2>
+          <div class="grid-3">
+            <div>
+              <label for="currentPasswordInput">Senha atual</label>
+              <input id="currentPasswordInput" type="password" autocomplete="current-password" placeholder="••••••••" />
+            </div>
+            <div>
+              <label for="newPasswordInput">Nova senha (mín. 8 caracteres)</label>
+              <input id="newPasswordInput" type="password" autocomplete="new-password" placeholder="••••••••" />
+            </div>
+            <div>
+              <label for="confirmNewPasswordInput">Confirmar nova senha</label>
+              <input id="confirmNewPasswordInput" type="password" autocomplete="new-password" placeholder="••••••••" />
+            </div>
+          </div>
+          <button type="button" class="secondary small" onclick="changeDriverPassword()">Alterar Senha</button>
+          <div id="passwordMsg" class="muted" style="margin-top:8px;"></div>
+        </section>
+
         <section class="card hidden" id="privacyRightsCard">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
             <h2 style="margin:0;">🔐 Privacidade &amp; Direitos LGPD (Art. 18)</h2>
@@ -885,11 +970,12 @@
       }
 
       function escapeHtml(str) {
-        return String(str)
+        return String(str ?? "")
           .replace(/&/g, "&amp;")
           .replace(/</g, "&lt;")
           .replace(/>/g, "&gt;")
-          .replace(/"/g, "&quot;");
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
       }
 
       function deriveBoardingCode(bookingId) {
@@ -982,7 +1068,21 @@
         }
         document.getElementById("logoutBtn").classList.add("hidden");
         // Security polish: wipe all form input values on logout!
-        ["emailInput", "passwordInput", "pixKeyInput", "pixApiTokenInput", "deleteAccountPassword"].forEach((id) => {
+        [
+          "emailInput",
+          "passwordInput",
+          "pixKeyInput",
+          "pixApiTokenInput",
+          "deleteAccountPassword",
+          "emailAlertAddress",
+          "waAlertPhone",
+          "currentPasswordInput",
+          "newPasswordInput",
+          "confirmNewPasswordInput",
+          "meVehicleModel",
+          "meVehicleColor",
+          "meVehiclePlate",
+        ].forEach((id) => {
           const el = document.getElementById(id);
           if (el) el.value = "";
         });
@@ -1012,10 +1112,25 @@
         if (baseBtn) baseBtn.classList.toggle("hidden", gatewayMode === "real");
 
         if (authMode === "cookie") {
+          try {
+            localStorage.setItem(
+              "openride_last_driver_v1",
+              JSON.stringify({ driverId: data.driverId, displayName: data.policy?.displayName || data.driverId }),
+            );
+          } catch {
+            // ignore storage errors
+          }
           document.getElementById("liveGpsCard").classList.remove("hidden");
           document.getElementById("whatsappAlertsCard").classList.remove("hidden");
           document.getElementById("pixCard").classList.remove("hidden");
+          document.getElementById("vehicleCard").classList.remove("hidden");
+          document.getElementById("passwordCard").classList.remove("hidden");
           document.getElementById("privacyRightsCard").classList.remove("hidden");
+          if (data.vehicle && !isUserEditingInside("vehicleCard")) {
+            document.getElementById("meVehicleModel").value = data.vehicle.model || "";
+            document.getElementById("meVehicleColor").value = data.vehicle.color || "";
+            document.getElementById("meVehiclePlate").value = data.vehicle.plate || "";
+          }
           if (data.alertPrefs && !isUserEditingInside("whatsappAlertsCard")) {
             renderWhatsAppAlertPrefs(data.alertPrefs, data.whatsappProvider, data.emailProvider);
           }
@@ -1029,7 +1144,12 @@
             document.getElementById("scheduleCard").classList.add("hidden");
           }
           if (data.requireKyc && data.verification) {
-            renderKycCard(data.verification, data.verificationDocs || [], data.agentActive);
+            renderKycCard(
+              data.verification,
+              data.verificationDocs || [],
+              data.agentActive,
+              data.missingRequiredKinds || [],
+            );
           } else {
             document.getElementById("kycCard").classList.add("hidden");
           }
@@ -1060,6 +1180,8 @@
           document.getElementById("whatsappAlertsCard").classList.add("hidden");
           document.getElementById("peersCard").classList.add("hidden");
           document.getElementById("pixCard").classList.add("hidden");
+          document.getElementById("vehicleCard").classList.add("hidden");
+          document.getElementById("passwordCard").classList.add("hidden");
           document.getElementById("openRequestsCard").classList.add("hidden");
           document.getElementById("privacyRightsCard").classList.add("hidden");
           document.getElementById("scheduleCard").classList.remove("hidden");
@@ -1206,25 +1328,25 @@
               let actionsHtml = "";
               if (isManual && authMode === "cookie") {
                 const sid = escapeHtml(s.slotId);
-                actionsHtml = `<div class="slot-actions"><button type="button" class="danger small" onclick="unblockWindow('${sid}')">Desbloquear</button></div>`;
+                actionsHtml = `<div class="slot-actions"><button type="button" class="danger small" data-slot-action="unblock" data-slot-id="${sid}">Desbloquear</button></div>`;
               } else if (!isManual && s.bookingId && authMode === "cookie" && !isCompleted) {
                 const bid = escapeHtml(s.bookingId);
                 const btns = [];
                 if (liveStatus === "CONFIRMED") {
-                  btns.push(`<button type="button" class="secondary small" onclick="updateRideStatus('${bid}', 'EN_ROUTE_PICKUP')">A Caminho</button>`);
+                  btns.push(`<button type="button" class="secondary small" data-slot-action="status" data-booking-id="${bid}" data-status="EN_ROUTE_PICKUP">A Caminho</button>`);
                 }
                 if (liveStatus === "CONFIRMED" || isEnRoute) {
-                  btns.push(`<button type="button" class="small" onclick="updateRideStatus('${bid}', 'IN_PROGRESS')">Iniciar Corrida</button>`);
+                  btns.push(`<button type="button" class="small" data-slot-action="status" data-booking-id="${bid}" data-status="IN_PROGRESS">Iniciar Corrida</button>`);
                 }
                 if (isEnRoute || isInProgress) {
-                  btns.push(`<button type="button" class="secondary small" onclick="sendRealGps('${bid}')">Enviar GPS Real</button>`);
+                  btns.push(`<button type="button" class="secondary small" data-slot-action="gps" data-booking-id="${bid}">Enviar GPS Real</button>`);
                   if (gatewayMode !== "real") {
-                    btns.push(`<button type="button" class="secondary small" onclick="advanceOnRoute('${bid}')">Avançar na Rota (Demo)</button>`);
+                    btns.push(`<button type="button" class="secondary small" data-slot-action="advance" data-booking-id="${bid}">Avançar na Rota (Demo)</button>`);
                   }
                 }
-                btns.push(`<button type="button" class="green small" onclick="completeBooking('${bid}')">Concluir Corrida</button>`);
+                btns.push(`<button type="button" class="green small" data-slot-action="complete" data-booking-id="${bid}">Concluir Corrida</button>`);
                 if (!isInProgress) {
-                  btns.push(`<button type="button" class="danger small" onclick="cancelDriverBooking('${bid}')">Cancelar (100% estorno)</button>`);
+                  btns.push(`<button type="button" class="danger small" data-slot-action="cancel" data-booking-id="${bid}">Cancelar (100% estorno)</button>`);
                 }
                 actionsHtml = `<div class="slot-actions">${btns.join("")}</div>`;
               }
@@ -1251,7 +1373,7 @@
                     : `<span class="tag-blk">CONFIRMADA</span>`;
               const retryBtn =
                 authMode === "cookie" && st.paymentStatus === "refund_pending"
-                  ? `<button type="button" class="secondary small" onclick="retryRefund('${escapeHtml(st.bookingId)}')">Reprocessar Estorno Pix</button>`
+                  ? `<button type="button" class="secondary small" data-settlement-action="retry-refund" data-booking-id="${escapeHtml(st.bookingId)}">Reprocessar Estorno Pix</button>`
                   : "";
               const refundInfo =
                 st.refundedCents > 0
@@ -1394,28 +1516,33 @@
 
         msg.textContent = "Baixando cópia completa para o seu aparelho (IndexedDB)...";
         try {
+          if (!lw) {
+            throw new Error("Carteira local IndexedDB indisponível neste navegador.");
+          }
           const [entRes, sesRes, goalRes, vehRes] = await Promise.all([
             fetch("/api/me/wallet/entries?limit=5000", { credentials: "same-origin" }),
             fetch("/api/me/wallet/sessions", { credentials: "same-origin" }),
             fetch("/api/me/wallet/goals", { credentials: "same-origin" }),
             fetch("/api/me/wallet/vehicle", { credentials: "same-origin" }),
           ]);
-          const [entData, sesData, goalData, vehData] = await Promise.all([
-            entRes.ok ? entRes.json() : { entries: [] },
-            sesRes.ok ? sesRes.json() : { sessions: [] },
-            goalRes.ok ? goalRes.json() : {},
-            vehRes.ok ? vehRes.json() : {},
-          ]);
-          if (lw) {
-            await lw.importSnapshot(activeDriverId, {
-              entries: entData.entries || [],
-              sessions: sesData.sessions || [],
-              goals: goalData.goals,
-              vehicle: vehData.vehicle,
-            });
+          if (!entRes.ok || !sesRes.ok || !goalRes.ok || !vehRes.ok) {
+            throw new Error("Falha ao baixar todos os dados do servidor antes de apagar.");
           }
-        } catch {
-          // continue safely
+          const [entData, sesData, goalData, vehData] = await Promise.all([
+            entRes.json(),
+            sesRes.json(),
+            goalRes.json(),
+            vehRes.json(),
+          ]);
+          await lw.importSnapshot(activeDriverId, {
+            entries: entData.entries || [],
+            sessions: sesData.sessions || [],
+            goals: goalData.goals,
+            vehicle: vehData.vehicle,
+          });
+        } catch (syncErr) {
+          msg.innerHTML = `<span class="err">${escapeHtml(syncErr instanceof Error ? syncErr.message : "Erro ao copiar dados locais.")} Operação cancelada — nenhum dado foi apagado do servidor!</span>`;
+          return;
         }
 
         msg.textContent = "Apagando dados financeiros pessoais do servidor...";
@@ -1639,7 +1766,7 @@
                   : "";
               const delBtn =
                 e.source !== "openride_booking"
-                  ? `<button type="button" class="danger small" style="margin:0;width:auto;min-height:28px;padding:3px 8px;font-size:0.74rem;" onclick="deleteFinanceEntry('${escapeHtml(e.entryId)}')">×</button>`
+                  ? `<button type="button" class="danger small" style="margin:0;width:auto;min-height:28px;padding:3px 8px;font-size:0.74rem;" data-entry-action="delete" data-entry-id="${escapeHtml(e.entryId)}">×</button>`
                   : "";
               return `<div class="slot" style="padding:8px 10px;">
                 <div style="font-size:0.82rem;">${tag} <strong>${isOut ? "-" : "+"}R$ ${formatCents(e.amountCents)}</strong> · ${escapeHtml(e.date)}${rateio}${e.description ? `<div class="muted" style="font-size:0.76rem;">${escapeHtml(e.description)}</div>` : ""}</div>
@@ -1711,7 +1838,7 @@
           .map(
             (k) => `<div class="slot" style="padding:8px 10px;">
               <div><strong>${escapeHtml(k.label)}</strong> · <code>${escapeHtml(k.keyPrefix)}…</code></div>
-              <button type="button" class="danger small" style="margin:0;width:auto;" onclick="revokeFinanceApiKey('${escapeHtml(k.keyId)}')">Revogar</button>
+              <button type="button" class="danger small" style="margin:0;width:auto;" data-apikey-action="revoke" data-key-id="${escapeHtml(k.keyId)}">Revogar</button>
             </div>`,
           )
           .join("");
@@ -2002,51 +2129,78 @@
       // =====================================================================
       // KYC, PEERS, RIDES, ALERTS & ACCOUNT FUNCTIONS
       // =====================================================================
-      function renderKycCard(v, docs, agentActive) {
+      function renderKycCard(v, docs, agentActive, missingRequiredKinds = []) {
         const card = document.getElementById("kycCard");
         const pill = document.getElementById("kycStatusPill");
         const details = document.getElementById("kycStatusDetails");
         const uploadWrap = document.getElementById("kycUploadWrap");
         card.classList.remove("hidden");
 
+        const activeByKind = new Map((docs || []).map((d) => [d.kind, d]));
+        const hasCnh = activeByKind.has("cnh_ear");
+        const hasCrlv = activeByKind.has("vehicle_crlv");
+        const hasApp = activeByKind.has("app_insurance");
+
+        const setSlotBadge = (kind, uploaded, optional) => {
+          const el = document.getElementById(`kycSlotBadge_${kind}`);
+          if (!el) return;
+          if (uploaded) {
+            el.className = "pill";
+            el.textContent = "✓ Enviado no cofre";
+          } else {
+            el.className = "pill demo";
+            el.textContent = optional ? "Opcional" : "Falta enviar";
+          }
+        };
+        setSlotBadge("cnh_ear", hasCnh, false);
+        setSlotBadge("vehicle_crlv", hasCrlv, false);
+        setSlotBadge("app_insurance", hasApp, true);
+
         const labels = {
-          PENDING_DOCUMENTS: "Aguardando Envio de CNH + EAR",
-          UNDER_REVIEW: "Em Análise pelo Revisor",
-          APPROVED: "✓ Aprovado — CNH EAR Verificada",
+          PENDING_DOCUMENTS: "Aguardando CNH+EAR e CRLV-e",
+          UNDER_REVIEW: "Em Análise pelo Revisor (2/2 enviados)",
+          APPROVED: "✓ Aprovado — CNH EAR + CRLV-e Verificados",
           REJECTED: "Rejeitado — Reenvie a Documentação",
-          SUSPENDED: "Suspenso — CNH Vencida ou Revisão Necessária",
+          SUSPENDED: "Suspenso — Documento Vencido ou Revisão Necessária",
         };
         pill.textContent = labels[v.status] || v.status;
         pill.className = v.status === "APPROVED" ? "pill" : "pill demo";
 
         if (v.status === "APPROVED" && agentActive) {
           const expStr = v.cnhExpiresAtIso ? v.cnhExpiresAtIso.slice(0, 10) : "-";
+          const crlvStr = v.crlvExerciseYear
+            ? ` · CRLV-e: <strong>${escapeHtml(v.crlvExerciseYear)}</strong>`
+            : "";
           details.innerHTML =
             `<span class="tag-ok">Seu agente A2A está ativo e publicado no Diretório Federado!</span> ` +
-            `Categoria: <strong>${escapeHtml(v.cnhCategory || "-")}</strong> · Validade CNH: <strong>${escapeHtml(expStr)}</strong> · ` +
+            `Categoria: <strong>${escapeHtml(v.cnhCategory || "-")}</strong> · Validade CNH: <strong>${escapeHtml(expStr)}</strong>${crlvStr} · ` +
             `${v.docsPurgedAtIso ? "Documentos originais já expurgados do disco (LGPD)." : ""}`;
           uploadWrap.classList.add("hidden");
         } else {
-          const docsInfo =
-            docs.length > 0
-              ? `Documentos no cofre cifrado aguardando análise: ${docs.map((d) => escapeHtml(d.kind)).join(", ")}.`
-              : "Nenhum documento enviado ainda.";
+          const missingList = Array.isArray(missingRequiredKinds) ? missingRequiredKinds : [];
+          const uploadedReqCount = 2 - missingList.length;
+          const missingNames = missingList.map((k) =>
+            k === "cnh_ear" ? "CNH Digital com EAR" : "CRLV-e do Veículo",
+          );
+          const progressLine =
+            missingList.length === 0
+              ? `<span class="tag-ok">2/2 documentos obrigatórios enviados!</span> Seu cadastro entrou na fila de análise do revisor.`
+              : `Progresso: <strong>${uploadedReqCount}/2 obrigatórios enviados</strong> — falta enviar: <strong style="color:var(--amber);">${escapeHtml(missingNames.join(" e "))}</strong>.`;
           const noteHtml = v.reviewerNote
             ? `<div class="err" style="margin-top:4px;">Motivo: ${escapeHtml(v.reviewerNote)}</div>`
             : "";
           details.innerHTML =
-            `<strong>Seu perfil ainda NÃO aparece para passageiros.</strong> ${docsInfo}${noteHtml}`;
+            `<strong>Seu perfil ainda NÃO aparece para passageiros.</strong> ${progressLine}${noteHtml}`;
           uploadWrap.classList.remove("hidden");
         }
       }
 
-      async function uploadKycDocument() {
+      async function uploadKycDocument(kind) {
         const msg = document.getElementById("kycUploadMsg");
-        const fileInput = document.getElementById("kycFileInput");
-        const kind = document.getElementById("kycDocKind").value;
-        const file = fileInput.files && fileInput.files[0];
+        const fileInput = document.getElementById(`kycFile_${kind}`);
+        const file = fileInput && fileInput.files && fileInput.files[0];
         if (!file) {
-          msg.innerHTML = `<span class="err">Selecione um arquivo PDF, JPG ou PNG primeiro.</span>`;
+          msg.innerHTML = `<span class="err">Selecione um arquivo PDF, JPG ou PNG neste campo primeiro.</span>`;
           return;
         }
         if (file.size > 5 * 1024 * 1024) {
@@ -2055,28 +2209,38 @@
         }
         msg.textContent = "Criptografando e enviando ao cofre seguro AES-256-GCM...";
 
-        const dataBase64 = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ""));
-          reader.onerror = () => reject(new Error("Falha ao ler arquivo"));
-          reader.readAsDataURL(file);
-        });
+        try {
+          const dataBase64 = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ""));
+            reader.onerror = () => reject(new Error("Falha ao ler arquivo"));
+            reader.readAsDataURL(file);
+          });
 
-        const res = await fetch("/api/me/verification/documents", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ kind, dataBase64 }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Falha no envio.")}</span>`;
-          return;
+          const res = await fetch("/api/me/verification/documents", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ kind, dataBase64 }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Falha no envio.")}</span>`;
+            return;
+          }
+          fileInput.value = "";
+          const missing = Array.isArray(data.missingRequiredKinds) ? data.missingRequiredKinds : [];
+          if (missing.length > 0) {
+            const faltam = missing.map((k) => (k === "cnh_ear" ? "CNH Digital com EAR" : "CRLV-e do Veículo"));
+            msg.innerHTML = `<span class="ok">Documento salvo no cofre cifrado! Agora envie também: <strong>${escapeHtml(faltam.join(" e "))}</strong> para liberar a análise.</span>`;
+          } else {
+            msg.innerHTML = `<span class="ok">Documentação completa enviada ao cofre cifrado! Status atualizado para: ${escapeHtml(data.verification.status)}.</span>`;
+          }
+          if (window.openrideToast) window.openrideToast("Documento enviado ao cofre LGPD!", "success");
+          await loadDashboard();
+        } catch (err) {
+          msg.innerHTML = `<span class="err">${escapeHtml(err instanceof Error ? err.message : "Erro de rede ao enviar documento.")}</span>`;
         }
-        fileInput.value = "";
-        msg.innerHTML = `<span class="ok">Documento enviado ao cofre cifrado! Status atualizado para: ${escapeHtml(data.verification.status)}.</span>`;
-        if (window.openrideToast) window.openrideToast("Documento enviado ao cofre LGPD!", "success");
-        await loadDashboard();
       }
 
       async function loadPeers() {
@@ -2094,7 +2258,7 @@
               (p) => `
               <div class="slot">
                 <div><strong>${escapeHtml(p.displayName)}</strong> (<code>${escapeHtml(p.agentId)}</code>) · Crédito indicação: R$ ${formatCents(p.referralCreditCents)}</div>
-                <button type="button" class="danger small" onclick="removeTrustedPeer('${escapeHtml(p.agentId)}')">Remover</button>
+                <button type="button" class="danger small" data-peer-action="remove" data-peer-id="${escapeHtml(p.agentId)}">Remover</button>
               </div>`,
             )
             .join("");
@@ -2601,15 +2765,135 @@
           await stopDriverLiveGps();
         }
         if (authMode === "cookie") {
-          await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+          await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+        }
+        try {
+          localStorage.removeItem("openride_last_driver_v1");
+        } catch {
+          // ignore
         }
         sessionStorage.removeItem("openride_admin_token");
         legacyToken = "";
         authMode = "none";
-        const meRes = await fetch("/api/auth/me", { credentials: "same-origin" });
-        const me = await meRes.json().catch(() => ({ mode: "real" }));
+        const meRes = await fetch("/api/auth/me", { credentials: "same-origin" }).catch(() => null);
+        const me = meRes ? await meRes.json().catch(() => ({ mode: "real" })) : { mode: "real" };
         showLoggedOut(me.mode || "real");
       }
+
+      async function saveVehicleInfo() {
+        const msg = document.getElementById("vehicleMsg");
+        msg.textContent = "Salvando dados do veículo...";
+        try {
+          const res = await fetch("/api/me/vehicle", {
+            method: "PUT",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              model: document.getElementById("meVehicleModel").value.trim(),
+              color: document.getElementById("meVehicleColor").value.trim(),
+              plate: document.getElementById("meVehiclePlate").value.trim(),
+            }),
+          });
+          const data = await res.json();
+          if (res.ok) {
+            msg.innerHTML = `<span class="ok">Dados do veículo salvos (placa cifrada com segurança)!</span>`;
+            if (window.openrideToast) window.openrideToast("Veículo atualizado!", "success");
+            await loadDashboard();
+          } else {
+            msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Erro ao salvar veículo.")}</span>`;
+          }
+        } catch {
+          msg.innerHTML = `<span class="err">Erro de rede ao salvar dados do veículo.</span>`;
+        }
+      }
+
+      async function changeDriverPassword() {
+        const msg = document.getElementById("passwordMsg");
+        const currentPassword = document.getElementById("currentPasswordInput").value;
+        const newPassword = document.getElementById("newPasswordInput").value;
+        const confirmPw = document.getElementById("confirmNewPasswordInput").value;
+        if (!currentPassword || newPassword.length < 8) {
+          msg.innerHTML = `<span class="err">Informe sua senha atual e uma nova senha com pelo menos 8 caracteres.</span>`;
+          return;
+        }
+        if (newPassword !== confirmPw) {
+          msg.innerHTML = `<span class="err">A confirmação da nova senha não confere.</span>`;
+          return;
+        }
+        msg.textContent = "Atualizando senha...";
+        try {
+          const res = await fetch("/api/me/password", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ currentPassword, newPassword }),
+          });
+          const data = await res.json();
+          if (res.ok) {
+            document.getElementById("currentPasswordInput").value = "";
+            document.getElementById("newPasswordInput").value = "";
+            document.getElementById("confirmNewPasswordInput").value = "";
+            msg.innerHTML = `<span class="ok">${escapeHtml(data.message || "Senha alterada com sucesso!")}</span>`;
+            if (window.openrideToast) window.openrideToast("Senha atualizada!", "success");
+          } else {
+            msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível alterar a senha.")}</span>`;
+          }
+        } catch {
+          msg.innerHTML = `<span class="err">Erro de rede ao alterar senha.</span>`;
+        }
+      }
+
+      document.getElementById("forgotPasswordForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const msg = document.getElementById("forgotMsg");
+        msg.textContent = "Solicitando link de redefinição...";
+        try {
+          const res = await fetch("/api/auth/forgot-password", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: document.getElementById("forgotEmailInput").value.trim() }),
+          });
+          const data = await res.json();
+          msg.innerHTML = res.ok
+            ? `<span class="ok">${escapeHtml(data.message)}</span>`
+            : `<span class="err">${escapeHtml(data.error || "Não foi possível enviar o link.")}</span>`;
+        } catch {
+          msg.innerHTML = `<span class="err">Erro de rede ao solicitar redefinição.</span>`;
+        }
+      });
+
+      document.getElementById("resetPasswordForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const msg = document.getElementById("resetMsg");
+        const token = document.getElementById("resetTokenHidden").value.trim();
+        const newPassword = document.getElementById("resetNewPasswordInput").value;
+        const confirmPw = document.getElementById("resetConfirmPasswordInput").value;
+        if (newPassword !== confirmPw) {
+          msg.innerHTML = `<span class="err">As senhas não conferem.</span>`;
+          return;
+        }
+        msg.textContent = "Salvando nova senha...";
+        try {
+          const res = await fetch("/api/auth/reset-password", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token, newPassword }),
+          });
+          const data = await res.json();
+          if (res.ok) {
+            msg.innerHTML = `<span class="ok">${escapeHtml(data.message)}</span>`;
+            document.getElementById("resetNewPasswordInput").value = "";
+            document.getElementById("resetConfirmPasswordInput").value = "";
+            if (window.history && window.history.replaceState) {
+              window.history.replaceState({}, "", "/meu-painel");
+            }
+          } else {
+            msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Token inválido ou expirado.")}</span>`;
+          }
+        } catch {
+          msg.innerHTML = `<span class="err">Erro de rede ao redefinir senha.</span>`;
+        }
+      });
 
       async function savePixKey() {
         const pixKey = document.getElementById("pixKeyInput").value.trim();
@@ -2672,7 +2956,10 @@
         document.getElementById("policyMsg").innerHTML = res.ok
           ? `<span class="ok">Política econômica e de cancelamento salva e aplicada ao agente A2A!</span>`
           : `<span class="err">${escapeHtml(data.error || "Erro ao salvar política.")}</span>`;
-        if (res.ok && window.openrideToast) window.openrideToast("Política do agente salva!", "success");
+        if (res.ok) {
+          if (window.openrideToast) window.openrideToast("Política do agente salva!", "success");
+          await loadDashboard();
+        }
       }
 
       async function blockWindow() {
@@ -2859,7 +3146,7 @@
                   ? "border:1.5px solid rgba(245,158,11,0.6);"
                   : "";
               const declineBtn = isDirect
-                ? `<button type="button" class="danger small" onclick="declineDirectRequest('${reqIdEsc}')">Recusar Proposta</button>`
+                ? `<button type="button" class="danger small" data-openreq-action="decline" data-req-id="${reqIdEsc}">Recusar Proposta</button>`
                 : "";
               return `
                 <div class="slot" id="openReq-${reqIdEsc}" style="flex-direction:column;align-items:stretch;gap:8px;${highlightStyle}">
@@ -2882,7 +3169,7 @@
                   <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
                     <label for="acceptFare-${reqIdEsc}" style="margin:0;font-size:0.82rem;">Aceitar por (R$):</label>
                     <input id="acceptFare-${reqIdEsc}" type="number" step="0.50" min="${minBrl}" max="${maxBrl}" value="${maxBrl}" style="width:120px;margin:0;" />
-                    <button type="button" class="green small" onclick="acceptOpenRequest('${reqIdEsc}')">${isDirect ? "Aceitar Proposta Direta" : "Aceitar Corrida Primeiro"}</button>
+                    <button type="button" class="green small" data-openreq-action="accept" data-req-id="${reqIdEsc}">${isDirect ? "Aceitar Proposta Direta" : "Aceitar Corrida Primeiro"}</button>
                     ${declineBtn}
                   </div>
                 </div>
@@ -3015,7 +3302,17 @@
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.ok) {
+          const deletedDriverId = activeDriverId;
           if (pwInput) pwInput.value = "";
+          try {
+            localStorage.removeItem("openride_last_driver_v1");
+            const lw = await waitForLocalWallet();
+            if (lw && deletedDriverId && typeof lw.wipeDriverData === "function") {
+              await lw.wipeDriverData(deletedDriverId);
+            }
+          } catch {
+            // ignore local wipe error
+          }
           if (window.openrideToast) window.openrideToast("Conta excluída com sucesso (LGPD).", "success");
           showLoggedOut("real");
           return;
@@ -3023,24 +3320,119 @@
         msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível excluir a conta.")}</span>`;
       }
 
+      // Delegated click handlers (zero inline JS string interpolation — closes C-2 XSS vector)
+      document.addEventListener("click", (ev) => {
+        const el = ev.target instanceof Element ? ev.target.closest("button[data-slot-action], button[data-settlement-action], button[data-entry-action], button[data-apikey-action], button[data-peer-action], button[data-openreq-action]") : null;
+        if (!el) return;
+        const slotAction = el.getAttribute("data-slot-action");
+        if (slotAction) {
+          const bid = el.getAttribute("data-booking-id");
+          const sid = el.getAttribute("data-slot-id");
+          if (slotAction === "unblock" && sid) unblockWindow(sid);
+          else if (slotAction === "status" && bid) updateRideStatus(bid, el.getAttribute("data-status"));
+          else if (slotAction === "gps" && bid) sendRealGps(bid);
+          else if (slotAction === "advance" && bid) advanceOnRoute(bid);
+          else if (slotAction === "complete" && bid) completeBooking(bid);
+          else if (slotAction === "cancel" && bid) cancelDriverBooking(bid);
+          return;
+        }
+        if (el.getAttribute("data-settlement-action") === "retry-refund") {
+          const bid = el.getAttribute("data-booking-id");
+          if (bid) retryRefund(bid);
+          return;
+        }
+        if (el.getAttribute("data-entry-action") === "delete") {
+          const eid = el.getAttribute("data-entry-id");
+          if (eid) deleteFinanceEntry(eid);
+          return;
+        }
+        if (el.getAttribute("data-apikey-action") === "revoke") {
+          const kid = el.getAttribute("data-key-id");
+          if (kid) revokeFinanceApiKey(kid);
+          return;
+        }
+        if (el.getAttribute("data-peer-action") === "remove") {
+          const pid = el.getAttribute("data-peer-id");
+          if (pid) removeTrustedPeer(pid);
+          return;
+        }
+        const reqAction = el.getAttribute("data-openreq-action");
+        if (reqAction) {
+          const rid = el.getAttribute("data-req-id");
+          if (reqAction === "accept" && rid) acceptOpenRequest(rid);
+          else if (reqAction === "decline" && rid) declineDirectRequest(rid);
+        }
+      });
+
       async function bootstrap() {
-        const tabParam = new URLSearchParams(location.search).get("tab") || location.hash.replace("#", "");
-        if (["operacao", "carteira", "rede", "conta"].includes(tabParam)) {
+        const qs = new URLSearchParams(location.search);
+        const resetToken = qs.get("resetToken");
+        if (resetToken) {
+          const wrap = document.getElementById("resetPasswordWrap");
+          const hidden = document.getElementById("resetTokenHidden");
+          if (wrap && hidden) {
+            hidden.value = resetToken;
+            wrap.classList.remove("hidden");
+          }
+        }
+
+        const rawHash = location.hash.replace("#", "");
+        const tabParam = qs.get("tab") || rawHash;
+        if (rawHash === "privacyRightsCard") {
+          activeTab = "conta";
+        } else if (["operacao", "carteira", "rede", "conta"].includes(tabParam)) {
           activeTab = tabParam;
         }
-        const meRes = await fetch("/api/auth/me", { credentials: "same-origin" });
-        const me = await meRes.json();
-        if (meRes.ok && me.authenticated) {
-          authMode = "cookie";
-          await loadDashboard();
-          return;
+
+        try {
+          const meRes = await fetch("/api/auth/me", { credentials: "same-origin" });
+          const me = await meRes.json();
+          if (meRes.ok && me.authenticated) {
+            authMode = "cookie";
+            await loadDashboard();
+            if (rawHash === "privacyRightsCard") {
+              setTimeout(() => {
+                const target = document.getElementById("privacyRightsCard");
+                if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+              }, 120);
+            }
+            return;
+          }
+          if (me.mode === "demo" && legacyToken && urlDriverId) {
+            authMode = "legacy-token";
+            await loadDashboard();
+            return;
+          }
+          showLoggedOut(me.mode || "real");
+        } catch {
+          // Offline resilience: allow opening Local-First Wallet from IndexedDB if driver logged in previously on this device!
+          let cached = null;
+          try {
+            cached = JSON.parse(localStorage.getItem("openride_last_driver_v1") || "null");
+          } catch {
+            cached = null;
+          }
+          if (cached && cached.driverId) {
+            authMode = "cookie";
+            activeDriverId = cached.driverId;
+            financeStorageMode = "local_first";
+            document.getElementById("authCard").classList.add("hidden");
+            document.getElementById("driverHeaderCard").classList.remove("hidden");
+            document.getElementById("cockpitTabs").classList.remove("hidden");
+            document.getElementById("driverDisplayName").textContent = cached.displayName || cached.driverId;
+            document.getElementById("driverSubInfo").textContent = "Modo Offline (Local-First) · Carteira IndexedDB disponível sem internet";
+            const pill = document.getElementById("sessionPill");
+            if (pill) {
+              pill.className = "pill demo";
+              pill.textContent = "Offline · Carteira Local-First";
+            }
+            initDefaultBlockInputs();
+            switchCockpitTab("carteira");
+          } else {
+            showLoggedOut("real");
+            document.getElementById("authMsg").innerHTML = `<span class="err">Sem conexão com o servidor no momento. Reconecte-se para fazer login.</span>`;
+          }
         }
-        if (me.mode === "demo" && legacyToken && urlDriverId) {
-          authMode = "legacy-token";
-          await loadDashboard();
-          return;
-        }
-        showLoggedOut(me.mode || "real");
       }
 
       bootstrap();
