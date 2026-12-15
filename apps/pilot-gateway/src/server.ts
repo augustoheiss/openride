@@ -358,6 +358,11 @@ export async function startPilotGateway(
   const registerRateLimiter = new SlidingWindowRateLimiter(10, 15 * 60_000);
   const openRequestRateLimiter = new SlidingWindowRateLimiter(10, 15 * 60_000);
   const telemetryPingRateLimiter = new SlidingWindowRateLimiter(60, 60_000);
+  const a2aProxyRateLimiter = new SlidingWindowRateLimiter(120, 60_000);
+  const financeApiKeyRateLimiter = new SlidingWindowRateLimiter(20, 15 * 60_000);
+  const getClientIp = (req: express.Request): string => {
+    return req.ip || req.socket.remoteAddress || "unknown";
+  };
   const geocoder: GeocodingPort = options.geocoder ?? new OsmBrazilGeocoder();
   const routingPort = new OsrmRoutingAdapter({
     baseUrl: options.osrmBaseUrl ?? process.env.OPENRIDE_OSRM_BASE_URL,
@@ -1488,7 +1493,15 @@ export async function startPilotGateway(
   app.get("/driver/:driverId", (_req, res) => {
     res.sendFile(path.join(publicDir, "driver.html"));
   });
+  app.get("/favicon.ico", (_req, res) => {
+    res.setHeader("Content-Type", "image/svg+xml");
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.send(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#070b14"/><path d="M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z" fill="#0e1525" stroke="#10b981" stroke-width="3.5"/><path d="M23 39C23 28 41 36 41 25" fill="none" stroke="#38bdf8" stroke-width="3.5" stroke-linecap="round"/><circle cx="23" cy="39" r="4" fill="#10b981"/><circle cx="41" cy="25" r="4" fill="#f59e0b"/></svg>`,
+    );
+  });
   app.get("/admin/verificacao", (_req, res) => {
+    res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
     res.sendFile(path.join(publicDir, "admin-kyc.html"));
   });
   app.get("/apoiar", (_req, res) => {
@@ -1502,8 +1515,8 @@ export async function startPilotGateway(
   });
 
   // Root Federated Hub A2A Discovery Card
-  app.get("/.well-known/agent-card.json", (_req, res) => {
-    const pubBase = getPublicBaseUrl();
+  app.get("/.well-known/agent-card.json", (req, res) => {
+    const pubBase = getPublicBaseUrl(req);
     return res.json({
       name: "OpenRide Federated Mobility Hub",
       description:
@@ -1553,6 +1566,16 @@ export async function startPilotGateway(
   });
 
   app.post("/a2a/:driverId/jsonrpc", async (req, res) => {
+    const a2aRateKey = `a2a:${getClientIp(req)}`;
+    const a2aRate = a2aProxyRateLimiter.check(a2aRateKey);
+    if (!a2aRate.allowed) {
+      res.setHeader("Retry-After", String(a2aRate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas requisições A2A em sequência. Aguarde ${a2aRate.retryAfterSeconds}s.`,
+      });
+    }
+    a2aProxyRateLimiter.recordFailure(a2aRateKey);
+
     const rawId = String(req.params.driverId ?? "").trim();
     const driverId = auth.resolveDriverIdBySlugOrId(rawId) ?? rawId;
     const srv = drivers.get(driverId);
@@ -1702,10 +1725,6 @@ export async function startPilotGateway(
   // ------------------------------------------------------------------
   // Auth Endpoints (Register real driver, Login, Logout, Me — with Brute-Force Rate Limiting)
   // ------------------------------------------------------------------
-  const getClientIp = (req: express.Request): string => {
-    return req.ip || req.socket.remoteAddress || "unknown";
-  };
-
   app.post("/api/auth/register", async (req, res) => {
     const ipKey = `reg:${getClientIp(req)}`;
     const rateCheck = registerRateLimiter.check(ipKey);
@@ -2276,6 +2295,18 @@ export async function startPilotGateway(
     const policy =
       srv?.policy ?? (fs.existsSync(policyFile) ? loadDriverPolicyFromFile(policyFile) : null);
     const prefs = auth.getDriverAlertPrefs(session.driverId);
+    const cloudFinanceOptIn = auth.getFinanceCloudSyncEnabled(session.driverId);
+    let cloudFinanceData: Record<string, unknown> | null = null;
+    if (cloudFinanceOptIn) {
+      const fStore = getOrCreateDriverFinanceStore(session.driverId);
+      cloudFinanceData = {
+        entries: fStore.listEntries(session.driverId),
+        workSessions: fStore.listWorkSessions(session.driverId),
+        goals: fStore.getGoals(session.driverId),
+        vehicleProfile: fStore.getVehicleProfile(session.driverId),
+        apiKeys: fStore.listFinanceApiKeys(session.driverId),
+      };
+    }
     const payload = {
       exportedAtIso: nowFn().toISOString(),
       termsVersion: CURRENT_TERMS_VERSION,
@@ -2295,6 +2326,11 @@ export async function startPilotGateway(
         minAlertCooldownSec: prefs.minAlertCooldownSec,
         updatedAtIso: prefs.updatedAtIso ?? null,
       },
+      financeStorageMode: cloudFinanceOptIn ? "cloud_opt_in" : "local_first",
+      financeStorageNote: cloudFinanceOptIn
+        ? "Cofre Remoto (opt-in) ativo: dados financeiros pessoais no servidor incluídos abaixo."
+        : "Modo Local-First ativo: seus lançamentos da Carteira ficam apenas no IndexedDB do seu dispositivo (zero cópia no servidor).",
+      cloudFinanceData,
       activeSlots: srv ? srv.ledger.listActiveSlots(session.driverId) : [],
       settlements: srv
         ? srv.ledger
@@ -2369,22 +2405,35 @@ export async function startPilotGateway(
       broadcastTelemetrySnapshot();
     }
 
-    // 3. Decommission live A2A agent and remove from federated directory
+    // 3. Purge any personal cloud wallet records (expenses, work sessions, TCO, goals, API keys) per LGPD Art. 18
+    let purgedFinanceRows = 0;
+    const driverDbFile = path.join(dataDir, "db", `${session.driverId}.sqlite`);
+    if (driverFinanceStores.has(session.driverId) || fs.existsSync(driverDbFile)) {
+      try {
+        const fStore = getOrCreateDriverFinanceStore(session.driverId);
+        purgedFinanceRows = fStore.purgeAllPersonalFinanceData(session.driverId).deletedRows;
+        fStore.close();
+      } finally {
+        driverFinanceStores.delete(session.driverId);
+      }
+    }
+
+    // 4. Decommission live A2A agent and remove from federated directory
     await decommissionDriverAgent(session.driverId);
 
-    // 4. Remove policy JSON file on disk
+    // 5. Remove policy JSON file on disk
     const policyFile = path.join(dataDir, "policies", `${session.driverId}.json`);
     if (fs.existsSync(policyFile)) {
       fs.rmSync(policyFile, { force: true });
     }
 
-    // 5. Delete SQLite account (CASCADE removes sessions, verifications, alert prefs, pix configs)
+    // 6. Delete SQLite account (CASCADE removes sessions, verifications, alert prefs, pix configs)
     auth.deleteAccount(session.driverId);
 
-    // 6. Postcondition verification
+    // 7. Postcondition verification
     const verifiedZeroAccount = !auth.getAccountPrivacyRecord(session.driverId);
 
-    // 7. Clear session cookie and return zero-PII SHA-256 erasure receipt
+    // 8. Clear session cookie and return zero-PII SHA-256 erasure receipt
     res.setHeader("Set-Cookie", buildClearSessionCookieHeader());
     const erasureId = `lgpd_${crypto.randomBytes(8).toString("hex")}`;
     const subjectHash = crypto
@@ -2398,6 +2447,7 @@ export async function startPilotGateway(
         erasureId,
         subjectHash,
         purgedVaultDocs,
+        purgedFinanceRows,
         verifiedZeroAccount,
         deletedAtIso: nowFn().toISOString(),
         retentionNote:
@@ -4182,7 +4232,11 @@ export async function startPilotGateway(
         };
       }),
     );
-    res.json({ mode, drivers: list, landmarks: DEFAULT_LANDMARKS });
+    res.json({
+      mode,
+      drivers: list,
+      landmarks: mode === "real" ? [] : DEFAULT_LANDMARKS,
+    });
   });
 
   app.post("/api/public/parse-intent", async (req, res) => {
@@ -4823,6 +4877,8 @@ export async function startPilotGateway(
       isCloudSyncEnabled: (driverId) => auth.getFinanceCloudSyncEnabled(driverId),
       setCloudSyncEnabled: (driverId, enabled) => auth.setFinanceCloudSyncEnabled(driverId, enabled),
       peerAuth,
+      apiKeyRateLimiter: financeApiKeyRateLimiter,
+      getClientIp,
       nowMs: () => nowFn().getTime(),
     }),
   );

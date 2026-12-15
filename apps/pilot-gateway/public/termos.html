@@ -346,7 +346,7 @@
         </p>
         <div class="legal-callout legal-callout--green" id="legalContactBox">
           <strong>Controlador / Operador desta instância:</strong> <span id="legalOperatorNamePrivacy">Operador desta Instância OpenRide</span><br />
-          <strong>Canal do Encarregado (DPO) / Privacidade:</strong> <span id="legalContactEmailSlot">Consulte o responsável direto desta instância antes de operar em escala comercial (variável <code>OPENRIDE_LEGAL_CONTACT_EMAIL</code>).</span><br />
+          <strong>Canal do Encarregado (DPO) / Privacidade:</strong> <span id="legalContactEmailSlot">Canal do responsável desta instância em configuração pelo operador.</span><br />
           <strong>Autoridade Nacional (ANPD):</strong> caso entenda que sua solicitação não foi atendida adequadamente, você pode peticionar junto à Autoridade Nacional de Proteção de Dados em <a href="https://www.gov.br/anpd" target="_blank" rel="noopener">gov.br/anpd</a>.
         </div>
       </section>
@@ -404,11 +404,18 @@
                 <td><strong>Zero histórico persistente de trajeto individual em disco.</strong> Ao ficar Offline, o marcador sai da RAM imediatamente; dados H3 são agregados sem identificar pessoas.</td>
               </tr>
               <tr>
-                <td><strong>Cookies &amp; Logs Técnicos</strong><br /><span class="muted">(Sessão e segurança)</span></td>
-                <td>Cookie estritamente necessário <code>openride_session</code> (<code>HttpOnly</code>, <code>SameSite=Strict</code>), endereço IP temporário em memória para rate-limit e preferência de tema no <code>localStorage</code>.</td>
-                <td>Manter login seguro, mitigar força bruta (HTTP 429) e salvar tema claro/escuro.</td>
+                <td><strong>Carteira Financeira</strong><br /><span class="muted">(Local-First IndexedDB ou Cofre Remoto opt-in)</span></td>
+                <td>Lançamentos de receitas/despesas, sessões de trabalho, perfil de custo do veículo (CPK/TCO), metas diárias e chaves de API revogáveis (armazenadas apenas como hash <code>SHA-256</code>).</td>
+                <td>Permitir ao motorista controlar rentabilidade real, exportar CSV/Excel e consultar métricas via API pessoal (<code>/api/v1/finance/*</code>) ou agente A2A autenticado.</td>
+                <td>Consentimento expresso do motorista (Art. 7º, I) e execução de contrato (Art. 7º, V).</td>
+                <td><strong>Padrão Local-First:</strong> gravado apenas no navegador (<code>IndexedDB</code>), com zero armazenamento financeiro no servidor. Se ativar o <strong>Cofre Remoto opcional</strong>, pode reverter a qualquer momento com expurgo imediato no servidor ou apagar tudo em <code>DELETE /api/me/account</code>.</td>
+              </tr>
+              <tr>
+                <td><strong>Cookies, Armazenamento Local &amp; Logs Técnicos</strong><br /><span class="muted">(Sessão, PWA e segurança)</span></td>
+                <td>Cookie estritamente necessário <code>openride_session</code> (<code>HttpOnly</code>, <code>SameSite=Strict</code>), endereço IP temporário em memória para rate-limit, preferência de tema e token temporário de acompanhamento de corrida no <code>localStorage</code>, além do banco local <code>IndexedDB</code> da Carteira Financeira e cache de assets do PWA.</td>
+                <td>Manter login seguro, mitigar força bruta (HTTP 429), acompanhar reserva ativa em <code>/book</code>, salvar tema claro/escuro e operar a Carteira Local-First offline.</td>
                 <td>Execução de contrato (Art. 7º, V) e legítimo interesse em segurança (Art. 7º, IX).</td>
-                <td><strong>Zero cookies de publicidade, rastreadores ou venda de dados.</strong> Sessão expira ou é revogada no logout.</td>
+                <td><strong>Zero cookies de publicidade, rastreadores ou venda de dados.</strong> Sessão expira ou é revogada no logout; dados locais podem ser limpos no navegador a qualquer momento.</td>
               </tr>
             </tbody>
           </table>
@@ -457,7 +464,7 @@
           <li>Informação sobre compartilhamento e possibilidade de petição à ANPD.</li>
         </ul>
         <div class="legal-callout legal-callout--green">
-          <strong>Autoatendimento imediato para motoristas:</strong> acesse <a href="/meu-painel#privacyRightsCard"><strong>Meu Painel → Privacidade &amp; Direitos LGPD</strong></a> para <strong>exportar seus dados em JSON</strong> ou <strong>excluir sua conta permanentemente</strong> (com confirmação de senha, expurgo do cofre KYC, limpeza de GPS em RAM, desativação do agente A2A e recibo criptográfico SHA-256).<br />
+          <strong>Autoatendimento imediato para motoristas:</strong> acesse <a href="/meu-painel#privacyRightsCard"><strong>Meu Painel → Privacidade &amp; Direitos LGPD</strong></a> para <strong>exportar seus dados em JSON</strong> (incluindo lançamentos do Cofre Financeiro Remoto, se ativado) ou <strong>excluir sua conta permanentemente</strong> (com confirmação de senha, expurgo do cofre KYC e do cofre financeiro remoto, limpeza de GPS em RAM, desativação do agente A2A e recibo criptográfico SHA-256).<br />
           <strong>Passageiros e demais requisições:</strong> utilize o canal de privacidade indicado na Seção 5. Solicitações são respondidas em até <strong>15 dias</strong> (Art. 19, II, LGPD).
         </div>
       </section>

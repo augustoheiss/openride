@@ -18,6 +18,7 @@ import {
   type MoedaCsvFormat,
 } from "@openride/finance-engine";
 import type { AuthenticatedDriver } from "../driver-auth.js";
+import { SlidingWindowRateLimiter } from "../rate-limiter.js";
 
 export interface DriverFinanceContext {
   driverId: string;
@@ -39,6 +40,8 @@ export interface WalletRouterDeps {
   isCloudSyncEnabled: (driverId: string) => boolean;
   setCloudSyncEnabled: (driverId: string, enabled: boolean) => void;
   peerAuth: PeerAuthPort;
+  apiKeyRateLimiter?: SlidingWindowRateLimiter;
+  getClientIp?: (req: express.Request) => string;
   nowMs?: () => number;
 }
 
@@ -103,6 +106,9 @@ function syncDriverSettlementsIntoWallet(ctx: DriverFinanceContext): void {
 export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Router {
   const router = express.Router();
   const getNowMs = () => (deps.nowMs ? deps.nowMs() : Date.now());
+  const apiKeyLimiter = deps.apiKeyRateLimiter ?? new SlidingWindowRateLimiter(20, 15 * 60_000);
+  const resolveIp = (req: express.Request): string =>
+    deps.getClientIp ? deps.getClientIp(req) : req.ip || req.socket.remoteAddress || "unknown";
 
   function requireCloudOptIn(driverId: string, res: express.Response): boolean {
     if (deps.isCloudSyncEnabled(driverId)) {
@@ -119,8 +125,19 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
 
   function resolveApiKeyAuth(
     req: express.Request,
+    res: express.Response,
     requiredScope: "openride:finance:read" | "openride:finance:write",
   ): { ctx: DriverFinanceContext; scopes: string[] } | { status: number; code?: string; error: string } {
+    const rateKey = `finapi:${resolveIp(req)}`;
+    const rate = apiKeyLimiter.check(rateKey);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+      return {
+        status: 429,
+        error: `Muitas tentativas inválidas de chave financeira. Aguarde ${rate.retryAfterSeconds}s.`,
+      };
+    }
+
     const rawKey = (
       req.header("x-openride-finance-key") ??
       req.header("x-spreadsheet-key") ??
@@ -128,6 +145,7 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
     ).trim();
 
     if (!rawKey) {
+      apiKeyLimiter.recordFailure(rateKey);
       return {
         status: 401,
         error:
@@ -139,6 +157,7 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
     for (const ctx of deps.listAllDriverFinanceContexts()) {
       const verified = ctx.financeStore.verifyFinanceApiKey(rawKey, nowIso);
       if (verified && verified.driverId === ctx.driverId) {
+        apiKeyLimiter.reset(rateKey);
         if (!deps.isCloudSyncEnabled(ctx.driverId)) {
           return {
             status: 403,
@@ -162,6 +181,7 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
       }
     }
 
+    apiKeyLimiter.recordFailure(rateKey);
     return {
       status: 401,
       error: "Chave financeira inválida ou revogada.",
@@ -656,14 +676,14 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
   // =========================================================================
 
   router.get("/api/v1/finance/agent-prompt", (req, res) => {
-    const auth = resolveApiKeyAuth(req, "openride:finance:read");
+    const auth = resolveApiKeyAuth(req, res, "openride:finance:read");
     if ("error" in auth) return res.status(auth.status).json({ error: auth.error });
     res.setHeader("Cache-Control", "no-store");
     return res.json(buildOpenRideFinanceAgentPrompt(auth.ctx.driverId));
   });
 
   router.get("/api/v1/finance/ai-analyst", (req, res) => {
-    const auth = resolveApiKeyAuth(req, "openride:finance:read");
+    const auth = resolveApiKeyAuth(req, res, "openride:finance:read");
     if ("error" in auth) return res.status(auth.status).json({ error: auth.error });
     const summary = buildSummaryFromQuery(auth.ctx, req);
     res.setHeader("Cache-Control", "no-store");
@@ -671,7 +691,7 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
   });
 
   router.get("/api/v1/finance/summary", (req, res) => {
-    const auth = resolveApiKeyAuth(req, "openride:finance:read");
+    const auth = resolveApiKeyAuth(req, res, "openride:finance:read");
     if ("error" in auth) return res.status(auth.status).json({ error: auth.error });
     const summary = buildSummaryFromQuery(auth.ctx, req);
     res.setHeader("Cache-Control", "no-store");
@@ -679,7 +699,7 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
   });
 
   router.get("/api/v1/finance/transactions", (req, res) => {
-    const auth = resolveApiKeyAuth(req, "openride:finance:read");
+    const auth = resolveApiKeyAuth(req, res, "openride:finance:read");
     if ("error" in auth) return res.status(auth.status).json({ error: auth.error });
     syncDriverSettlementsIntoWallet(auth.ctx);
     const fromDate = typeof req.query.from === "string" ? req.query.from : undefined;
@@ -695,7 +715,7 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
   });
 
   router.post("/api/v1/finance/transactions", (req, res) => {
-    const auth = resolveApiKeyAuth(req, "openride:finance:write");
+    const auth = resolveApiKeyAuth(req, res, "openride:finance:write");
     if ("error" in auth) return res.status(auth.status).json({ error: auth.error });
     const parsed = CreateFinanceEntryInputSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -710,7 +730,7 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
   });
 
   router.post("/api/v1/finance/transactions/batch-sync", (req, res) => {
-    const auth = resolveApiKeyAuth(req, "openride:finance:write");
+    const auth = resolveApiKeyAuth(req, res, "openride:finance:write");
     if ("error" in auth) return res.status(auth.status).json({ error: auth.error });
     const parsed = BatchSyncBodySchema.safeParse(req.body);
     if (!parsed.success) {
@@ -728,7 +748,7 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
   });
 
   router.get("/api/v1/finance/export", (req, res) => {
-    const auth = resolveApiKeyAuth(req, "openride:finance:read");
+    const auth = resolveApiKeyAuth(req, res, "openride:finance:read");
     if ("error" in auth) return res.status(auth.status).json({ error: auth.error });
     syncDriverSettlementsIntoWallet(auth.ctx);
     const format = parseCsvFormat(req.query.format);

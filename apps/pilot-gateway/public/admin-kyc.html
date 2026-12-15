@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex, nofollow" />
     <title>OpenRide — Painel de Verificação CNH + EAR (LGPD)</title>
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#070b14" />
@@ -119,10 +120,10 @@
         <span class="pill" style="margin-bottom:8px;">Cofre Criptografado AES-256-GCM · LGPD</span>
         <h2>Acesso Restrito do Revisor / Operador</h2>
         <p class="muted" style="margin-top:0;">
-          Sessão isolada em cookie <code>HttpOnly</code> próprio (<code>openride_reviewer_session</code>), com proteção contra força bruta (<code>HTTP 429</code>).
+          Sessão isolada em cookie <code>HttpOnly</code> próprio, com proteção contra força bruta (<code>HTTP 429</code>).
         </p>
         <form id="reviewerLoginForm">
-          <label for="revPassword">Senha de Revisor (<code>OPENRIDE_REVIEWER_PASSWORD</code>)</label>
+          <label for="revPassword">Senha de Revisor</label>
           <input id="revPassword" type="password" required autocomplete="current-password" placeholder="Digite a senha do revisor" />
           <button type="submit" class="green">Entrar no Painel de Verificação →</button>
         </form>

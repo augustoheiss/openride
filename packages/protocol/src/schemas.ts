@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const OPENRIDE_PROTOCOL_VERSION = "0.1.0" as const;
-export const OPENRIDE_APP_VERSION = "0.9.0" as const;
+export const OPENRIDE_APP_VERSION = "0.9.1" as const;
 export const OPENRIDE_EXTENSION_URI = "https://openride.dev/ext/mobility/v1" as const;
 export const OPENRIDE_FINANCE_EXTENSION_URI = "https://openride.dev/ext/driver-finance/v1" as const;
 

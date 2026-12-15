@@ -15,6 +15,20 @@ function csvEscape(value: string | number | undefined | null, delimiter = ","): 
   return s;
 }
 
+/**
+ * Neutralizes CSV Formula Injection (DDE / Excel formulas starting with =, +, -, @, tab, CR)
+ * when exporting human-facing spreadsheets (excel_tabular). Pure numeric strings are preserved.
+ */
+function sanitizeExcelFormulaCell(value: string | number | undefined | null): string {
+  if (value === undefined || value === null) return "";
+  if (typeof value === "number") return String(value);
+  const s = String(value);
+  if (/^[\t\r]*[=+\-@]/.test(s) && !/^-?\d+(?:[.,]\d+)?$/.test(s.trim())) {
+    return `'${s}`;
+  }
+  return s;
+}
+
 function parseCsvLine(line: string, delimiter = ","): string[] {
   const out: string[] = [];
   let cur = "";
@@ -106,16 +120,16 @@ export function exportFinanceCsv(input: {
     const rows = input.entries.map((e) =>
       [
         e.date,
-        e.entryType,
-        e.category,
+        sanitizeExcelFormulaCell(e.entryType),
+        sanitizeExcelFormulaCell(e.category),
         (e.amountCents / 100).toFixed(2).replace(".", ","),
         e.tripKm !== undefined ? String(e.tripKm).replace(".", ",") : "",
         e.deadheadKm !== undefined ? String(e.deadheadKm).replace(".", ",") : "",
         e.durationMin ?? "",
         e.periodStart ?? "",
         e.periodEnd ?? "",
-        e.source,
-        e.description ?? "",
+        sanitizeExcelFormulaCell(e.source),
+        sanitizeExcelFormulaCell(e.description ?? ""),
       ]
         .map((v) => csvEscape(v, ";"))
         .join(";"),
