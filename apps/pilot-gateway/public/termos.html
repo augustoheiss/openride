@@ -1,0 +1,565 @@
+<!doctype html>
+<html lang="pt-BR" data-theme="dark" data-resolved-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#070b14" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>OpenRide — Termos de Uso &amp; Política de Privacidade (LGPD)</title>
+    <meta
+      name="description"
+      content="Termos e Condições Gerais de Uso e Política de Privacidade (LGPD — Lei nº 13.709/2018) do OpenRide: proteção equilibrada para o operador, motoristas autônomos e passageiros."
+    />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23070b14'/%3E%3Cpath d='M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z' fill='%230e1525' stroke='%2310b981' stroke-width='3.5'/%3E%3Cpath d='M23 39C23 28 41 36 41 25' fill='none' stroke='%2338bdf8' stroke-width='3.5' stroke-linecap='round'/%3E%3Ccircle cx='23' cy='39' r='4' fill='%2310b981'/%3E%3Ccircle cx='41' cy='25' r='4' fill='%23f59e0b'/%3E%3C/svg%3E"
+    />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("openride_theme") || "dark";
+          var r =
+            t === "system"
+              ? window.matchMedia("(prefers-color-scheme: light)").matches
+                ? "light"
+                : "dark"
+              : t;
+          document.documentElement.setAttribute("data-theme", t);
+          document.documentElement.setAttribute("data-resolved-theme", r);
+        } catch (e) {}
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+    />
+    <link rel="stylesheet" href="/assets/openride-ui.css" />
+    <script src="/assets/openride-ui.js"></script>
+    <style>
+      .legal-toc {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 14px;
+      }
+      .legal-toc a {
+        display: inline-flex;
+        align-items: center;
+        padding: 6px 12px;
+        border-radius: 999px;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-subtle);
+        color: var(--text);
+        text-decoration: none;
+        font-size: 0.8rem;
+        font-weight: 600;
+      }
+      .legal-toc a:hover {
+        border-color: var(--green);
+        color: var(--green);
+      }
+      .legal-summary-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+        gap: 12px;
+        margin-top: 14px;
+      }
+      .legal-mini {
+        padding: 12px 14px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--bg-subtle);
+      }
+      .legal-mini h3 {
+        margin: 0 0 6px;
+        font-size: 0.92rem;
+        color: var(--text);
+      }
+      .legal-mini p {
+        margin: 0;
+        font-size: 0.82rem;
+        color: var(--muted);
+        line-height: 1.48;
+      }
+      .legal-section {
+        scroll-margin-top: 84px;
+      }
+      .legal-section h2 {
+        margin-top: 0;
+        font-size: 1.15rem;
+      }
+      .legal-section h3 {
+        margin: 16px 0 6px;
+        font-size: 0.98rem;
+      }
+      .legal-section p,
+      .legal-section li {
+        font-size: 0.91rem;
+        line-height: 1.62;
+        color: var(--text-soft, var(--muted));
+      }
+      .legal-section ul,
+      .legal-section ol {
+        margin: 6px 0 10px;
+        padding-left: 20px;
+      }
+      .legal-table-wrap {
+        overflow-x: auto;
+        margin: 12px 0;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+      }
+      table.legal-table {
+        width: 100%;
+        border-collapse: collapse;
+        min-width: 680px;
+        font-size: 0.83rem;
+      }
+      table.legal-table th,
+      table.legal-table td {
+        text-align: left;
+        vertical-align: top;
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--border);
+        line-height: 1.45;
+      }
+      table.legal-table th {
+        background: var(--bg-subtle);
+        color: var(--text);
+        font-weight: 700;
+        font-size: 0.8rem;
+      }
+      table.legal-table tr:last-child td {
+        border-bottom: 0;
+      }
+      .legal-callout {
+        padding: 12px 14px;
+        border-radius: 10px;
+        border-left: 3px solid var(--amber, #f59e0b);
+        background: rgba(245, 158, 11, 0.08);
+        font-size: 0.86rem;
+        line-height: 1.55;
+        margin: 12px 0;
+      }
+      .legal-callout--green {
+        border-left-color: var(--green, #10b981);
+        background: rgba(16, 185, 129, 0.08);
+      }
+      .legal-meta-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 10px;
+      }
+      .part-badge {
+        display: inline-block;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-size: 0.72rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        background: rgba(56, 189, 248, 0.14);
+        color: var(--accent, #38bdf8);
+        margin-bottom: 8px;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="or-header">
+      <div class="or-header-inner">
+        <a href="/" class="or-brand" aria-label="OpenRide Página Inicial">
+          <svg class="or-brand-logo" viewBox="0 0 64 64" aria-hidden="true">
+            <rect width="64" height="64" rx="16" fill="#0e1525" stroke="rgba(148,163,184,0.28)" stroke-width="2" />
+            <path d="M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z" fill="#070b14" stroke="#10b981" stroke-width="3.2" />
+            <path d="M23 39C23 28 41 36 41 25" fill="none" stroke="#38bdf8" stroke-width="3.2" stroke-linecap="round" />
+            <circle cx="23" cy="39" r="3.8" fill="#10b981" />
+            <circle cx="41" cy="25" r="3.8" fill="#f59e0b" />
+          </svg>
+          <span class="or-brand-text">
+            <span class="or-brand-name">OpenRide</span>
+            <span class="or-brand-sub">Termos &amp; LGPD</span>
+          </span>
+        </a>
+
+        <div class="or-header-right">
+          <nav class="or-nav" id="orMainNav" aria-label="Navegação principal">
+            <a href="/">Início</a>
+            <a href="/book">Agendar Corrida</a>
+            <a href="/map">Mapa Vivo</a>
+            <a href="/cadastro" class="highlight">Sou Motorista</a>
+            <a href="/meu-painel">Meu Painel</a>
+            <a href="/apoiar" id="navSupportLink" class="hidden support-nav">♥ Apoiar</a>
+          </nav>
+
+          <div class="theme-toggle" role="radiogroup" aria-label="Tema da interface">
+            <button type="button" class="theme-toggle-option" data-theme="light" role="radio" aria-checked="false">☀ Claro</button>
+            <button type="button" class="theme-toggle-option active" data-theme="dark" role="radio" aria-checked="true">🌙 Escuro</button>
+            <button type="button" class="theme-toggle-option" data-theme="system" role="radio" aria-checked="false">Auto</button>
+          </div>
+
+          <button type="button" class="or-menu-btn" aria-label="Abrir menu" aria-expanded="false" aria-controls="orMainNav">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <line x1="3" y1="6" x2="21" y2="6" />
+              <line x1="3" y1="12" x2="21" y2="12" />
+              <line x1="3" y1="18" x2="21" y2="18" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="or-main or-main--narrow">
+      <!-- HERO + RESUMO EM CAMADAS -->
+      <section class="card card--trust">
+        <div class="legal-meta-bar">
+          <span class="pill" id="termsVersionBadge">Versão 2026-12-15-v1</span>
+          <span class="pill demo">Vigência: 15 de dezembro de 2026</span>
+          <span class="pill demo">Lei nº 13.709/2018 (LGPD)</span>
+        </div>
+        <h1 style="margin:12px 0 8px;font-size:1.45rem;line-height:1.25;">
+          Termos e Condições de Uso &amp; Política de Privacidade (LGPD)
+        </h1>
+        <p class="muted" style="margin:0;">
+          Este documento protege de forma equilibrada e transparente o <strong>operador desta instância</strong> (<span id="legalOperatorNameHero">Operador desta Instância OpenRide</span>), os <strong>motoristas particulares autônomos</strong> e os <strong>passageiros</strong>, em conformidade com a legislação brasileira aplicável (LGPD, Marco Civil da Internet, Código Civil, CDC e Lei nº 13.640/2018).
+        </p>
+
+        <div class="legal-summary-grid">
+          <div class="legal-mini">
+            <h3>🛠️ Operador / Software</h3>
+            <p>Plataforma aberta (Apache-2.0) de agendamento direto. Taxa de <strong>R$ 0,00</strong> e sem custódia de valores de corridas.</p>
+          </div>
+          <div class="legal-mini">
+            <h3>🚗 Motorista Autônomo</h3>
+            <p>Mantém <strong>100% da corrida</strong> e total autonomia de preço/horários. Exige CNH com EAR, CRLV em dia e Seguro APP.</p>
+          </div>
+          <div class="legal-mini">
+            <h3>👤 Passageiro</h3>
+            <p>Vê faixa ou preço antes de confirmar, recebe código <code>#XXXX</code>, acompanha no mapa e tem contato protegido até o aceite.</p>
+          </div>
+          <div class="legal-mini">
+            <h3>🔐 Privacidade &amp; LGPD</h3>
+            <p>Zero venda de dados, zero anúncios, CNH cifrada e expurgada após revisão, GPS vivo só em RAM (TTL 60s) e exclusão direta.</p>
+          </div>
+        </div>
+
+        <nav class="legal-toc" aria-label="Navegação do documento">
+          <a href="#operador">1. Natureza e Operador</a>
+          <a href="#motoristas">2. Motoristas</a>
+          <a href="#passageiros">3. Passageiros</a>
+          <a href="#responsabilidade">4. Limites e Conduta</a>
+          <a href="#privacidade">5. Privacidade / Controlador</a>
+          <a href="#mapa-dados">6. Inventário de Dados</a>
+          <a href="#seguranca">8. Segurança e Incidentes</a>
+          <a href="#direitos-lgpd">9. Direitos Art. 18</a>
+          <a href="#foro">10. Foro e Aviso Legal</a>
+        </nav>
+      </section>
+
+      <!-- PARTE I: TERMOS DE USO -->
+      <section class="card legal-section" id="termos">
+        <span class="part-badge">Parte I — Termos e Condições Gerais de Uso</span>
+        <div id="operador">
+          <h2>1. Objeto, Código Aberto e Natureza da Plataforma</h2>
+          <p>
+            O <strong>OpenRide</strong> é um software aberto de protocolo federado (<strong>A2A + MCP</strong>, distribuído sob licença <strong>Apache-2.0</strong>) disponibilizado nesta instância por <strong id="legalOperatorName">Operador desta Instância OpenRide</strong> (&ldquo;Operador&rdquo;). Sua finalidade exclusiva é oferecer infraestrutura tecnológica para publicação de pedidos de viagem, descoberta de motoristas particulares independentes, cálculo informativo de rotas e comunicação operacional direta.
+          </p>
+          <ul>
+            <li><strong>Taxa de plataforma zero (0%):</strong> o Operador não cobra comissão, porcentagem nem tarifa de intermediação sobre as corridas.</li>
+            <li><strong>Ausência de custódia financeira:</strong> todo pagamento de corrida (Pix direto no embarque ou modalidade pré-paga via API Pix própria do motorista) ocorre diretamente entre passageiro e motorista. O Operador não recebe, retém nem gerencia saldos de viagens.</li>
+            <li><strong>Apoio voluntário desvinculado (<code>/apoiar</code>):</strong> eventuais contribuições financeiras voluntárias para custos de servidor e manutenção do projeto aberto são facultativas, não remuneram corridas, não conferem privilégio na fila e jamais devem ser utilizadas para pagar viagens.</li>
+            <li><strong>Inexistência de vínculo empregatício ou societário:</strong> o Operador não é empresa de transporte coletivo ou individual, não possui frota própria e não estabelece relação de emprego, subordinação, exclusividade, jornada mínima ou sociedade com os motoristas cadastrados.</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="card legal-section" id="motoristas">
+        <h2>2. Direitos, Deveres e Proteções do Motorista Autônomo</h2>
+        <h3>2.1 Autonomia e Garantias</h3>
+        <ul>
+          <li>O motorista define livremente sua tarifa por km, tarifa mínima, custos operacionais, lucro líquido mínimo (protegido pelo <em>PolicyGuard</em>), área de atuação, raio de alertas e horários bloqueados.</li>
+          <li>Fica com <strong>100% do valor combinado</strong> em cada corrida e pode aceitar, recusar ou pausar sua disponibilidade a qualquer momento, sem punição algorítmica oculta.</li>
+          <li>Pode configurar voluntariamente colegas de confiança (<em>handoff federado A2A</em>) para encaminhar corridas quando sua agenda estiver ocupada.</li>
+        </ul>
+        <h3>2.2 Requisitos Legais e Obrigações</h3>
+        <ul>
+          <li>Para operar em modo real, o motorista declara e comprova cumprir os requisitos do transporte remunerado privado individual previstos na <strong>Lei nº 13.640/2018</strong> (que alterou a Lei nº 12.587/2012), no Código de Trânsito Brasileiro (CTB) e nas normas municipais aplicáveis, incluindo: <strong>CNH definitiva com observação EAR</strong>, veículo regular (<strong>CRLV</strong>) e <strong>Seguro APP</strong> (Acidentes Pessoais a Passageiros) ativo.</li>
+          <li>O selo <em>&ldquo;CNH + EAR Verificada&rdquo;</em> representa conferência documental pontual realizada na data da análise (com validade atrelada ao vencimento da CNH). Em caso de vencimento, revogação ou suspeita de irregularidade, o agente pode ser suspenso automaticamente até nova validação.</li>
+          <li>O motorista é integralmente responsável pela condução segura, manutenção veicular, cobertura de seguros, emissão de recibos/notas fiscais quando exigível, recolhimento de tributos (IR, INSS/MEI, ISS) e cumprimento das leis de trânsito e acessibilidade.</li>
+          <li><strong>Uso exclusivo e confidencialidade:</strong> ao aceitar uma corrida aberta e receber o telefone/contato do passageiro, o motorista só pode utilizá-lo para executar aquela viagem específica, sendo proibido armazenar, compartilhar, revender ou enviar mensagens comerciais não solicitadas (Art. 6º e 7º da LGPD).</li>
+        </ul>
+      </section>
+
+      <section class="card legal-section" id="passageiros">
+        <h2>3. Direitos, Deveres e Proteções do Passageiro</h2>
+        <h3>3.1 Transparência e Segurança</h3>
+        <ul>
+          <li>No <strong>Pedido Aberto</strong>, o passageiro define origem, destino, horário e a faixa de preço <code>[mínimo, máximo]</code> que aceita pagar. No agendamento direto, visualiza o valor fechado antes de confirmar.</li>
+          <li>Após o aceite, recebe identificação da reserva, código de embarque (ex.: <code>#XXXX</code>), links de verificação e acompanhamento ao vivo da rota (quando o motorista estiver transmitindo GPS).</li>
+          <li><strong>Sigilo de contato:</strong> o telefone/WhatsApp opcional informado no Pedido Aberto é cifrado em disco (<code>AES-256-GCM</code>) e revelado exclusivamente ao motorista verificado que aceitar primeiro a corrida.</li>
+          <li><strong>Direitos do consumidor preservados:</strong> nada nestes Termos limita ou afasta os direitos irrenunciáveis assegurados pelo <strong>Código de Defesa do Consumidor (Lei nº 8.078/1990)</strong> no que for aplicável à relação de prestação de serviço de transporte contratada com o motorista.</li>
+        </ul>
+        <h3>3.2 Cancelamentos, Estornos e Deveres</h3>
+        <ul>
+          <li>O passageiro compromete-se a fornecer informações verídicas de embarque/destino, respeitar o horário combinado, tratar o motorista com urbanidade, utilizar cinto de segurança e não solicitar transporte de itens ilícitos.</li>
+          <li>Em corridas no modo <strong>&ldquo;Pagar no Embarque via Pix Direto&rdquo;</strong>, não há retenção antecipada pelo Operador nem estorno automático de valores que não passaram pelo sistema.</li>
+          <li>Em corridas <strong>pré-pagas via API Pix própria do motorista</strong>, aplicam-se a janela de cancelamento gratuito e o percentual de reembolso exibidos antes da confirmação. Por integridade, <strong>corridas marcadas como concluídas ou já iniciadas têm cancelamento e estorno automático bloqueados</strong> — eventuais disputas posteriores são tratadas diretamente entre passageiro e motorista, sem prejuízo do acesso às vias administrativas e judiciais cabíveis.</li>
+          <li>O passageiro deve conferir o veículo, a identidade do motorista e o código de embarque antes de entrar no automóvel.</li>
+        </ul>
+      </section>
+
+      <section class="card legal-section" id="responsabilidade">
+        <h2>4. Disponibilidade, Limitação de Responsabilidade e Condutas Proibidas</h2>
+        <h3>4.1 Serviços de Terceiros e Disponibilidade</h3>
+        <p>
+          Por se tratar de software aberto disponibilizado sob licença <strong>Apache-2.0</strong> (<em>&ldquo;no estado em que se encontra&rdquo;</em>), o Operador busca manter alta disponibilidade e segurança, mas não garante operação ininterrupta nem se responsabiliza por indisponibilidades causadas por redes móveis, GPS do dispositivo, provedores externos de mapas/rotas (OpenStreetMap, Nominatim, OSRM, Google Maps), bancos/Pix, e-mail ou WhatsApp.
+        </p>
+        <h3>4.2 Alocação Equilibrada de Responsabilidade</h3>
+        <ul>
+          <li>Na extensão máxima permitida pela legislação brasileira, o Operador <strong>não responde</strong> por acidentes de trânsito, atrasos, extravios de objetos, danos físicos ou materiais ocorridos durante o transporte físico, inexatidão de informações prestadas por usuários ou inadimplência de pagamento direto entre passageiro e motorista.</li>
+          <li>Esta limitação <strong>não exclui</strong> eventual responsabilidade direta do Operador por dolo, culpa grave ou descumprimento comprovado de obrigações legais próprias (inclusive sob a LGPD, Art. 42).</li>
+        </ul>
+        <h3>4.3 Condutas Proibidas e Suspensão</h3>
+        <p>É expressamente proibido e sujeito a suspensão ou banimento da instância:</p>
+        <ul>
+          <li>Enviar documentos falsos, adulterados ou de terceiros na verificação CNH/EAR;</li>
+          <li>Praticar fraude, assédio, discriminação, ameaça, uso indevido de dados pessoais ou spam via contatos obtidos em corridas;</li>
+          <li>Tentar explorar vulnerabilidades, burlar isolamento de contas, falsificar localização GPS, fazer scraping abusivo ou ataques de negação de serviço.</li>
+        </ul>
+        <h3>4.4 Propriedade Intelectual</h3>
+        <p>
+          O código-fonte do protocolo OpenRide é licenciado sob <strong>Apache-2.0</strong>. Cada motorista permanece titular dos dados de sua carteira de clientes e de suas políticas tarifárias; cada usuário permanece titular dos dados pessoais que fornece.
+        </p>
+      </section>
+
+      <!-- PARTE II: POLÍTICA DE PRIVACIDADE (LGPD) -->
+      <section class="card legal-section" id="privacidade">
+        <span class="part-badge">Parte II — Política de Privacidade &amp; Proteção de Dados (LGPD)</span>
+        <h2>5. Controlador, Encarregado (DPO) e Autoridade Nacional</h2>
+        <p>
+          Em conformidade com a <strong>Lei Geral de Proteção de Dados Pessoais — LGPD (Lei nº 13.709/2018)</strong> e o <strong>Marco Civil da Internet (Lei nº 12.965/2014)</strong>, o tratamento de dados pessoais nesta instância é regido por minimização, finalidade específica, transparência e segurança.
+        </p>
+        <div class="legal-callout legal-callout--green" id="legalContactBox">
+          <strong>Controlador / Operador desta instância:</strong> <span id="legalOperatorNamePrivacy">Operador desta Instância OpenRide</span><br />
+          <strong>Canal do Encarregado (DPO) / Privacidade:</strong> <span id="legalContactEmailSlot">Consulte o responsável direto desta instância antes de operar em escala comercial (variável <code>OPENRIDE_LEGAL_CONTACT_EMAIL</code>).</span><br />
+          <strong>Autoridade Nacional (ANPD):</strong> caso entenda que sua solicitação não foi atendida adequadamente, você pode peticionar junto à Autoridade Nacional de Proteção de Dados em <a href="https://www.gov.br/anpd" target="_blank" rel="noopener">gov.br/anpd</a>.
+        </div>
+      </section>
+
+      <section class="card legal-section" id="mapa-dados">
+        <h2>6. Inventário Real de Dados, Bases Legais e Retenção</h2>
+        <p>
+          Esta tabela reflete exatamente o que o código desta versão do OpenRide armazena, onde fica gravado, qual a base legal na LGPD e quando é eliminado:
+        </p>
+        <div class="legal-table-wrap">
+          <table class="legal-table">
+            <thead>
+              <tr>
+                <th>Categoria / Fluxo</th>
+                <th>Dados Tratados</th>
+                <th>Finalidade</th>
+                <th>Base Legal (LGPD)</th>
+                <th>Retenção &amp; Eliminação</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Conta de Motorista</strong><br /><span class="muted">(SQLite local)</span></td>
+                <td>Nome comercial, cidade/UF, e-mail de login, hash da senha (<code>scrypt</code> + salt aleatório), versão/data do aceite dos Termos.</td>
+                <td>Autenticação segura, publicação no diretório e comprovação de aceite dos Termos.</td>
+                <td>Execução de contrato (Art. 7º, V) e exercício regular de direitos (Art. 7º, VI).</td>
+                <td>Enquanto a conta estiver ativa; apagado via <code>DELETE /api/me/account</code> (cascata SQLite).</td>
+              </tr>
+              <tr>
+                <td><strong>Verificação KYC</strong><br /><span class="muted">(Cofre cifrado + metadados)</span></td>
+                <td>Arquivo temporário da CNH Digital/EAR (opcional: CRLV/APP), categoria, validade e hash SHA-256.</td>
+                <td>Prevenção à fraude e conferência do requisito legal EAR (Lei nº 13.640/2018).</td>
+                <td>Cumprimento de obrigação legal/regulatória (Art. 7º, II) e prevenção à fraude (Art. 11º, II, &ldquo;g&rdquo;).</td>
+                <td>Arquivo binário cifrado em <code>AES-256-GCM</code> é <strong>sobrescrito com zeros e apagado imediatamente após a decisão do revisor</strong> (ou em até 7 dias se abandonado). Metadados ficam até exclusão da conta.</td>
+              </tr>
+              <tr>
+                <td><strong>Pix Privado &amp; Alertas</strong><br /><span class="muted">(SQLite cifrado)</span></td>
+                <td>Chave Pix do motorista (opcional), token de API Pix (cifrado), WhatsApp/e-mail de alertas (cifrado), raio de alerta.</td>
+                <td>Gerar Pix Copia e Cola direto ao motorista e enviar alertas de corridas próximas.</td>
+                <td>Execução de contrato (Art. 7º, V) e consentimento configurável (Art. 7º, I).</td>
+                <td>Nunca expostos em rotas públicas. Desativáveis a qualquer momento em <code>/meu-painel</code> e removidos na exclusão da conta.</td>
+              </tr>
+              <tr>
+                <td><strong>Pedido Aberto &amp; Reserva</strong><br /><span class="muted">(SQLite local)</span></td>
+                <td>Nome/identificador do passageiro, origem/destino, horário, faixa ou valor, observações, telefone opcional cifrado em <code>AES-256-GCM</code>.</td>
+                <td>Conectar passageiro e motorista, viabilizar a viagem e registrar histórico de liquidação/cancelamento.</td>
+                <td>Execução de contrato (Art. 7º, V) e defesa regular de direitos (Art. 7º, VI).</td>
+                <td>Contato do passageiro só é revelado ao motorista vencedor após o aceite. Registros estritamente necessários podem ser mantidos pelo prazo legal aplicável (Art. 16, I).</td>
+              </tr>
+              <tr>
+                <td><strong>Localização GPS &amp; Mapa H3</strong><br /><span class="muted">(RAM + agregado anônimo)</span></td>
+                <td>Coordenadas ao vivo do motorista (em RAM, TTL 60s) e contagens diárias anônimas agregadas por célula Uber H3 Res-9.</td>
+                <td>Exibir disponibilidade no mapa ao vivo, acompanhar corrida ativa e calcular raio de despacho.</td>
+                <td>Execução de contrato (Art. 7º, V) e legítimo interesse com minimização (Art. 7º, IX).</td>
+                <td><strong>Zero histórico persistente de trajeto individual em disco.</strong> Ao ficar Offline, o marcador sai da RAM imediatamente; dados H3 são agregados sem identificar pessoas.</td>
+              </tr>
+              <tr>
+                <td><strong>Cookies &amp; Logs Técnicos</strong><br /><span class="muted">(Sessão e segurança)</span></td>
+                <td>Cookie estritamente necessário <code>openride_session</code> (<code>HttpOnly</code>, <code>SameSite=Strict</code>), endereço IP temporário em memória para rate-limit e preferência de tema no <code>localStorage</code>.</td>
+                <td>Manter login seguro, mitigar força bruta (HTTP 429) e salvar tema claro/escuro.</td>
+                <td>Execução de contrato (Art. 7º, V) e legítimo interesse em segurança (Art. 7º, IX).</td>
+                <td><strong>Zero cookies de publicidade, rastreadores ou venda de dados.</strong> Sessão expira ou é revogada no logout.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="muted" style="font-size:0.82rem;">
+          <strong>Backups de segurança:</strong> backups atômicos SQLite (<code>VACUUM INTO</code>) são mantidos com retenção padrão de 14 dias exclusivamente para recuperação de desastres; dados apagados em produção deixam de existir nos backups assim que o ciclo expira.
+        </p>
+      </section>
+
+      <section class="card legal-section" id="compartilhamento">
+        <h2>7. Compartilhamento, Operadores Terceiros e Transferência Internacional</h2>
+        <p>
+          O OpenRide <strong>não vende, não aluga e não comercializa dados pessoais</strong>, e não envia dados brutos de passageiros ou motoristas para treinamento de modelos de IA de terceiros. O compartilhamento ocorre apenas quando estritamente necessário para operar a viagem ou a infraestrutura:
+        </p>
+        <ul>
+          <li><strong>Entre passageiro e motorista:</strong> somente os dados necessários à execução da corrida contratada (e o contato do passageiro apenas após o aceite).</li>
+          <li><strong>Infraestrutura e hospedagem:</strong> servidor VPS contratado pelo Operador, com tráfego protegido por HTTPS/TLS.</li>
+          <li><strong>Mapas e geocodificação:</strong> consultas de endereço/rota enviam apenas o termo ou coordenadas consultadas aos serviços de mapas configurados (OpenStreetMap/Nominatim, OSRM quando habilitado, ou link externo aberto voluntariamente no Google Maps).</li>
+          <li><strong>Alertas opcionais (e-mail / WhatsApp):</strong> quando o motorista ativa alertas, apenas o destinatário e o resumo da corrida (sem telefone do passageiro antes do aceite) trafegam pelo provedor configurado nesta instância (ex.: Resend, Brevo, SMTP ou Evolution API auto-hospedada).</li>
+          <li><strong>Instituições de pagamento:</strong> no Pix direto ou API Pix própria do motorista, a liquidação ocorre diretamente no ambiente bancário/BCB escolhido pelo usuário.</li>
+        </ul>
+        <p>
+          Quando algum operador externo processar dados fora do Brasil (ex.: provedores globais de e-mail transacional ou CDN de fontes), a transferência internacional segue os mecanismos previstos no <strong>Art. 33 da LGPD</strong> (cláusulas contratuais adequadas, padrões internacionais de segurança e envio mínimo de dados).
+        </p>
+      </section>
+
+      <section class="card legal-section" id="seguranca">
+        <h2>8. Segurança da Informação e Resposta a Incidentes</h2>
+        <p>
+          Adotamos medidas técnicas e administrativas proporcionais ao risco (<strong>Art. 46 da LGPD</strong>), incluindo criptografia em trânsito (<strong>HTTPS/TLS</strong>), hash de senhas com <strong>scrypt</strong>, criptografia em repouso <strong>AES-256-GCM</strong> para documentos KYC temporários, chaves/tokens Pix e contatos cifrados, cookies <code>HttpOnly</code>/<code>SameSite=Strict</code>, isolamento estrito entre contas (HTTP 403), proteção anti-SSRF, rate-limiting contra força bruta (HTTP 429) e sanitização XSS.
+        </p>
+        <p>
+          Em caso de incidente de segurança que possa acarretar risco ou dano relevante aos titulares (<strong>Art. 48 da LGPD</strong>), o Operador adotará medidas imediatas de contenção e comunicará a <strong>ANPD</strong> e os titulares afetados no prazo regulamentar (<strong>3 dias úteis</strong> a partir da ciência, nos termos da Resolução CD/ANPD nº 15/2024), informando a natureza do incidente, os dados afetados, os riscos e as recomendações de mitigação.
+        </p>
+      </section>
+
+      <section class="card legal-section" id="direitos-lgpd">
+        <h2>9. Seus Direitos como Titular (Art. 18 da LGPD) &amp; Autoatendimento</h2>
+        <p>Você pode exercer gratuitamente os direitos previstos no Art. 18 da LGPD, incluindo:</p>
+        <ul>
+          <li>Confirmação da existência de tratamento e <strong>acesso</strong> aos seus dados;</li>
+          <li><strong>Correção</strong> de dados incompletos, inexatos ou desatualizados;</li>
+          <li><strong>Portabilidade / exportação</strong> em formato JSON estruturado;</li>
+          <li><strong>Eliminação</strong> de dados pessoais tratados com base em consentimento ou exclusão permanente da conta (observadas as exceções legais do Art. 16 da LGPD);</li>
+          <li><strong>Revogação de consentimento</strong> (ex.: desligar alertas de e-mail/WhatsApp ou GPS ao vivo instantaneamente);</li>
+          <li>Informação sobre compartilhamento e possibilidade de petição à ANPD.</li>
+        </ul>
+        <div class="legal-callout legal-callout--green">
+          <strong>Autoatendimento imediato para motoristas:</strong> acesse <a href="/meu-painel#privacyRightsCard"><strong>Meu Painel → Privacidade &amp; Direitos LGPD</strong></a> para <strong>exportar seus dados em JSON</strong> ou <strong>excluir sua conta permanentemente</strong> (com confirmação de senha, expurgo do cofre KYC, limpeza de GPS em RAM, desativação do agente A2A e recibo criptográfico SHA-256).<br />
+          <strong>Passageiros e demais requisições:</strong> utilize o canal de privacidade indicado na Seção 5. Solicitações são respondidas em até <strong>15 dias</strong> (Art. 19, II, LGPD).
+        </div>
+      </section>
+
+      <section class="card legal-section" id="foro">
+        <h2>10. Alterações, Legislação Aplicável, Foro e Aviso Legal</h2>
+        <ul>
+          <li><strong>Vigência e atualizações:</strong> esta versão (<code id="termsVersionCode">2026-12-15-v1</code>) pode ser atualizada para refletir melhorias de segurança, novos recursos ou exigências legais. Alterações relevantes serão destacadas nesta página com nova data e identificador de versão.</li>
+          <li><strong>Legislação e foro:</strong> este documento é regido pelas leis da República Federativa do Brasil. Fica eleito: <span id="legalForumText">Foro do domicílio do consumidor (quando aplicável, Art. 101, I, CDC) ou foro competente conforme a legislação brasileira.</span></li>
+        </ul>
+        <div class="legal-callout">
+          <strong>Nota de transparência:</strong> este texto foi elaborado como política técnica e operacional alinhada à arquitetura real do OpenRide e à legislação brasileira vigente (LGPD, Marco Civil da Internet, Código Civil, CDC e Lei nº 13.640/2018), mas <strong>não substitui revisão jurídica formal por advogado(a) inscrito(a) na OAB</strong>, especialmente para adequação à regulamentação municipal específica de transporte remunerado privado e à constituição societária/tributária do operador.
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;">
+          <a href="/" class="btn secondary" style="width:auto;margin-top:0;">← Voltar ao Início</a>
+          <a href="/book" class="btn green" style="width:auto;margin-top:0;">Agendar Corrida</a>
+          <a href="/meu-painel#privacyRightsCard" class="btn secondary" style="width:auto;margin-top:0;">Meu Painel (Direitos LGPD)</a>
+        </div>
+      </section>
+    </main>
+
+    <footer class="or-footer">
+      <div class="or-footer-inner">
+        <div style="max-width:520px;">
+          <strong style="color:var(--text);">OpenRide Protocol</strong> · Licença Apache-2.0
+          <p style="margin:6px 0 0;">
+            Software aberto de agendamento direto (taxa de plataforma R$ 0,00). O transporte e o pagamento Pix acontecem diretamente entre passageiro e motorista particular habilitado.
+          </p>
+        </div>
+        <div class="or-footer-links">
+          <a href="/book">Agendar Corrida</a>
+          <a href="/map">Mapa Vivo</a>
+          <a href="/cadastro">Cadastrar Motorista</a>
+          <a href="/termos">Termos de Uso</a>
+          <a href="/privacidade">Privacidade &amp; LGPD</a>
+          <a href="/apoiar" id="footerSupportLink" class="hidden">♥ Apoiar Projeto</a>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/sw.js").catch(() => {});
+      }
+
+      async function hydrateLegalConfig() {
+        try {
+          const cfg = window.openrideGetPublicConfig
+            ? await window.openrideGetPublicConfig()
+            : await fetch("/api/public/config").then((r) => r.json());
+          if (!cfg) return;
+
+          if (cfg.supportPixEnabled) {
+            const sup = document.getElementById("footerSupportLink");
+            if (sup) sup.classList.remove("hidden");
+          }
+
+          if (cfg.termsVersion) {
+            const badge = document.getElementById("termsVersionBadge");
+            const code = document.getElementById("termsVersionCode");
+            if (badge) badge.textContent = `Versão ${cfg.termsVersion}`;
+            if (code) code.textContent = cfg.termsVersion;
+          }
+
+          if (cfg.legalOperatorName) {
+            const h = document.getElementById("legalOperatorNameHero");
+            const b = document.getElementById("legalOperatorName");
+            const p = document.getElementById("legalOperatorNamePrivacy");
+            if (h) h.textContent = cfg.legalOperatorName;
+            if (b) b.textContent = cfg.legalOperatorName;
+            if (p) p.textContent = cfg.legalOperatorName;
+          }
+
+          if (cfg.legalContactEmail) {
+            const slot = document.getElementById("legalContactEmailSlot");
+            if (slot) {
+              const link = document.createElement("a");
+              link.href = `mailto:${cfg.legalContactEmail}`;
+              link.textContent = cfg.legalContactEmail;
+              slot.replaceChildren(link);
+            }
+          }
+
+          if (cfg.legalForum) {
+            const forumEl = document.getElementById("legalForumText");
+            if (forumEl) forumEl.textContent = cfg.legalForum;
+          }
+        } catch {
+          // Keep safe default labels
+        }
+      }
+
+      hydrateLegalConfig();
+
+      if (location.pathname === "/privacidade") {
+        window.addEventListener("DOMContentLoaded", () => {
+          setTimeout(() => {
+            const el = document.getElementById("privacidade");
+            if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+          }, 120);
+        });
+      }
+    </script>
+  </body>
+</html>

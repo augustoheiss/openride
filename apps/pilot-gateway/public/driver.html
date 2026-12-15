@@ -399,7 +399,50 @@
         <button type="button" onclick="blockWindow()">Bloquear Janela</button>
         <div id="blockMsg" class="muted" style="margin-top:8px;"></div>
       </section>
+
+      <section class="card hidden" id="privacyRightsCard">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <h2 style="margin:0;">🔐 Privacidade &amp; Direitos LGPD (Art. 18)</h2>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:0.82rem;">
+            <a href="/termos" target="_blank" rel="noopener">Termos de Uso</a>
+            <a href="/privacidade" target="_blank" rel="noopener">Política LGPD</a>
+          </div>
+        </div>
+        <p class="muted" style="margin:8px 0 12px;">
+          Você tem controle total sobre seus dados nesta instância: exporte uma cópia estruturada em JSON ou exclua sua conta permanentemente (com expurgo de documentos KYC, remoção do diretório A2A e limpeza de GPS em RAM).
+        </p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button type="button" class="secondary small" onclick="exportMyLgpdData()">Exportar Meus Dados (LGPD JSON)</button>
+        </div>
+        <details class="dev-box" style="margin-top:12px;">
+          <summary>Excluir minha conta permanentemente (irreversível)</summary>
+          <p class="muted" style="margin:8px 0;">
+            Confirme sua senha atual para apagar sua conta, sessões, preferências e política do agente A2A. Corridas em andamento precisam ser finalizadas ou canceladas antes.
+          </p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">
+            <div style="flex:1;min-width:200px;">
+              <label for="deleteAccountPassword">Sua senha atual</label>
+              <input id="deleteAccountPassword" type="password" autocomplete="current-password" placeholder="Confirme sua senha" style="margin-bottom:0;" />
+            </div>
+            <button type="button" class="danger small" onclick="deleteMyDriverAccount()">Excluir Minha Conta</button>
+          </div>
+        </details>
+        <div id="privacyRightsMsg" class="muted" style="margin-top:8px;"></div>
+      </section>
     </main>
+
+    <footer class="or-footer">
+      <div class="or-footer-inner">
+        <div><strong style="color:var(--text);">OpenRide Protocol</strong> · Licença Apache-2.0 · Taxa 0%</div>
+        <div class="or-footer-links">
+          <a href="/">Início</a>
+          <a href="/book">Agendar Corrida</a>
+          <a href="/map">Mapa Vivo</a>
+          <a href="/termos">Termos de Uso</a>
+          <a href="/privacidade">Privacidade &amp; LGPD</a>
+        </div>
+      </div>
+    </footer>
 
     <script src="/vendor/leaflet/leaflet.js"></script>
     <script>
@@ -495,6 +538,7 @@
         document.getElementById("policyCard").classList.add("hidden");
         document.getElementById("openRequestsCard").classList.add("hidden");
         document.getElementById("scheduleCard").classList.add("hidden");
+        document.getElementById("privacyRightsCard").classList.add("hidden");
         document.getElementById("logoutBtn").classList.add("hidden");
         if (mode === "demo") {
           document.getElementById("legacyDemoBox").classList.remove("hidden");
@@ -521,6 +565,7 @@
           document.getElementById("liveGpsCard").classList.remove("hidden");
           document.getElementById("whatsappAlertsCard").classList.remove("hidden");
           document.getElementById("pixCard").classList.remove("hidden");
+          document.getElementById("privacyRightsCard").classList.remove("hidden");
           if (data.alertPrefs) {
             renderWhatsAppAlertPrefs(data.alertPrefs, data.whatsappProvider, data.emailProvider);
           }
@@ -566,6 +611,7 @@
           document.getElementById("peersCard").classList.add("hidden");
           document.getElementById("pixCard").classList.add("hidden");
           document.getElementById("openRequestsCard").classList.add("hidden");
+          document.getElementById("privacyRightsCard").classList.add("hidden");
           document.getElementById("scheduleCard").classList.remove("hidden");
           initDefaultBlockInputs();
         }
@@ -1664,6 +1710,70 @@
           ? `<span class="ok">Bloqueio removido — horário liberado na agenda!</span>`
           : `<span class="err">${escapeHtml(data.error || "Erro ao remover bloqueio.")}</span>`;
         await loadDashboard();
+      }
+
+      async function exportMyLgpdData() {
+        const msg = document.getElementById("privacyRightsMsg");
+        msg.className = "muted";
+        msg.textContent = "Gerando exportação JSON dos seus dados (LGPD Art. 18)...";
+        try {
+          const res = await fetch("/api/me/privacy/export?download=1", { credentials: "same-origin" });
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            msg.innerHTML = `<span class="err">${escapeHtml(errData.error || "Não foi possível exportar seus dados.")}</span>`;
+            return;
+          }
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `openride-lgpd-export-${activeDriverId || "conta"}.json`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          msg.innerHTML = `<span class="ok">Exportação JSON baixada com sucesso!</span>`;
+        } catch {
+          msg.innerHTML = `<span class="err">Erro de rede ao exportar seus dados.</span>`;
+        }
+      }
+
+      async function deleteMyDriverAccount() {
+        const msg = document.getElementById("privacyRightsMsg");
+        const pwInput = document.getElementById("deleteAccountPassword");
+        const password = pwInput?.value || "";
+        if (!password) {
+          msg.innerHTML = `<span class="err">Informe sua senha atual para confirmar a exclusão.</span>`;
+          return;
+        }
+        const confirmed = window.openrideConfirmModal
+          ? await window.openrideConfirmModal({
+              title: "Excluir conta permanentemente?",
+              message:
+                "Esta ação é irreversível: sua conta, sessões, preferências, documentos KYC e agente A2A serão removidos desta instância. Deseja continuar?",
+              confirmLabel: "Sim, excluir minha conta",
+              cancelLabel: "Cancelar",
+              danger: true,
+            })
+          : window.confirm("Tem certeza que deseja excluir sua conta permanentemente?");
+        if (!confirmed) return;
+
+        msg.className = "muted";
+        msg.textContent = "Excluindo conta e purgando dados associados...";
+        const res = await fetch("/api/me/account", {
+          method: "DELETE",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
+          if (pwInput) pwInput.value = "";
+          if (window.openrideToast) window.openrideToast("Conta excluída com sucesso (LGPD).", "success");
+          showLoggedOut("real");
+          return;
+        }
+        msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível excluir a conta.")}</span>`;
       }
 
       async function bootstrap() {

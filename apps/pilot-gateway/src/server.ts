@@ -51,6 +51,7 @@ import {
 } from "@openride/directory";
 import { FleetTelemetrySimulator, TelemetryEngine, snapToH3Center } from "@openride/telemetry";
 import {
+  CURRENT_TERMS_VERSION,
   DriverAuthService,
   DriverRegisterInputSchema,
   buildClearReviewerSessionCookieHeader,
@@ -148,6 +149,12 @@ export interface PilotGatewayOptions {
   whatsappAlertNotifier?: WhatsAppAlertNotifierPort;
   /** Optional custom Email outbound notifier (defaults to OPENRIDE_EMAIL_PROVIDER env) */
   emailAlertNotifier?: EmailAlertNotifierPort;
+  /** Legal operator name displayed on /termos and /privacidade */
+  legalOperatorName?: string;
+  /** Optional privacy/DPO contact email displayed on /termos and /privacidade */
+  legalContactEmail?: string;
+  /** Legal forum description displayed on /termos and /privacidade */
+  legalForum?: string;
 }
 
 export interface RunningPilotGateway {
@@ -575,6 +582,20 @@ export async function startPilotGateway(
     `http://${host}:${requestedPort}`
   ).replace(/\/+$/, "");
   const alertTestRateLimiter = new SlidingWindowRateLimiter(3, 10 * 60_000);
+  const legalOperatorName =
+    (options.legalOperatorName ?? process.env.OPENRIDE_OPERATOR_NAME ?? "").trim() ||
+    "Operador desta Instância OpenRide";
+  const rawLegalContactEmail = (
+    options.legalContactEmail ??
+    process.env.OPENRIDE_LEGAL_CONTACT_EMAIL ??
+    ""
+  ).trim();
+  const legalContactEmail = rawLegalContactEmail
+    ? normalizeEmailAddress(rawLegalContactEmail)
+    : null;
+  const legalForum =
+    (options.legalForum ?? process.env.OPENRIDE_LEGAL_FORUM ?? "").trim() ||
+    "Foro do domicílio do consumidor (quando aplicável, Art. 101, I, CDC) ou foro competente conforme a legislação brasileira.";
 
   const findActiveRideForDriver = (srv: RunningDriverAgentServer): ActiveRideDropoffInfo | undefined => {
     const trackings = srv.ledger.listBookingTrackings(srv.driverId);
@@ -1182,6 +1203,12 @@ export async function startPilotGateway(
   app.get("/apoiar", (_req, res) => {
     res.sendFile(path.join(publicDir, "apoiar.html"));
   });
+  app.get("/termos", (_req, res) => {
+    res.sendFile(path.join(publicDir, "termos.html"));
+  });
+  app.get("/privacidade", (_req, res) => {
+    res.sendFile(path.join(publicDir, "termos.html"));
+  });
 
   // Root Federated Hub A2A Discovery Card
   app.get("/.well-known/agent-card.json", (_req, res) => {
@@ -1212,6 +1239,11 @@ export async function startPilotGateway(
       inviteCodeRequired: Boolean(inviteCode),
       supportPixEnabled: Boolean(supportPixConfig),
       whatsappAlertsProvider: whatsappAlertNotifier.providerName,
+      emailAlertsProvider: emailAlertNotifier.providerName,
+      termsVersion: CURRENT_TERMS_VERSION,
+      legalOperatorName,
+      legalContactEmail,
+      legalForum,
     });
   });
 
@@ -1289,6 +1321,10 @@ export async function startPilotGateway(
         displayName: input.displayName,
         city: input.city,
         pixKey: input.pixKey,
+        termsVersion: input.termsAccepted
+          ? input.termsVersion?.trim() || CURRENT_TERMS_VERSION
+          : undefined,
+        termsAcceptedAtIso: input.termsAccepted ? nowFn().toISOString() : undefined,
       });
 
       if (input.emailAlertsEnabled === true) {
@@ -1764,6 +1800,147 @@ export async function startPilotGateway(
       channel: "whatsapp",
       provider: result.provider,
       externalId: result.externalId,
+    });
+  });
+
+  // ------------------------------------------------------------------
+  // LGPD Art. 18 Self-Service Rights (Data Export & Account Erasure)
+  // ------------------------------------------------------------------
+  app.get("/api/me/privacy/export", requireOwnDriverSession, (req, res) => {
+    const session = getDriverSession(req);
+    res.setHeader("Cache-Control", "no-store");
+    const srv = drivers.get(session.driverId);
+    const policyFile = path.join(dataDir, "policies", `${session.driverId}.json`);
+    const policy =
+      srv?.policy ?? (fs.existsSync(policyFile) ? loadDriverPolicyFromFile(policyFile) : null);
+    const prefs = auth.getDriverAlertPrefs(session.driverId);
+    const payload = {
+      exportedAtIso: nowFn().toISOString(),
+      termsVersion: CURRENT_TERMS_VERSION,
+      legalOperatorName,
+      account: auth.getAccountPrivacyRecord(session.driverId) ?? null,
+      policy,
+      verification: auth.getVerificationRecord(session.driverId) ?? null,
+      verificationDocuments: auth.listVerificationDocs(session.driverId, false),
+      alertPreferences: {
+        whatsappAlertsEnabled: prefs.whatsappAlertsEnabled,
+        whatsappMasked: prefs.whatsappMasked ?? null,
+        emailAlertsEnabled: prefs.emailAlertsEnabled,
+        alertEmail: prefs.alertEmail ?? null,
+        alertEmailMasked: prefs.alertEmailMasked ?? null,
+        alertRadiusKm: prefs.alertRadiusKm,
+        alertFromBaseWhenOffline: prefs.alertFromBaseWhenOffline,
+        minAlertCooldownSec: prefs.minAlertCooldownSec,
+        updatedAtIso: prefs.updatedAtIso ?? null,
+      },
+      activeSlots: srv ? srv.ledger.listActiveSlots(session.driverId) : [],
+      settlements: srv
+        ? srv.ledger
+            .listBookingSettlements(session.driverId)
+            .map((s) => ({ ...s, cancelTokenHash: undefined }))
+        : [],
+      telemetryStorage: "RAM-only TTL 60s (zero persistent GPS trail)",
+    };
+
+    if (req.query.download === "1") {
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="openride-lgpd-export-${session.driverId}.json"`,
+      );
+    }
+    return res.json(payload);
+  });
+
+  app.delete("/api/me/account", requireOwnDriverSession, async (req, res) => {
+    const session = getDriverSession(req);
+    const rateKey = `del:${session.driverId}`;
+    const rate = loginRateLimiter.check(rateKey);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas tentativas inválidas. Aguarde ${rate.retryAfterSeconds}s.`,
+      });
+    }
+
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+    if (!auth.verifyDriverPassword(session.driverId, password)) {
+      loginRateLimiter.recordFailure(rateKey);
+      return res.status(403).json({
+        error: "Senha incorreta. Confirme sua senha atual para excluir a conta.",
+      });
+    }
+    loginRateLimiter.reset(rateKey);
+
+    const srv = drivers.get(session.driverId);
+    if (srv) {
+      const trackings = srv.ledger.listBookingTrackings(session.driverId);
+      const hasActiveRide = trackings.some(
+        (t) => t.liveStatus === "EN_ROUTE_PICKUP" || t.liveStatus === "IN_PROGRESS",
+      );
+      if (hasActiveRide) {
+        return res.status(409).json({
+          code: "ACTIVE_RIDE_IN_PROGRESS",
+          error: "Finalize ou cancele sua corrida em andamento antes de excluir sua conta.",
+        });
+      }
+    }
+
+    // 1. Purge any remaining encrypted KYC vault documents from disk
+    let purgedVaultDocs = 0;
+    for (const doc of auth.listVerificationDocs(session.driverId, true)) {
+      if (kycVault.purgeDocument(doc.docId)) {
+        purgedVaultDocs += 1;
+      }
+    }
+
+    // 2. Purge live GPS & ephemeral telemetry from RAM
+    driverLastKnownCoords.delete(session.driverId);
+    let removedTelemetry = telemetry.removeVehicle(`drv-live-${session.driverId}`);
+    const trackedIds = driverLiveEphemeralIds.get(session.driverId);
+    if (trackedIds) {
+      for (const id of trackedIds) {
+        if (telemetry.removeVehicle(id)) removedTelemetry = true;
+      }
+      driverLiveEphemeralIds.delete(session.driverId);
+    }
+    if (removedTelemetry) {
+      broadcastTelemetrySnapshot();
+    }
+
+    // 3. Decommission live A2A agent and remove from federated directory
+    await decommissionDriverAgent(session.driverId);
+
+    // 4. Remove policy JSON file on disk
+    const policyFile = path.join(dataDir, "policies", `${session.driverId}.json`);
+    if (fs.existsSync(policyFile)) {
+      fs.rmSync(policyFile, { force: true });
+    }
+
+    // 5. Delete SQLite account (CASCADE removes sessions, verifications, alert prefs, pix configs)
+    auth.deleteAccount(session.driverId);
+
+    // 6. Postcondition verification
+    const verifiedZeroAccount = !auth.getAccountPrivacyRecord(session.driverId);
+
+    // 7. Clear session cookie and return zero-PII SHA-256 erasure receipt
+    res.setHeader("Set-Cookie", buildClearSessionCookieHeader());
+    const erasureId = `lgpd_${crypto.randomBytes(8).toString("hex")}`;
+    const subjectHash = crypto
+      .createHash("sha256")
+      .update(`erasure-audit:${session.driverId}`)
+      .digest("hex");
+
+    return res.json({
+      ok: true,
+      erasureReceipt: {
+        erasureId,
+        subjectHash,
+        purgedVaultDocs,
+        verifiedZeroAccount,
+        deletedAtIso: nowFn().toISOString(),
+        retentionNote:
+          "Registros fiscais/financeiros estritamente necessários ao cumprimento de obrigação legal ou defesa regular de direitos podem ser retidos conforme Art. 16, I da LGPD.",
+      },
     });
   });
 

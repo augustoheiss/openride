@@ -16,6 +16,7 @@ import { maskEmailAddress } from "./email-alerts.js";
 
 export const SESSION_COOKIE_NAME = "openride_session" as const;
 export const REVIEWER_SESSION_COOKIE_NAME = "openride_reviewer_session" as const;
+export const CURRENT_TERMS_VERSION = "2026-12-15-v1" as const;
 
 export const DriverRegisterInputSchema = z.object({
   email: z.string().email().max(120),
@@ -37,6 +38,8 @@ export const DriverRegisterInputSchema = z.object({
   hasEarDeclaration: z.boolean().default(true),
   hasAppInsuranceDeclaration: z.boolean().default(true),
   emailAlertsEnabled: z.boolean().optional(),
+  termsAccepted: z.boolean().optional(),
+  termsVersion: z.string().max(40).optional(),
   rememberMe: z.boolean().default(true),
 });
 export type DriverRegisterInput = z.infer<typeof DriverRegisterInputSchema>;
@@ -309,7 +312,9 @@ export class DriverAuthService {
         display_name TEXT NOT NULL,
         city TEXT NOT NULL,
         pix_key TEXT,
-        created_at_iso TEXT NOT NULL
+        created_at_iso TEXT NOT NULL,
+        terms_version TEXT,
+        terms_accepted_at_iso TEXT
       );
 
       CREATE TABLE IF NOT EXISTS driver_sessions (
@@ -392,6 +397,17 @@ export class DriverAuthService {
         `ALTER TABLE driver_alert_prefs ADD COLUMN email_alerts_enabled INTEGER NOT NULL DEFAULT 0;`,
       );
     }
+
+    const accountCols = this.db
+      .prepare(`PRAGMA table_info(driver_accounts)`)
+      .all() as Array<{ name: string }>;
+    const accountColNames = new Set(accountCols.map((c) => c.name));
+    if (!accountColNames.has("terms_version")) {
+      this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN terms_version TEXT;`);
+    }
+    if (!accountColNames.has("terms_accepted_at_iso")) {
+      this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN terms_accepted_at_iso TEXT;`);
+    }
   }
 
   createAccount(input: {
@@ -401,6 +417,8 @@ export class DriverAuthService {
     displayName: string;
     city: string;
     pixKey?: string;
+    termsVersion?: string;
+    termsAcceptedAtIso?: string;
   }): StoredDriverAccount {
     const emailNorm = input.email.trim().toLowerCase();
     const existing = this.db
@@ -419,10 +437,22 @@ export class DriverAuthService {
     this.db
       .prepare(
         `INSERT INTO driver_accounts (
-          driver_id, email, password_salt, password_hash, display_name, city, pix_key, created_at_iso
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          driver_id, email, password_salt, password_hash, display_name, city, pix_key,
+          created_at_iso, terms_version, terms_accepted_at_iso
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(driverId, emailNorm, salt, hash, input.displayName.trim(), input.city.trim(), cleanPix, now);
+      .run(
+        driverId,
+        emailNorm,
+        salt,
+        hash,
+        input.displayName.trim(),
+        input.city.trim(),
+        cleanPix,
+        now,
+        input.termsVersion?.trim() || null,
+        input.termsAcceptedAtIso?.trim() || null,
+      );
 
     return {
       driverId,
@@ -431,6 +461,63 @@ export class DriverAuthService {
       city: input.city.trim(),
       pixKey: cleanPix ?? undefined,
     };
+  }
+
+  getAccountPrivacyRecord(driverId: string): {
+    driverId: string;
+    email: string;
+    displayName: string;
+    city: string;
+    pixKeyConfigured: boolean;
+    createdAtIso: string;
+    termsVersion?: string;
+    termsAcceptedAtIso?: string;
+  } | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT driver_id, email, display_name, city, pix_key, created_at_iso,
+                terms_version, terms_accepted_at_iso
+         FROM driver_accounts WHERE driver_id = ?`,
+      )
+      .get(driverId) as
+      | {
+          driver_id: string;
+          email: string;
+          display_name: string;
+          city: string;
+          pix_key: string | null;
+          created_at_iso: string;
+          terms_version: string | null;
+          terms_accepted_at_iso: string | null;
+        }
+      | undefined;
+    if (!row) return undefined;
+    return {
+      driverId: row.driver_id,
+      email: row.email,
+      displayName: row.display_name,
+      city: row.city,
+      pixKeyConfigured: Boolean(row.pix_key),
+      createdAtIso: row.created_at_iso,
+      termsVersion: row.terms_version ?? undefined,
+      termsAcceptedAtIso: row.terms_accepted_at_iso ?? undefined,
+    };
+  }
+
+  verifyDriverPassword(driverId: string, password: string): boolean {
+    if (!password) return false;
+    const row = this.db
+      .prepare(`SELECT password_salt, password_hash FROM driver_accounts WHERE driver_id = ?`)
+      .get(driverId) as { password_salt: string; password_hash: string } | undefined;
+    if (!row) return false;
+    return verifyPassword(password, row.password_salt, row.password_hash);
+  }
+
+  deleteAccount(driverId: string): boolean {
+    const res = this.db
+      .prepare(`DELETE FROM driver_accounts WHERE driver_id = ?`)
+      .run(driverId);
+    return Number(res.changes) > 0;
   }
 
   authenticateCredentials(email: string, password: string): AuthenticatedDriver | null {

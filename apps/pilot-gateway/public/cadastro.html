@@ -249,6 +249,10 @@
           <span>Receber alertas automáticos de viagens avulsas e confirmações no meu e-mail (gratuito · sem risco de bloqueio)</span>
         </label>
         <label class="check-row">
+          <input id="acceptTerms" type="checkbox" required />
+          <span>Li e concordo com os <a href="/termos" target="_blank" rel="noopener">Termos de Uso</a> e a <a href="/privacidade" target="_blank" rel="noopener">Política de Privacidade (LGPD)</a> do OpenRide.</span>
+        </label>
+        <label class="check-row">
           <input id="rememberMe" type="checkbox" checked />
           <span>Manter conectado neste dispositivo por 30 dias (Cookie HttpOnly)</span>
         </label>
@@ -257,6 +261,18 @@
         <div id="formMsg" class="muted" style="margin-top:10px;"></div>
       </form>
     </main>
+
+    <footer class="or-footer">
+      <div class="or-footer-inner">
+        <div><strong style="color:var(--text);">OpenRide Protocol</strong> · Licença Apache-2.0 · Taxa 0%</div>
+        <div class="or-footer-links">
+          <a href="/book">Agendar Corrida</a>
+          <a href="/map">Mapa Vivo</a>
+          <a href="/termos">Termos de Uso</a>
+          <a href="/privacidade">Privacidade &amp; LGPD</a>
+        </div>
+      </div>
+    </footer>
 
     <script>
       if ("serviceWorker" in navigator) {
@@ -426,6 +442,8 @@
             hasEarDeclaration: document.getElementById("hasEar").checked,
             hasAppInsuranceDeclaration: document.getElementById("hasAppInsurance").checked,
             emailAlertsEnabled: document.getElementById("emailAlertsEnabled").checked,
+            termsAccepted: document.getElementById("acceptTerms").checked,
+            termsVersion: "2026-12-15-v1",
             rememberMe: document.getElementById("rememberMe").checked,
           };
 

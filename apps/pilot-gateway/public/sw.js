@@ -1,4 +1,4 @@
-const CACHE_NAME = "openride-shell-v0.8.1";
+const CACHE_NAME = "openride-shell-v0.8.2";
 const SHELL_URLS = [
   "/assets/openride-ui.css",
   "/assets/openride-ui.js",

@@ -292,6 +292,9 @@
         </div>
 
         <button type="button" id="quoteBtn" class="green" onclick="handlePrimaryBookingAction()">Publicar Pedido Aberto (0% Taxa) →</button>
+        <div class="muted" style="margin-top:8px;font-size:0.78rem;">
+          Ao publicar ou confirmar uma viagem, você concorda com os <a href="/termos" target="_blank" rel="noopener">Termos de Uso</a> e a <a href="/privacidade" target="_blank" rel="noopener">Política de Privacidade (LGPD)</a>. O transporte e o pagamento Pix acontecem diretamente entre passageiro e motorista autônomo (taxa plataforma R$ 0,00).
+        </div>
         <div id="statusMsg" class="muted" style="margin-top:10px;"></div>
       </section>
 
@@ -375,6 +378,18 @@
         <div id="cancelResultBox" class="muted" style="margin-top:10px;"></div>
       </section>
     </main>
+
+    <footer class="or-footer">
+      <div class="or-footer-inner">
+        <div><strong style="color:var(--text);">OpenRide Protocol</strong> · Licença Apache-2.0 · Taxa 0%</div>
+        <div class="or-footer-links">
+          <a href="/">Início</a>
+          <a href="/map">Mapa Vivo</a>
+          <a href="/termos">Termos de Uso</a>
+          <a href="/privacidade">Privacidade &amp; LGPD</a>
+        </div>
+      </div>
+    </footer>
 
     <!-- Central de Segurança / SOS -->
     <dialog id="safetyCenterDialog" class="or-dialog" aria-labelledby="safetyDialogTitle">
