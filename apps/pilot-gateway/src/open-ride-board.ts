@@ -282,8 +282,6 @@ export class OpenRideBoardService {
         ON open_ride_requests (passenger_id, status);
       CREATE INDEX IF NOT EXISTS idx_open_requests_driver_booking
         ON open_ride_requests (claimed_by_driver_id, booking_id);
-      CREATE INDEX IF NOT EXISTS idx_open_requests_target_driver
-        ON open_ride_requests (target_driver_id, status);
 
       CREATE TABLE IF NOT EXISTS open_request_alert_log (
         request_id TEXT NOT NULL,
@@ -307,7 +305,14 @@ export class OpenRideBoardService {
     const reqTableSql = this.db
       .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'open_ride_requests'`)
       .get() as { sql?: string } | undefined;
-    if (reqTableSql?.sql && !reqTableSql.sql.includes("'DECLINED'")) {
+    const reqCols = this.db
+      .prepare(`PRAGMA table_info(open_ride_requests)`)
+      .all() as Array<{ name: string }>;
+    const reqColNames = new Set(reqCols.map((c) => c.name));
+    if (
+      (reqTableSql?.sql && !reqTableSql.sql.includes("'DECLINED'")) ||
+      !reqColNames.has("target_driver_id")
+    ) {
       this.withImmediateTx(() => {
         this.db.exec(`
           CREATE TABLE open_ride_requests_v9 (
@@ -368,11 +373,14 @@ export class OpenRideBoardService {
             ON open_ride_requests (passenger_id, status);
           CREATE INDEX IF NOT EXISTS idx_open_requests_driver_booking
             ON open_ride_requests (claimed_by_driver_id, booking_id);
-          CREATE INDEX IF NOT EXISTS idx_open_requests_target_driver
-            ON open_ride_requests (target_driver_id, status);
         `);
       });
     }
+
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_open_requests_target_driver
+        ON open_ride_requests (target_driver_id, status);
+    `);
 
     const alertLogCols = this.db
       .prepare(`PRAGMA table_info(open_request_alert_log)`)

@@ -357,4 +357,102 @@ describe("Onda 9.1 — Correções da Auditoria (LGPD Carteira, CSV Formula Inje
       .join("\n");
     expect(nonCommentLines).not.toContain("Content-Security-Policy");
   });
+
+  it("upgrades a legacy v0.8 open-requests.sqlite (without target_driver_id/DECLINED) cleanly on gateway boot without crashing", async () => {
+    const dataDir = createTmpDir();
+    const dbDir = path.join(dataDir, "db");
+    fs.mkdirSync(dbDir, { recursive: true });
+
+    // Create exact v0.8 open_ride_requests schema (pre-Wave-9: no visibility, no target_driver_id, no 'DECLINED')
+    const legacyDbPath = path.join(dbDir, "open-requests.sqlite");
+    const raw = new DatabaseSync(legacyDbPath);
+    const futureStart = new Date(Date.now() + 2 * 3600_000).toISOString();
+    const futureEnd = new Date(Date.now() + 3 * 3600_000).toISOString();
+    const futureExp = new Date(Date.now() + 4 * 3600_000).toISOString();
+    raw.exec(`
+      CREATE TABLE open_ride_requests (
+        request_id TEXT PRIMARY KEY,
+        passenger_id TEXT NOT NULL,
+        passenger_name TEXT NOT NULL,
+        passenger_contact_enc TEXT,
+        passenger_token_hash TEXT NOT NULL,
+        pickup_lat REAL NOT NULL,
+        pickup_lng REAL NOT NULL,
+        pickup_label TEXT NOT NULL,
+        dropoff_lat REAL NOT NULL,
+        dropoff_lng REAL NOT NULL,
+        dropoff_label TEXT NOT NULL,
+        estimated_distance_km REAL NOT NULL,
+        estimated_duration_min INTEGER NOT NULL,
+        scheduled_at_iso TEXT NOT NULL,
+        estimated_end_at_iso TEXT NOT NULL,
+        min_price_cents INTEGER NOT NULL,
+        max_price_cents INTEGER NOT NULL,
+        notes TEXT,
+        status TEXT NOT NULL CHECK(status IN ('OPEN', 'CLAIMED', 'CANCELLED', 'EXPIRED')),
+        claimed_by_driver_id TEXT,
+        claimed_by_display_name TEXT,
+        claimed_fare_cents INTEGER,
+        booking_id TEXT,
+        claimed_payload_json TEXT,
+        created_at_iso TEXT NOT NULL,
+        expires_at_iso TEXT NOT NULL,
+        updated_at_iso TEXT NOT NULL
+      );
+      INSERT INTO open_ride_requests VALUES (
+        'or_legacy_v08_1', 'pax_legacy', 'Passageiro v08', NULL, 'deadbeef',
+        -23.5614, -46.6559, 'Av. Paulista', -23.6261, -46.6564, 'Congonhas',
+        9.5, 22, '${futureStart}', '${futureEnd}',
+        3500, 5000, 'Corrida antes do upgrade', 'OPEN',
+        NULL, NULL, NULL, NULL, NULL,
+        '2026-12-15T10:00:00.000Z', '${futureExp}', '2026-12-15T10:00:00.000Z'
+      );
+    `);
+    raw.close();
+
+    // Boot v0.9.1 gateway directly against legacy v0.8 database — MUST succeed and preserve row!
+    const gw = await startPilotGateway({
+      mode: "real",
+      requireKyc: false,
+      port: 0,
+      dataDir,
+      geocoder: new OsmBrazilGeocoder({ offlineOnly: true }),
+    });
+    gateways.push(gw);
+
+    const health = await fetch(`${gw.url}/api/telemetry/snapshot`);
+    expect(health.status).toBe(200);
+
+    // Verify migrated schema has target_driver_id + index and preserved the v0.8 open request on disk
+    const verifyDb = new DatabaseSync(legacyDbPath, { readOnly: true });
+    try {
+      const migrated = verifyDb
+        .prepare(
+          `SELECT passenger_name, visibility, status, target_driver_id
+           FROM open_ride_requests WHERE request_id = ?`,
+        )
+        .get("or_legacy_v08_1") as
+        | {
+            passenger_name: string;
+            visibility: string;
+            status: string;
+            target_driver_id: string | null;
+          }
+        | undefined;
+      expect(migrated).toBeDefined();
+      expect(migrated?.passenger_name).toBe("Passageiro v08");
+      expect(migrated?.visibility).toBe("open");
+      expect(migrated?.status).toBe("OPEN");
+      expect(migrated?.target_driver_id).toBeNull();
+
+      const idx = verifyDb
+        .prepare(
+          `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_open_requests_target_driver'`,
+        )
+        .get() as { name?: string } | undefined;
+      expect(idx?.name).toBe("idx_open_requests_target_driver");
+    } finally {
+      verifyDb.close();
+    }
+  });
 });
