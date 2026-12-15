@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   ci:
-    name: Typecheck, Build, Tests & Docker Build
+    name: Typecheck, Build, Tests & Docker Smoke
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -36,14 +36,124 @@ jobs:
       - name: Build all workspaces
         run: npm run build
 
-      - name: Run unit, integration & security tests
+      - name: Run unit, integration, security & SQLite upgrade tests
         run: npm test
 
       - name: Run CLI simulator smoke check
         run: npm run sim:cli
 
+      - name: Validate Caddyfile & production Docker Compose syntax
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -e OPENRIDE_DOMAIN=pilot.openride.dev \
+            -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
+          OPENRIDE_DOMAIN=pilot.openride.dev \
+          OPENRIDE_NETWORK_SECRET=ci-validate-network-secret-32-chars-min \
+          OPENRIDE_PIX_WEBHOOK_SECRET=ci-validate-pix-webhook-secret-32-chars \
+          OPENRIDE_REVIEWER_PASSWORD=ci-validate-reviewer-password-strong \
+          OPENRIDE_KYC_VAULT_KEY=ci-validate-kyc-vault-key-32-chars-min \
+          docker compose -f deploy/docker-compose.prod.yml config -q
+
       - name: Validate production Docker image build
         run: docker build -t openride-app:ci .
+
+      - name: Smoke-test production Docker container (fresh + v0.7/v0.8 SQLite upgrades)
+        run: |
+          set -euo pipefail
+
+          cleanup_smoke() {
+            for C in openride-smoke-fresh openride-smoke-v0.7 openride-smoke-v0.8; do
+              docker exec "${C}" rm -rf /app/data/pilot-real >/dev/null 2>&1 || true
+              docker rm -f "${C}" >/dev/null 2>&1 || true
+            done
+            rm -rf /tmp/openride-ci-fresh /tmp/openride-ci-v0.7 /tmp/openride-ci-v0.8 /tmp/smoke-body.txt >/dev/null 2>&1 || true
+          }
+          trap cleanup_smoke EXIT
+
+          for SCENARIO in fresh v0.7 v0.8; do
+            DATA_ROOT="/tmp/openride-ci-${SCENARIO}"
+            CONTAINER="openride-smoke-${SCENARIO}"
+            rm -rf "${DATA_ROOT}"
+            mkdir -p "${DATA_ROOT}/pilot-real"
+
+            if [ "${SCENARIO}" != "fresh" ]; then
+              npx tsx scripts/seed-legacy-db.ts --version="${SCENARIO}" --data-dir="${DATA_ROOT}/pilot-real"
+            fi
+            chmod -R 777 "${DATA_ROOT}"
+
+            echo "=== Booting production container smoke test (${SCENARIO}) ==="
+            docker run -d \
+              --name "${CONTAINER}" \
+              -p 127.0.0.1:4199:4100 \
+              -v "${DATA_ROOT}:/app/data" \
+              -e OPENRIDE_MODE=real \
+              -e OPENRIDE_REQUIRE_KYC=true \
+              -e OPENRIDE_HOST=0.0.0.0 \
+              -e OPENRIDE_TRUST_PROXY=1 \
+              -e OPENRIDE_PILOT_PORT=4100 \
+              -e OPENRIDE_PUBLIC_BASE_URL=https://pilot.openride.dev \
+              -e OPENRIDE_NETWORK_SECRET=ci-smoke-network-secret-32-chars-min \
+              -e OPENRIDE_PIX_WEBHOOK_SECRET=ci-smoke-pix-webhook-secret-32-chars \
+              -e OPENRIDE_REVIEWER_PASSWORD=ci-smoke-reviewer-password-strong \
+              -e OPENRIDE_KYC_VAULT_KEY=ci-smoke-kyc-vault-key-32-chars-min \
+              openride-app:ci
+
+            HEALTHY=0
+            for i in $(seq 1 25); do
+              STATE=$(docker inspect -f '{{.State.Status}}' "${CONTAINER}" 2>/dev/null || echo "missing")
+              HEALTH=$(docker inspect -f '{{.State.Health.Status}}' "${CONTAINER}" 2>/dev/null || echo "none")
+              echo "[${SCENARIO}] Attempt ${i}/25: state=${STATE} health=${HEALTH}"
+              if [ "${STATE}" = "exited" ] || [ "${STATE}" = "dead" ]; then
+                echo "::error::Container ${CONTAINER} crashed on startup!"
+                docker logs --tail 80 "${CONTAINER}" 2>&1 || true
+                exit 1
+              fi
+              if [ "${HEALTH}" = "healthy" ]; then
+                HEALTHY=1
+                break
+              fi
+              sleep 2
+            done
+
+            if [ "${HEALTHY}" -ne 1 ]; then
+              echo "::error::Container ${CONTAINER} did not become healthy in time!"
+              docker logs --tail 80 "${CONTAINER}" 2>&1 || true
+              exit 1
+            fi
+
+            for ROUTE in "/" "/api/telemetry/snapshot" "/api/public/config" "/api/public/drivers" "/.well-known/agent-card.json" "/termos" "/sw.js" "/favicon.ico"; do
+              HTTP_CODE=$(curl -sS -o /tmp/smoke-body.txt -w "%{http_code}" "http://127.0.0.1:4199${ROUTE}")
+              echo "[${SCENARIO}] GET ${ROUTE} -> HTTP ${HTTP_CODE}"
+              if [ "${HTTP_CODE}" != "200" ]; then
+                echo "::error::Smoke test failed on ${ROUTE} (HTTP ${HTTP_CODE})"
+                cat /tmp/smoke-body.txt || true
+                docker logs --tail 80 "${CONTAINER}" 2>&1 || true
+                exit 1
+              fi
+            done
+
+            curl -fsS "http://127.0.0.1:4199/api/public/config" | grep -q '"mode":"real"' || {
+              echo "::error::Unexpected /api/public/config payload in ${SCENARIO} smoke test"
+              exit 1
+            }
+
+            if [ "${SCENARIO}" != "fresh" ]; then
+              curl -fsS "http://127.0.0.1:4199/api/public/drivers" | grep -q "drv-legacy-sp-001" || {
+                echo "::error::Legacy approved driver drv-legacy-sp-001 missing after ${SCENARIO} upgrade!"
+                docker logs --tail 80 "${CONTAINER}" 2>&1 || true
+                exit 1
+              }
+              # Verify online SQLite VACUUM INTO backup works inside the production container
+              docker exec "${CONTAINER}" ./node_modules/.bin/tsx scripts/backup-sqlite.ts --mode=real --data-dir=/app/data/pilot-real
+            fi
+
+            docker exec "${CONTAINER}" rm -rf /app/data/pilot-real >/dev/null 2>&1 || true
+            docker rm -f "${CONTAINER}" >/dev/null
+            rm -rf "${DATA_ROOT}"
+          done
 
   deploy:
     name: Auto-Deploy to Production VPS
@@ -55,7 +165,7 @@ jobs:
       group: production-vps-deploy
       cancel-in-progress: false
     steps:
-      - name: Deploy over SSH
+      - name: Deploy over SSH (with pre-deploy backup & automatic rollback)
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
@@ -82,26 +192,43 @@ jobs:
           printf '%s\n' "${VPS_SSH_KNOWN_HOSTS}" | tr -d '\r' > ~/.ssh/known_hosts
           chmod 644 ~/.ssh/known_hosts
 
-          trap 'rm -f ~/.ssh/id_ed25519' EXIT
-
-          ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15 "${SSH_USER}@${VPS_HOST}" 'bash -s' <<'REMOTE'
+          cat <<'REMOTE' > /tmp/openride-vps-deploy.sh
           set -euo pipefail
           cd /srv/openride
+
+          COMPOSE_ARGS=(
+            -f deploy/docker-compose.prod.yml
+            -f deploy/docker-compose.vps.yml
+            --env-file deploy/.env
+          )
+
+          PREV_SHA=$(git rev-parse HEAD)
+          HAS_ROLLBACK_IMAGE=0
+          if docker image inspect openride-app:local >/dev/null 2>&1; then
+            docker tag openride-app:local openride-app:rollback
+            HAS_ROLLBACK_IMAGE=1
+            echo "Tagged previous image openride-app:rollback (commit ${PREV_SHA})"
+          fi
+
+          # Online atomic SQLite snapshot before pulling or running any DB migration
+          if docker inspect -f '{{.State.Running}}' openride-app 2>/dev/null | grep -q '^true$'; then
+            echo "Running pre-deploy atomic SQLite backup..."
+            docker exec openride-app ./node_modules/.bin/tsx scripts/backup-sqlite.ts --mode=real --data-dir=/app/data/pilot-real \
+              || echo "WARN: pre-deploy backup failed; continuing carefully"
+          fi
+
           git fetch origin main
           git checkout main
           git pull --ff-only origin main
 
-          docker compose \
-            -f deploy/docker-compose.prod.yml \
-            -f deploy/docker-compose.vps.yml \
-            --env-file deploy/.env \
-            up -d --build openride backup
+          docker compose "${COMPOSE_ARGS[@]}" up -d --build openride backup
 
           echo "Waiting for openride-app healthcheck..."
           HEALTHY=0
-          for i in $(seq 1 15); do
+          for i in $(seq 1 20); do
             STATUS=$(docker inspect -f '{{.State.Health.Status}}' openride-app 2>/dev/null || echo "missing")
-            echo "Attempt ${i}/15: openride-app health=${STATUS}"
+            STATE=$(docker inspect -f '{{.State.Status}}' openride-app 2>/dev/null || echo "missing")
+            echo "Attempt ${i}/20: openride-app state=${STATE} health=${STATUS}"
             if [ "${STATUS}" = "healthy" ]; then
               HEALTHY=1
               break
@@ -110,8 +237,31 @@ jobs:
           done
 
           if [ "${HEALTHY}" -ne 1 ]; then
-            echo "openride-app did not become healthy in time; recent logs:"
-            docker logs --tail 50 openride-app 2>&1 || true
+            echo "::error::openride-app failed healthcheck after deploy; recent logs:"
+            docker logs --tail 80 openride-app 2>&1 || true
+
+            if [ "${HAS_ROLLBACK_IMAGE}" -eq 1 ]; then
+              echo ">>> Initiating automatic rollback to ${PREV_SHA} (openride-app:rollback)..."
+              git reset --hard "${PREV_SHA}"
+              docker tag openride-app:rollback openride-app:local
+              docker compose "${COMPOSE_ARGS[@]}" up -d --no-build openride backup
+
+              ROLLED_BACK=0
+              for r in $(seq 1 15); do
+                RB_STATUS=$(docker inspect -f '{{.State.Health.Status}}' openride-app 2>/dev/null || echo "missing")
+                echo "Rollback attempt ${r}/15: openride-app health=${RB_STATUS}"
+                if [ "${RB_STATUS}" = "healthy" ]; then
+                  ROLLED_BACK=1
+                  break
+                fi
+                sleep 3
+              done
+              if [ "${ROLLED_BACK}" -eq 1 ]; then
+                echo ">>> Automatic rollback SUCCEEDED: production restored to ${PREV_SHA}."
+              else
+                echo "::error::Automatic rollback ALSO failed healthcheck! Manual VPS check required."
+              fi
+            fi
             exit 1
           fi
 
@@ -119,3 +269,22 @@ jobs:
           echo "DEPLOY_COMMIT=$(git rev-parse --short HEAD)"
           docker ps --format "table {{.Names}}\t{{.Status}}"
           REMOTE
+
+          trap 'rm -f ~/.ssh/id_ed25519 /tmp/openride-vps-deploy.sh' EXIT
+
+          SSH_EXIT=0
+          for attempt in 1 2 3; do
+            set +e
+            ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15 "${SSH_USER}@${VPS_HOST}" 'bash -s' < /tmp/openride-vps-deploy.sh
+            SSH_EXIT=$?
+            set -e
+            if [ "${SSH_EXIT}" -eq 0 ]; then
+              break
+            fi
+            if [ "${SSH_EXIT}" -eq 255 ] && [ "${attempt}" -lt 3 ]; then
+              echo "Transient SSH connection error (exit 255, attempt ${attempt}/3). Retrying in 10s..."
+              sleep 10
+              continue
+            fi
+            exit "${SSH_EXIT}"
+          done
