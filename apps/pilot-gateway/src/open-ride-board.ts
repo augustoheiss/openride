@@ -1,0 +1,618 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+export type OpenRideRequestStatus = "OPEN" | "CLAIMED" | "CANCELLED" | "EXPIRED";
+
+export interface OpenRidePoint {
+  lat: number;
+  lng: number;
+  zoneLabel: string;
+}
+
+export interface OpenRideRequestPublic {
+  requestId: string;
+  passengerId: string;
+  passengerName: string;
+  hasContact: boolean;
+  pickup: OpenRidePoint;
+  dropoff: OpenRidePoint;
+  estimatedDistanceKm: number;
+  estimatedDurationMin: number;
+  scheduledAtIso: string;
+  estimatedEndAtIso: string;
+  minPriceCents: number;
+  maxPriceCents: number;
+  notes?: string;
+  status: OpenRideRequestStatus;
+  claimedByDriverId?: string;
+  claimedByDisplayName?: string;
+  claimedFareCents?: number;
+  bookingId?: string;
+  createdAtIso: string;
+  expiresAtIso: string;
+  updatedAtIso: string;
+}
+
+export interface CreateOpenRideRequestInput {
+  passengerId: string;
+  passengerName: string;
+  passengerContact?: string;
+  pickup: OpenRidePoint;
+  dropoff: OpenRidePoint;
+  estimatedDistanceKm: number;
+  estimatedDurationMin: number;
+  scheduledAtIso: string;
+  estimatedEndAtIso: string;
+  minPriceCents: number;
+  maxPriceCents: number;
+  notes?: string;
+}
+
+export type CreateOpenRideRequestResult =
+  | { ok: true; request: OpenRideRequestPublic; passengerToken: string }
+  | { ok: false; code: "INVALID_RANGE" | "TOO_MANY_OPEN_REQUESTS"; reason: string };
+
+export type BeginOpenClaimResult =
+  | { ok: true; request: OpenRideRequestPublic; passengerContact?: string }
+  | {
+      ok: false;
+      code: "NOT_FOUND" | "ALREADY_CLOSED" | "PRICE_OUT_OF_RANGE";
+      reason: string;
+    };
+
+export type CancelOpenRequestResult =
+  | { ok: true; request: OpenRideRequestPublic }
+  | {
+      ok: false;
+      code: "NOT_FOUND" | "UNAUTHORIZED" | "ALREADY_CLOSED";
+      reason: string;
+    };
+
+interface OpenRequestRow {
+  request_id: string;
+  passenger_id: string;
+  passenger_name: string;
+  passenger_contact_enc: string | null;
+  passenger_token_hash: string;
+  pickup_lat: number;
+  pickup_lng: number;
+  pickup_label: string;
+  dropoff_lat: number;
+  dropoff_lng: number;
+  dropoff_label: string;
+  estimated_distance_km: number;
+  estimated_duration_min: number;
+  scheduled_at_iso: string;
+  estimated_end_at_iso: string;
+  min_price_cents: number;
+  max_price_cents: number;
+  notes: string | null;
+  status: OpenRideRequestStatus;
+  claimed_by_driver_id: string | null;
+  claimed_by_display_name: string | null;
+  claimed_fare_cents: number | null;
+  booking_id: string | null;
+  claimed_payload_json: string | null;
+  created_at_iso: string;
+  expires_at_iso: string;
+  updated_at_iso: string;
+}
+
+const ENC_PREFIX = "enc:v1:";
+const MIN_OPEN_PRICE_CENTS = 500;
+const MAX_OPEN_PRICE_CENTS = 500_000;
+const MAX_OPEN_REQUESTS_PER_PASSENGER = 3;
+
+function hashToken(rawToken: string): string {
+  return crypto.createHash("sha256").update(rawToken).digest("hex");
+}
+
+function tokenMatchesHash(rawToken: string, storedHashHex: string): boolean {
+  if (!rawToken) return false;
+  const candidate = Buffer.from(hashToken(rawToken), "hex");
+  const expected = Buffer.from(storedHashHex, "hex");
+  if (candidate.length !== expected.length) return false;
+  return crypto.timingSafeEqual(candidate, expected);
+}
+
+function deriveContactKey(secret: string): Buffer {
+  return crypto.createHash("sha256").update(secret).digest();
+}
+
+function encryptContact(plain: string, key: Buffer): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(plain, "utf-8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${ENC_PREFIX}${iv.toString("base64url")}:${tag.toString("base64url")}:${encrypted.toString("base64url")}`;
+}
+
+function decryptContact(stored: string | null, key: Buffer): string | undefined {
+  if (!stored) return undefined;
+  if (!stored.startsWith(ENC_PREFIX)) return stored;
+  const parts = stored.slice(ENC_PREFIX.length).split(":");
+  if (parts.length !== 3) return undefined;
+  try {
+    const iv = Buffer.from(parts[0]!, "base64url");
+    const tag = Buffer.from(parts[1]!, "base64url");
+    const ciphertext = Buffer.from(parts[2]!, "base64url");
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf-8");
+  } catch {
+    return undefined;
+  }
+}
+
+function rowToPublic(row: OpenRequestRow): OpenRideRequestPublic {
+  return {
+    requestId: row.request_id,
+    passengerId: row.passenger_id,
+    passengerName: row.passenger_name,
+    hasContact: Boolean(row.passenger_contact_enc),
+    pickup: {
+      lat: row.pickup_lat,
+      lng: row.pickup_lng,
+      zoneLabel: row.pickup_label,
+    },
+    dropoff: {
+      lat: row.dropoff_lat,
+      lng: row.dropoff_lng,
+      zoneLabel: row.dropoff_label,
+    },
+    estimatedDistanceKm: row.estimated_distance_km,
+    estimatedDurationMin: row.estimated_duration_min,
+    scheduledAtIso: row.scheduled_at_iso,
+    estimatedEndAtIso: row.estimated_end_at_iso,
+    minPriceCents: row.min_price_cents,
+    maxPriceCents: row.max_price_cents,
+    notes: row.notes ?? undefined,
+    status: row.status,
+    claimedByDriverId: row.claimed_by_driver_id ?? undefined,
+    claimedByDisplayName: row.claimed_by_display_name ?? undefined,
+    claimedFareCents: row.claimed_fare_cents ?? undefined,
+    bookingId: row.booking_id ?? undefined,
+    createdAtIso: row.created_at_iso,
+    expiresAtIso: row.expires_at_iso,
+    updatedAtIso: row.updated_at_iso,
+  };
+}
+
+export class OpenRideBoardService {
+  private readonly db: DatabaseSync;
+  private readonly contactKey: Buffer;
+
+  constructor(dbFilePath: string, contactEncryptionSecret: string) {
+    fs.mkdirSync(path.dirname(dbFilePath), { recursive: true });
+    this.db = new DatabaseSync(dbFilePath);
+    this.contactKey = deriveContactKey(contactEncryptionSecret);
+
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA busy_timeout = 5000;
+      PRAGMA foreign_keys = ON;
+
+      CREATE TABLE IF NOT EXISTS open_ride_requests (
+        request_id TEXT PRIMARY KEY,
+        passenger_id TEXT NOT NULL,
+        passenger_name TEXT NOT NULL,
+        passenger_contact_enc TEXT,
+        passenger_token_hash TEXT NOT NULL,
+        pickup_lat REAL NOT NULL,
+        pickup_lng REAL NOT NULL,
+        pickup_label TEXT NOT NULL,
+        dropoff_lat REAL NOT NULL,
+        dropoff_lng REAL NOT NULL,
+        dropoff_label TEXT NOT NULL,
+        estimated_distance_km REAL NOT NULL,
+        estimated_duration_min INTEGER NOT NULL,
+        scheduled_at_iso TEXT NOT NULL,
+        estimated_end_at_iso TEXT NOT NULL,
+        min_price_cents INTEGER NOT NULL,
+        max_price_cents INTEGER NOT NULL,
+        notes TEXT,
+        status TEXT NOT NULL CHECK(status IN ('OPEN', 'CLAIMED', 'CANCELLED', 'EXPIRED')),
+        claimed_by_driver_id TEXT,
+        claimed_by_display_name TEXT,
+        claimed_fare_cents INTEGER,
+        booking_id TEXT,
+        claimed_payload_json TEXT,
+        created_at_iso TEXT NOT NULL,
+        expires_at_iso TEXT NOT NULL,
+        updated_at_iso TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_open_requests_status_exp
+        ON open_ride_requests (status, expires_at_iso);
+      CREATE INDEX IF NOT EXISTS idx_open_requests_passenger
+        ON open_ride_requests (passenger_id, status);
+      CREATE INDEX IF NOT EXISTS idx_open_requests_driver_booking
+        ON open_ride_requests (claimed_by_driver_id, booking_id);
+    `);
+  }
+
+  private withImmediateTx<T>(fn: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const result = fn();
+      this.db.exec("COMMIT;");
+      return result;
+    } catch (err) {
+      this.db.exec("ROLLBACK;");
+      throw err;
+    }
+  }
+
+  private expireStale(nowIso: string): void {
+    this.db
+      .prepare(
+        `UPDATE open_ride_requests
+         SET status = 'EXPIRED', updated_at_iso = ?
+         WHERE status = 'OPEN' AND expires_at_iso <= ?`,
+      )
+      .run(nowIso, nowIso);
+  }
+
+  createRequest(
+    input: CreateOpenRideRequestInput,
+    nowIso: string = new Date().toISOString(),
+  ): CreateOpenRideRequestResult {
+    const now = new Date(nowIso).toISOString();
+    const nowMs = Date.parse(now);
+    const scheduledMs = Date.parse(input.scheduledAtIso);
+
+    if (
+      !Number.isSafeInteger(input.minPriceCents) ||
+      !Number.isSafeInteger(input.maxPriceCents) ||
+      input.minPriceCents < MIN_OPEN_PRICE_CENTS ||
+      input.maxPriceCents < input.minPriceCents ||
+      input.maxPriceCents > MAX_OPEN_PRICE_CENTS
+    ) {
+      return {
+        ok: false,
+        code: "INVALID_RANGE",
+        reason: "Informe uma faixa de preço válida (mínimo R$ 5,00, máximo >= mínimo e até R$ 5.000,00).",
+      };
+    }
+
+    const scheduledIso = new Date(scheduledMs).toISOString();
+    const estimatedEndIso = new Date(input.estimatedEndAtIso).toISOString();
+    const minExpMs = nowMs + 30 * 60_000;
+    const schedExpMs = scheduledMs + 15 * 60_000;
+    const maxExpMs = nowMs + 7 * 24 * 3_600_000;
+    const expiresAtIso = new Date(Math.min(maxExpMs, Math.max(minExpMs, schedExpMs))).toISOString();
+
+    const cleanContact = input.passengerContact?.trim() || undefined;
+    const contactEnc = cleanContact ? encryptContact(cleanContact, this.contactKey) : null;
+    const cleanNotes = input.notes?.trim() || null;
+
+    const requestId = `orq_${crypto.randomBytes(6).toString("hex")}`;
+    const passengerToken = crypto.randomBytes(32).toString("hex");
+    const tokenHash = hashToken(passengerToken);
+
+    return this.withImmediateTx<CreateOpenRideRequestResult>(() => {
+      this.expireStale(now);
+
+      const activeRow = this.db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM open_ride_requests
+           WHERE passenger_id = ? AND status = 'OPEN'`,
+        )
+        .get(input.passengerId) as { cnt: number };
+
+      if (activeRow.cnt >= MAX_OPEN_REQUESTS_PER_PASSENGER) {
+        return {
+          ok: false,
+          code: "TOO_MANY_OPEN_REQUESTS",
+          reason: `Limite de ${MAX_OPEN_REQUESTS_PER_PASSENGER} pedidos abertos simultâneos atingido. Cancele um pedido antes de abrir outro.`,
+        };
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO open_ride_requests (
+            request_id, passenger_id, passenger_name, passenger_contact_enc, passenger_token_hash,
+            pickup_lat, pickup_lng, pickup_label, dropoff_lat, dropoff_lng, dropoff_label,
+            estimated_distance_km, estimated_duration_min, scheduled_at_iso, estimated_end_at_iso,
+            min_price_cents, max_price_cents, notes, status,
+            claimed_by_driver_id, claimed_by_display_name, claimed_fare_cents, booking_id, claimed_payload_json,
+            created_at_iso, expires_at_iso, updated_at_iso
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', NULL, NULL, NULL, NULL, NULL, ?, ?, ?)`,
+        )
+        .run(
+          requestId,
+          input.passengerId,
+          input.passengerName.trim(),
+          contactEnc,
+          tokenHash,
+          input.pickup.lat,
+          input.pickup.lng,
+          input.pickup.zoneLabel.trim().slice(0, 120),
+          input.dropoff.lat,
+          input.dropoff.lng,
+          input.dropoff.zoneLabel.trim().slice(0, 120),
+          input.estimatedDistanceKm,
+          input.estimatedDurationMin,
+          scheduledIso,
+          estimatedEndIso,
+          input.minPriceCents,
+          input.maxPriceCents,
+          cleanNotes,
+          now,
+          expiresAtIso,
+          now,
+        );
+
+      const row = this.db
+        .prepare(`SELECT * FROM open_ride_requests WHERE request_id = ?`)
+        .get(requestId) as unknown as OpenRequestRow;
+
+      return {
+        ok: true,
+        request: rowToPublic(row),
+        passengerToken,
+      };
+    });
+  }
+
+  listOpenRequests(nowIso: string = new Date().toISOString()): OpenRideRequestPublic[] {
+    const now = new Date(nowIso).toISOString();
+    return this.withImmediateTx(() => {
+      this.expireStale(now);
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM open_ride_requests
+           WHERE status = 'OPEN'
+           ORDER BY created_at_iso DESC
+           LIMIT 100`,
+        )
+        .all() as unknown as OpenRequestRow[];
+      return rows.map(rowToPublic);
+    });
+  }
+
+  getRequestForPassenger(
+    requestId: string,
+    passengerToken: string,
+    nowIso: string = new Date().toISOString(),
+  ):
+    | null
+    | { authorized: false }
+    | { authorized: true; request: OpenRideRequestPublic; confirmedBooking?: unknown } {
+    const now = new Date(nowIso).toISOString();
+    return this.withImmediateTx(() => {
+      this.expireStale(now);
+      const row = this.db
+        .prepare(`SELECT * FROM open_ride_requests WHERE request_id = ?`)
+        .get(requestId) as OpenRequestRow | undefined;
+      if (!row) return null;
+      if (!tokenMatchesHash(passengerToken, row.passenger_token_hash)) {
+        return { authorized: false as const };
+      }
+      let confirmedBooking: unknown;
+      if (row.status === "CLAIMED" && row.claimed_payload_json) {
+        try {
+          confirmedBooking = JSON.parse(row.claimed_payload_json);
+        } catch {
+          confirmedBooking = undefined;
+        }
+      }
+      return {
+        authorized: true as const,
+        request: rowToPublic(row),
+        confirmedBooking,
+      };
+    });
+  }
+
+  cancelByPassenger(
+    requestId: string,
+    passengerToken: string,
+    nowIso: string = new Date().toISOString(),
+  ): CancelOpenRequestResult {
+    const now = new Date(nowIso).toISOString();
+    return this.withImmediateTx<CancelOpenRequestResult>(() => {
+      this.expireStale(now);
+      const row = this.db
+        .prepare(`SELECT * FROM open_ride_requests WHERE request_id = ?`)
+        .get(requestId) as OpenRequestRow | undefined;
+      if (!row) {
+        return { ok: false, code: "NOT_FOUND", reason: "Pedido aberto não encontrado." };
+      }
+      if (!tokenMatchesHash(passengerToken, row.passenger_token_hash)) {
+        return { ok: false, code: "UNAUTHORIZED", reason: "Token de acompanhamento inválido." };
+      }
+      if (row.status !== "OPEN") {
+        return {
+          ok: false,
+          code: "ALREADY_CLOSED",
+          reason:
+            row.status === "CLAIMED"
+              ? "Este pedido já foi aceito por um motorista. Use o cancelamento da corrida confirmada."
+              : `Este pedido não está mais aberto (${row.status}).`,
+        };
+      }
+
+      this.db
+        .prepare(
+          `UPDATE open_ride_requests
+           SET status = 'CANCELLED', updated_at_iso = ?
+           WHERE request_id = ? AND status = 'OPEN'`,
+        )
+        .run(now, requestId);
+
+      const updated = this.db
+        .prepare(`SELECT * FROM open_ride_requests WHERE request_id = ?`)
+        .get(requestId) as unknown as OpenRequestRow;
+      return { ok: true, request: rowToPublic(updated) };
+    });
+  }
+
+  beginClaim(
+    requestId: string,
+    driverId: string,
+    acceptedFareCents: number,
+    nowIso: string = new Date().toISOString(),
+  ): BeginOpenClaimResult {
+    const now = new Date(nowIso).toISOString();
+    return this.withImmediateTx<BeginOpenClaimResult>(() => {
+      this.expireStale(now);
+      const row = this.db
+        .prepare(`SELECT * FROM open_ride_requests WHERE request_id = ?`)
+        .get(requestId) as OpenRequestRow | undefined;
+      if (!row) {
+        return { ok: false, code: "NOT_FOUND", reason: "Pedido aberto não encontrado." };
+      }
+      if (row.status !== "OPEN") {
+        return {
+          ok: false,
+          code: "ALREADY_CLOSED",
+          reason:
+            row.status === "CLAIMED"
+              ? "Outro motorista já aceitou esta corrida."
+              : `Este pedido não está mais disponível (${row.status}).`,
+        };
+      }
+      if (
+        !Number.isSafeInteger(acceptedFareCents) ||
+        acceptedFareCents < row.min_price_cents ||
+        acceptedFareCents > row.max_price_cents
+      ) {
+        return {
+          ok: false,
+          code: "PRICE_OUT_OF_RANGE",
+          reason: `O valor aceito deve estar entre R$ ${(row.min_price_cents / 100).toFixed(2)} e R$ ${(row.max_price_cents / 100).toFixed(2)}.`,
+        };
+      }
+
+      const upd = this.db
+        .prepare(
+          `UPDATE open_ride_requests
+           SET status = 'CLAIMED',
+               claimed_by_driver_id = ?,
+               claimed_fare_cents = ?,
+               updated_at_iso = ?
+           WHERE request_id = ? AND status = 'OPEN'`,
+        )
+        .run(driverId, acceptedFareCents, now, requestId);
+
+      if (Number(upd.changes) === 0) {
+        return {
+          ok: false,
+          code: "ALREADY_CLOSED",
+          reason: "Outro motorista já aceitou esta corrida.",
+        };
+      }
+
+      const claimed = this.db
+        .prepare(`SELECT * FROM open_ride_requests WHERE request_id = ?`)
+        .get(requestId) as unknown as OpenRequestRow;
+
+      return {
+        ok: true,
+        request: rowToPublic(claimed),
+        passengerContact: decryptContact(claimed.passenger_contact_enc, this.contactKey),
+      };
+    });
+  }
+
+  revertClaim(
+    requestId: string,
+    driverId: string,
+    nowIso: string = new Date().toISOString(),
+  ): boolean {
+    const now = new Date(nowIso).toISOString();
+    return this.withImmediateTx(() => {
+      const upd = this.db
+        .prepare(
+          `UPDATE open_ride_requests
+           SET status = 'OPEN',
+               claimed_by_driver_id = NULL,
+               claimed_by_display_name = NULL,
+               claimed_fare_cents = NULL,
+               booking_id = NULL,
+               claimed_payload_json = NULL,
+               updated_at_iso = ?
+           WHERE request_id = ?
+             AND status = 'CLAIMED'
+             AND claimed_by_driver_id = ?
+             AND booking_id IS NULL`,
+        )
+        .run(now, requestId, driverId);
+      return Number(upd.changes) > 0;
+    });
+  }
+
+  finalizeClaim(
+    requestId: string,
+    driverId: string,
+    input: {
+      bookingId: string;
+      driverDisplayName: string;
+      confirmedBookingPayload: unknown;
+      nowIso?: string;
+    },
+  ): OpenRideRequestPublic | null {
+    const now = new Date(input.nowIso ?? new Date().toISOString()).toISOString();
+    return this.withImmediateTx(() => {
+      const upd = this.db
+        .prepare(
+          `UPDATE open_ride_requests
+           SET booking_id = ?,
+               claimed_by_display_name = ?,
+               claimed_payload_json = ?,
+               updated_at_iso = ?
+           WHERE request_id = ?
+             AND status = 'CLAIMED'
+             AND claimed_by_driver_id = ?`,
+        )
+        .run(
+          input.bookingId,
+          input.driverDisplayName,
+          JSON.stringify(input.confirmedBookingPayload),
+          now,
+          requestId,
+          driverId,
+        );
+      if (Number(upd.changes) === 0) return null;
+      const row = this.db
+        .prepare(`SELECT * FROM open_ride_requests WHERE request_id = ?`)
+        .get(requestId) as unknown as OpenRequestRow;
+      return rowToPublic(row);
+    });
+  }
+
+  getClaimedContactsForDriver(
+    driverId: string,
+    activeBookingIds: string[],
+  ): Record<string, string> {
+    if (activeBookingIds.length === 0) return {};
+    const activeSet = new Set(activeBookingIds);
+    const rows = this.db
+      .prepare(
+        `SELECT booking_id, passenger_contact_enc
+         FROM open_ride_requests
+         WHERE status = 'CLAIMED'
+           AND claimed_by_driver_id = ?
+           AND booking_id IS NOT NULL
+           AND passenger_contact_enc IS NOT NULL`,
+      )
+      .all(driverId) as Array<{ booking_id: string; passenger_contact_enc: string }>;
+
+    const result: Record<string, string> = {};
+    for (const row of rows) {
+      if (!activeSet.has(row.booking_id)) continue;
+      const contact = decryptContact(row.passenger_contact_enc, this.contactKey);
+      if (contact) {
+        result[row.booking_id] = contact;
+      }
+    }
+    return result;
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}

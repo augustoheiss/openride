@@ -5,12 +5,14 @@ import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import express from "express";
+import { z } from "zod";
 import {
   DriverPolicySchema,
   HmacJwtPeerAuth,
   RideConfirmCommandSchema,
   RideQuoteOfferSchema,
   RideQuoteRequestSchema,
+  calculateProfitability,
   centsToBrl,
   extractBearerToken,
   formatCancellationPolicySummary,
@@ -22,6 +24,7 @@ import {
   type GeocodingPort,
   type KycDocumentKind,
   type KycVerificationMethod,
+  type RideBookingReceipt,
   type RideQuoteOffer,
   type VehicleClass,
 } from "@openride/protocol";
@@ -58,6 +61,7 @@ import {
 } from "./driver-auth.js";
 import { DEFAULT_LANDMARKS, parseNaturalRideIntentAsync } from "./intent-parser.js";
 import { EncryptedKycVault, KycDocumentValidationError } from "./kyc-vault.js";
+import { OpenRideBoardService } from "./open-ride-board.js";
 import { SlidingWindowRateLimiter } from "./rate-limiter.js";
 import {
   MAX_SUPPORT_AMOUNT_CENTS,
@@ -134,6 +138,7 @@ export interface RunningPilotGateway {
   geocoder: GeocodingPort;
   telemetry: TelemetryEngine;
   directory: FederatedDirectoryService;
+  openRideBoard: OpenRideBoardService;
   fleetSimulator: FleetTelemetrySimulator;
   traces: AgentTraceEvent[];
   server: Server;
@@ -303,6 +308,7 @@ export async function startPilotGateway(
     options.loginRateLimitWindowMs ?? 15 * 60_000,
   );
   const registerRateLimiter = new SlidingWindowRateLimiter(10, 15 * 60_000);
+  const openRequestRateLimiter = new SlidingWindowRateLimiter(10, 15 * 60_000);
   const telemetryPingRateLimiter = new SlidingWindowRateLimiter(60, 60_000);
   const geocoder: GeocodingPort = options.geocoder ?? new OsmBrazilGeocoder();
   const routingPort = new OsrmRoutingAdapter({
@@ -523,6 +529,79 @@ export async function startPilotGateway(
 
   const gatewayMandateKeys = await generateMandateKeyPair();
   const webhookLedger = new SqliteScheduleLedger(path.join(dataDir, "db", "gateway-webhooks.sqlite"));
+  const openRideBoard = new OpenRideBoardService(
+    path.join(dataDir, "db", "open-requests.sqlite"),
+    kycVaultKey,
+  );
+  const openRequestStreamClients = new Map<string, Set<express.Response>>();
+  const driverLastKnownCoords = new Map<string, { lat: number; lng: number }>();
+
+  const broadcastOpenRequestEvent = (requestId: string, payload: unknown) => {
+    const targets = openRequestStreamClients.get(requestId);
+    if (!targets || targets.size === 0) return;
+    const msg = `data: ${JSON.stringify(payload)}\n\n`;
+    for (const clientRes of targets) {
+      clientRes.write(msg);
+    }
+  };
+
+  const broadcastOpenBoardChangeToDrivers = (
+    summary: string,
+    data?: Record<string, unknown>,
+  ) => {
+    const timestampIso = nowFn().toISOString();
+    for (const [driverId, targets] of driverAlertClients.entries()) {
+      if (!drivers.has(driverId) || targets.size === 0) continue;
+      const msg = `data: ${JSON.stringify({
+        timestampIso,
+        agentId: driverId,
+        phase: "open_request",
+        summary,
+        data,
+      })}\n\n`;
+      for (const clientRes of targets) {
+        clientRes.write(msg);
+      }
+    }
+  };
+
+  const haversineKm = (
+    a: { lat: number; lng: number },
+    b: { lat: number; lng: number },
+  ): number => {
+    const toRad = (deg: number) => (deg * Math.PI) / 180;
+    const dLat = toRad(b.lat - a.lat);
+    const dLng = toRad(b.lng - a.lng);
+    const h =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+    return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+  };
+
+  const deriveBoardingCode = (bookingId: string): string => {
+    const clean = String(bookingId || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+    return `#${clean.slice(-4) || "OPEN"}`;
+  };
+
+  const OpenRideCreateSchema = z.object({
+    passengerId: z.string().min(2).max(80),
+    passengerName: z.string().min(2).max(80),
+    passengerContact: z.string().max(40).optional(),
+    pickup: z.object({
+      lat: z.number().min(-90).max(90),
+      lng: z.number().min(-180).max(180),
+      zoneLabel: z.string().min(1).max(120),
+    }),
+    dropoff: z.object({
+      lat: z.number().min(-90).max(90),
+      lng: z.number().min(-180).max(180),
+      zoneLabel: z.string().min(1).max(120),
+    }),
+    scheduledAtIso: z.string().datetime({ offset: true }),
+    minPriceCents: z.number().int().min(500).max(500_000),
+    maxPriceCents: z.number().int().min(500).max(500_000),
+    notes: z.string().max(280).optional(),
+  });
   const passenger = new PassengerAgentClient();
   const MAX_RECENT_OFFERS = 2000;
   const recentOffers = new Map<
@@ -1143,6 +1222,10 @@ export async function startPilotGateway(
       session.driverId,
       requireKyc ? "PENDING_DOCUMENTS" : "APPROVED",
     );
+    const activeSlots = srv ? srv.ledger.listActiveSlots(srv.driverId) : [];
+    const activeBookingIds = activeSlots
+      .map((s) => s.bookingId)
+      .filter((id): id is string => Boolean(id));
     return res.json({
       mode,
       requireKyc,
@@ -1158,7 +1241,10 @@ export async function startPilotGateway(
       verification,
       verificationDocs: auth.listVerificationDocs(session.driverId, true),
       policy,
-      activeSlots: srv ? srv.ledger.listActiveSlots(srv.driverId) : [],
+      activeSlots,
+      passengerContactsByBooking: srv
+        ? openRideBoard.getClaimedContactsForDriver(srv.driverId, activeBookingIds)
+        : {},
       settlements: srv
         ? srv.ledger.listBookingSettlements(srv.driverId).map((s) => ({
             ...s,
@@ -1827,6 +1913,8 @@ export async function startPilotGateway(
       ? ((rawHeading % 360) + 360) % 360
       : 0;
 
+    driverLastKnownCoords.set(session.driverId, { lat, lng });
+
     // Auto-sync any active ride (EN_ROUTE_PICKUP / IN_PROGRESS) for this driver so passenger sees live movement!
     const activeTrackings = srv.ledger
       .listBookingTrackings(session.driverId)
@@ -1904,6 +1992,7 @@ export async function startPilotGateway(
 
   app.post("/api/me/gps/offline", requireOwnDriverSession, (req, res) => {
     const session = getDriverSession(req);
+    driverLastKnownCoords.delete(session.driverId);
     let removed = telemetry.removeVehicle(`drv-live-${session.driverId}`);
     const trackedIds = driverLiveEphemeralIds.get(session.driverId);
     if (trackedIds) {
@@ -2219,6 +2308,393 @@ export async function startPilotGateway(
         [toLat, toLng],
       ],
     });
+  });
+
+  app.get("/api/me/open-requests", requireOwnDriverSession, (req, res) => {
+    const session = getDriverSession(req);
+    const srv = drivers.get(session.driverId);
+    if (!srv) {
+      return res.status(403).json({
+        error: "Seu cadastro precisa estar verificado (CNH + EAR aprovada) para acessar o Mural de Pedidos Abertos.",
+      });
+    }
+    const nowIso = nowFn().toISOString();
+    const origin = driverLastKnownCoords.get(session.driverId) ?? srv.policy.baseLocation;
+    const openRequests = openRideBoard.listOpenRequests(nowIso).map((r) => {
+      const deadheadKm = Number(haversineKm(origin, r.pickup).toFixed(2));
+      const prof = calculateProfitability(
+        {
+          tripKm: Math.max(0.5, r.estimatedDistanceKm),
+          tripMinutes: Math.max(1, r.estimatedDurationMin),
+          deadheadKm,
+        },
+        srv.policy,
+      );
+      const driverMinFloorCents = Math.max(
+        srv.policy.minFareCents,
+        prof.operatingCostCents + Math.ceil(prof.totalKm * srv.policy.minNetPerKmCents),
+      );
+      const belowFloor = r.maxPriceCents < driverMinFloorCents;
+      const floorWarning = belowFloor
+        ? `Abaixo do seu piso estimado (R$ ${(driverMinFloorCents / 100).toFixed(2).replace(".", ",")}) considerando ${deadheadKm.toFixed(1)} km até o embarque — você pode aceitar mesmo assim.`
+        : undefined;
+      const hasScheduleConflict = !srv.ledger.isAvailable(
+        srv.driverId,
+        r.scheduledAtIso,
+        r.estimatedEndAtIso,
+        nowIso,
+      );
+      return {
+        ...r,
+        deadheadKm,
+        driverMinFloorCents,
+        belowFloor,
+        floorWarning,
+        hasScheduleConflict,
+      };
+    });
+    return res.json({ openRequests });
+  });
+
+  app.post("/api/me/open-requests/:requestId/accept", requireOwnDriverSession, async (req, res) => {
+    const session = getDriverSession(req);
+    const srv = drivers.get(session.driverId);
+    if (!srv) {
+      return res.status(403).json({
+        error: "Seu cadastro precisa estar verificado (CNH + EAR aprovada) para aceitar pedidos abertos.",
+      });
+    }
+    const requestId = String(req.params.requestId ?? "").trim();
+    const acceptedFareCents = Number(req.body?.acceptedFareCents);
+    if (!Number.isSafeInteger(acceptedFareCents) || acceptedFareCents <= 0) {
+      return res.status(400).json({ error: "Informe acceptedFareCents válido (inteiro em centavos)." });
+    }
+
+    const nowIso = nowFn().toISOString();
+    const claim = openRideBoard.beginClaim(requestId, srv.driverId, acceptedFareCents, nowIso);
+    if (!claim.ok) {
+      const status =
+        claim.code === "NOT_FOUND" ? 404 : claim.code === "PRICE_OUT_OF_RANGE" ? 400 : 409;
+      return res.status(status).json({ error: claim.reason, code: claim.code });
+    }
+
+    const r = claim.request;
+    const bookingId = `bk_${srv.driverId}_${crypto.randomUUID().slice(0, 8)}`;
+    const quoteId = `q_open_${r.requestId}`;
+    const idempotencyKey = `idem_open_${r.requestId}_${srv.driverId}`;
+
+    const holdRes = srv.ledger.holdSlot(
+      {
+        driverId: srv.driverId,
+        passengerId: r.passengerId,
+        quoteId,
+        requestId: r.requestId,
+        startAtIso: r.scheduledAtIso,
+        endAtIso: r.estimatedEndAtIso,
+        fareCents: acceptedFareCents,
+        ttlSeconds: 120,
+        maxActiveHoldsPerPassenger: 10,
+      },
+      nowIso,
+    );
+    if (!holdRes.ok) {
+      openRideBoard.revertClaim(r.requestId, srv.driverId, nowIso);
+      return res.status(409).json({
+        error: `Conflito na sua agenda: ${holdRes.reason}`,
+        code: holdRes.code,
+      });
+    }
+
+    const confirmRes = srv.ledger.confirmSlot(
+      {
+        driverId: srv.driverId,
+        passengerId: r.passengerId,
+        quoteId,
+        requestId: r.requestId,
+        idempotencyKey,
+        startAtIso: r.scheduledAtIso,
+        endAtIso: r.estimatedEndAtIso,
+        fareCents: acceptedFareCents,
+        bookingId,
+      },
+      nowIso,
+    );
+    if (!confirmRes.ok) {
+      srv.ledger.releaseHold(srv.driverId, quoteId);
+      openRideBoard.revertClaim(r.requestId, srv.driverId, nowIso);
+      return res.status(409).json({
+        error: `Não foi possível confirmar o horário na sua agenda: ${confirmRes.reason}`,
+        code: confirmRes.code,
+      });
+    }
+
+    const settlement = await paymentAdapter.prepareSettlement({
+      bookingId,
+      providerDriverId: srv.driverId,
+      grossFareCents: acceptedFareCents,
+      referralCreditCents: 0,
+      method: "pix_on_pickup",
+    });
+
+    const pixQrSvgDataUri = settlement.pixPayload
+      ? await renderPixQrSvgDataUri(settlement.pixPayload)
+      : undefined;
+    const passengerCancelToken = crypto.randomBytes(32).toString("hex");
+    const cancelTokenHash = crypto.createHash("sha256").update(passengerCancelToken).digest("hex");
+
+    srv.ledger.upsertBookingSettlement({
+      bookingId,
+      driverId: srv.driverId,
+      passengerId: r.passengerId,
+      paymentMethod: settlement.method,
+      paymentStatus: settlement.status,
+      referenceCode: settlement.referenceCode,
+      grossFareCents: acceptedFareCents,
+      cancelTokenHash,
+      bookedAtIso: nowIso,
+    });
+
+    const driverLoc = driverLastKnownCoords.get(srv.driverId) ?? srv.policy.baseLocation;
+    srv.ledger.upsertBookingTracking({
+      bookingId,
+      driverId: srv.driverId,
+      liveStatus: "CONFIRMED",
+      pickupLat: r.pickup.lat,
+      pickupLng: r.pickup.lng,
+      pickupLabel: r.pickup.zoneLabel,
+      dropoffLat: r.dropoff.lat,
+      dropoffLng: r.dropoff.lng,
+      dropoffLabel: r.dropoff.zoneLabel,
+      driverLat: driverLoc.lat,
+      driverLng: driverLoc.lng,
+      driverSpeedKmh: 0,
+      updatedAtIso: nowIso,
+    });
+
+    const receipt: RideBookingReceipt = {
+      kind: "openride.booking_receipt",
+      bookingId,
+      idempotencyKey,
+      quoteId,
+      requestId: r.requestId,
+      providerDriverId: srv.driverId,
+      providerDisplayName: srv.policy.displayName,
+      handoffChain: [srv.driverId],
+      passengerId: r.passengerId,
+      scheduledAtIso: r.scheduledAtIso,
+      estimatedEndAtIso: r.estimatedEndAtIso,
+      fareCents: acceptedFareCents,
+      fareBrl: centsToBrl(acceptedFareCents),
+      paymentSettlement: settlement,
+      confirmedAtIso: nowIso,
+    };
+
+    const whatsappShareText = `Olá! Minha corrida avulsa via OpenRide (${bookingId}) foi aceita por ${srv.policy.displayName} para ${r.scheduledAtIso} — R$ ${centsToBrl(acceptedFareCents).toFixed(2).replace(".", ",")} (Pix direto, 0% taxa).`;
+    const cancellationPolicySummary = formatCancellationPolicySummary(
+      srv.policy.cancellationPolicy,
+      "pix_on_pickup",
+    );
+
+    const confirmedBooking = {
+      response: receipt,
+      whatsappShareText,
+      passengerCancelToken,
+      cancellationPolicySummary,
+      pixQrSvgDataUri,
+    };
+
+    const finalized = openRideBoard.finalizeClaim(r.requestId, srv.driverId, {
+      bookingId,
+      driverDisplayName: srv.policy.displayName,
+      confirmedBookingPayload: confirmedBooking,
+      nowIso,
+    });
+
+    broadcastOpenRequestEvent(r.requestId, {
+      type: "claimed",
+      request: finalized ?? r,
+      confirmedBooking,
+    });
+    broadcastOpenBoardChangeToDrivers(
+      `Pedido aberto ${r.requestId} fechado por ${srv.policy.displayName}.`,
+      { requestId: r.requestId, status: "CLAIMED" },
+    );
+    pushDriverAlert({
+      timestampIso: nowIso,
+      agentId: srv.driverId,
+      phase: "booking_confirmed",
+      summary: `Você aceitou a corrida avulsa ${bookingId} por R$ ${centsToBrl(acceptedFareCents).toFixed(2)} (${r.pickup.zoneLabel} → ${r.dropoff.zoneLabel}).`,
+      data: { bookingId, requestId: r.requestId, acceptedFareCents },
+    });
+
+    return res.json({
+      ok: true,
+      bookingId,
+      acceptedFareCents,
+      boardingCode: deriveBoardingCode(bookingId),
+      passengerName: r.passengerName,
+      passengerContact: claim.passengerContact,
+      booking: receipt,
+    });
+  });
+
+  app.get("/api/public/open-requests/:requestId", (req, res) => {
+    const requestId = String(req.params.requestId ?? "").trim();
+    const token = String(req.query.token ?? "").trim();
+    const result = openRideBoard.getRequestForPassenger(requestId, token, nowFn().toISOString());
+    if (result === null) {
+      return res.status(404).json({ error: "Pedido aberto não encontrado." });
+    }
+    if (!result.authorized) {
+      return res.status(403).json({ error: "Token inválido para acompanhar este pedido." });
+    }
+    return res.json({
+      request: result.request,
+      confirmedBooking: result.confirmedBooking,
+    });
+  });
+
+  app.get("/api/public/open-requests/:requestId/stream", (req, res) => {
+    const requestId = String(req.params.requestId ?? "").trim();
+    const token = String(req.query.token ?? "").trim();
+    const initial = openRideBoard.getRequestForPassenger(requestId, token, nowFn().toISOString());
+    if (initial === null) {
+      return res.status(404).json({ error: "Pedido aberto não encontrado." });
+    }
+    if (!initial.authorized) {
+      return res.status(403).json({ error: "Token inválido para acompanhar este pedido." });
+    }
+
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders();
+
+    res.write(
+      `data: ${JSON.stringify({
+        type: initial.request.status === "CLAIMED" ? "claimed" : "snapshot",
+        request: initial.request,
+        confirmedBooking: initial.confirmedBooking,
+      })}\n\n`,
+    );
+
+    if (initial.request.status !== "OPEN") {
+      res.end();
+      return;
+    }
+
+    let bucket = openRequestStreamClients.get(requestId);
+    if (!bucket) {
+      bucket = new Set();
+      openRequestStreamClients.set(requestId, bucket);
+    }
+    bucket.add(res);
+    req.on("close", () => {
+      bucket?.delete(res);
+      if (bucket && bucket.size === 0) {
+        openRequestStreamClients.delete(requestId);
+      }
+    });
+  });
+
+  app.post("/api/public/open-requests", async (req, res) => {
+    const limitKey = `openreq:${getClientIp(req)}`;
+    const rateCheck = openRequestRateLimiter.check(limitKey);
+    if (!rateCheck.allowed) {
+      res.setHeader("Retry-After", String(rateCheck.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitos pedidos abertos enviados em sequência. Aguarde ${rateCheck.retryAfterSeconds}s.`,
+      });
+    }
+
+    try {
+      const parsed = OpenRideCreateSchema.parse(req.body);
+      if (parsed.maxPriceCents < parsed.minPriceCents) {
+        return res.status(400).json({ error: "O preço máximo deve ser maior ou igual ao mínimo." });
+      }
+
+      const nowIso = nowFn().toISOString();
+      let estimatedDistanceKm: number;
+      let estimatedDurationMin: number;
+      try {
+        const route = await routingPort.estimateRoute({
+          driverBase: { lat: parsed.pickup.lat, lng: parsed.pickup.lng },
+          pickup: { lat: parsed.pickup.lat, lng: parsed.pickup.lng },
+          dropoff: { lat: parsed.dropoff.lat, lng: parsed.dropoff.lng },
+          scheduledAtIso: parsed.scheduledAtIso,
+        });
+        estimatedDistanceKm = Math.max(0.5, Number(route.tripKm.toFixed(2)));
+        estimatedDurationMin = Math.max(2, Math.round(route.tripMinutes));
+      } catch {
+        const straightKm = haversineKm(parsed.pickup, parsed.dropoff);
+        estimatedDistanceKm = Math.max(0.5, Number((straightKm * 1.25).toFixed(2)));
+        estimatedDurationMin = Math.max(2, Math.round((estimatedDistanceKm / 28) * 60));
+      }
+
+      const scheduledMs = Date.parse(parsed.scheduledAtIso);
+      const estimatedEndAtIso = new Date(
+        scheduledMs + (estimatedDurationMin + 10) * 60_000,
+      ).toISOString();
+
+      const created = openRideBoard.createRequest(
+        {
+          passengerId: parsed.passengerId,
+          passengerName: parsed.passengerName,
+          passengerContact: parsed.passengerContact,
+          pickup: parsed.pickup,
+          dropoff: parsed.dropoff,
+          estimatedDistanceKm,
+          estimatedDurationMin,
+          scheduledAtIso: new Date(scheduledMs).toISOString(),
+          estimatedEndAtIso,
+          minPriceCents: parsed.minPriceCents,
+          maxPriceCents: parsed.maxPriceCents,
+          notes: parsed.notes,
+        },
+        nowIso,
+      );
+
+      if (!created.ok) {
+        return res.status(created.code === "TOO_MANY_OPEN_REQUESTS" ? 429 : 400).json({
+          error: created.reason,
+          code: created.code,
+        });
+      }
+
+      telemetry.recordQuoteDemand(parsed.pickup);
+      broadcastOpenBoardChangeToDrivers(
+        `Novo pedido aberto: ${created.request.pickup.zoneLabel} → ${created.request.dropoff.zoneLabel} (R$ ${centsToBrl(created.request.minPriceCents).toFixed(2)}–R$ ${centsToBrl(created.request.maxPriceCents).toFixed(2)}).`,
+        { requestId: created.request.requestId, status: "OPEN" },
+      );
+
+      return res.status(201).json({
+        ok: true,
+        request: created.request,
+        passengerToken: created.passengerToken,
+      });
+    } catch (err) {
+      return res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post("/api/public/open-requests/:requestId/cancel", (req, res) => {
+    const requestId = String(req.params.requestId ?? "").trim();
+    const token = String(req.body?.token ?? "").trim();
+    const cancelled = openRideBoard.cancelByPassenger(requestId, token, nowFn().toISOString());
+    if (!cancelled.ok) {
+      const status =
+        cancelled.code === "NOT_FOUND" ? 404 : cancelled.code === "UNAUTHORIZED" ? 403 : 409;
+      return res.status(status).json({ error: cancelled.reason, code: cancelled.code });
+    }
+    broadcastOpenRequestEvent(requestId, {
+      type: "cancelled",
+      request: cancelled.request,
+    });
+    broadcastOpenBoardChangeToDrivers(
+      `Pedido aberto ${requestId} cancelado pelo passageiro.`,
+      { requestId, status: "CANCELLED" },
+    );
+    return res.json({ ok: true, request: cancelled.request });
   });
 
   app.get("/api/public/drivers", async (_req, res) => {
@@ -2767,6 +3243,7 @@ export async function startPilotGateway(
     geocoder,
     telemetry,
     directory,
+    openRideBoard,
     fleetSimulator,
     traces,
     server,
@@ -2784,6 +3261,11 @@ export async function startPilotGateway(
         for (const res of bucket) res.end();
         bucket.clear();
       }
+      for (const bucket of openRequestStreamClients.values()) {
+        for (const res of bucket) res.end();
+        bucket.clear();
+      }
+      openRequestStreamClients.clear();
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
       });
@@ -2792,6 +3274,7 @@ export async function startPilotGateway(
       telemetry.close();
       directory.close();
       webhookLedger.close();
+      openRideBoard.close();
     },
   };
 }

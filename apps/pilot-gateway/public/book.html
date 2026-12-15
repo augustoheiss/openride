@@ -185,16 +185,8 @@
         </div>
 
         <div id="driverSelectorWrap" class="hidden" style="margin-top:12px;">
-          <label for="driverSelect">Escolher motorista cadastrado nesta rede</label>
+          <label for="driverSelect">Modo de atendimento</label>
           <select id="driverSelect"></select>
-        </div>
-
-        <div id="emptyDriversBox" class="hidden" style="margin-top:12px;padding:14px;border:1px dashed var(--amber);border-radius:12px;background:var(--bg-subtle);">
-          <div style="font-weight:700;color:var(--amber);">Nenhum motorista cadastrado ainda (Modo Real)</div>
-          <p class="muted" style="margin:6px 0 0;">
-            Esta instância está rodando em <strong>OPENRIDE_MODE=real</strong> (0 motoristas fictícios). Cadastre o primeiro motorista real para começar a receber cotações A2A!
-          </p>
-          <a href="/cadastro" class="btn green" style="margin-top:10px;">Cadastrar Primeiro Motorista →</a>
         </div>
 
         <div class="notice-box" style="margin-top:14px;">
@@ -275,8 +267,45 @@
         </div>
         <input id="scheduledAt" type="hidden" value="2026-12-22T11:15:00Z" />
 
-        <button type="button" id="quoteBtn" class="green" onclick="requestQuote()">Cotar Corrida via A2A →</button>
+        <div id="openPriceFields" style="margin-top:14px;padding:14px;border:1px solid var(--border);border-radius:12px;background:var(--bg-subtle);">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <strong style="font-size:0.94rem;">Sua faixa de preço (Pedido Aberto)</strong>
+            <span class="pill" style="font-size:0.72rem;">1º motorista verificado fecha</span>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label for="minPriceBrl">Preço mínimo (R$)</label>
+              <input id="minPriceBrl" type="number" step="1" min="5" value="25" />
+            </div>
+            <div>
+              <label for="maxPriceBrl">Preço máximo (R$)</label>
+              <input id="maxPriceBrl" type="number" step="1" min="5" value="40" />
+            </div>
+          </div>
+          <div id="priceHintMsg" class="muted" style="font-size:0.8rem;margin-top:6px;">
+            O primeiro motorista com CNH + EAR verificada que aceitar um valor dentro desta faixa confirma a viagem na hora.
+          </div>
+          <label for="passengerContact" style="margin-top:10px;">WhatsApp / telefone (opcional — revelado só ao motorista que aceitar)</label>
+          <input id="passengerContact" type="tel" maxlength="30" placeholder="Ex.: +55 11 99999-0000" />
+          <label for="openNotes" style="margin-top:8px;">Observação para o motorista (opcional)</label>
+          <input id="openNotes" maxlength="200" placeholder="Ex.: bagagem grande, portão azul, pet na caixa..." />
+        </div>
+
+        <button type="button" id="quoteBtn" class="green" onclick="handlePrimaryBookingAction()">Publicar Pedido Aberto (0% Taxa) →</button>
         <div id="statusMsg" class="muted" style="margin-top:10px;"></div>
+      </section>
+
+      <section class="card card--elevated hidden" id="openRequestCard">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h2 style="margin:0;">Pedido Aberto — Procurando Motorista</h2>
+          <span class="pill"><span class="live-dot" aria-hidden="true"></span> Aguardando Aceite Ao Vivo</span>
+        </div>
+        <div id="openRequestDetails" style="margin-top:10px;"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+          <button type="button" class="danger" id="cancelOpenReqBtn" onclick="cancelOpenRequest()">Cancelar Pedido Aberto</button>
+          <button type="button" class="secondary" onclick="startNewBooking()">Novo Pedido</button>
+        </div>
+        <div id="openRequestMsg" class="muted" style="margin-top:8px;"></div>
       </section>
 
       <section class="card card--elevated hidden" id="quoteCard">
@@ -387,12 +416,17 @@
     <script>
       const pathParts = location.pathname.split("/").filter(Boolean);
       let activeDriverId = pathParts[0] === "book" && pathParts[1] ? pathParts[1] : null;
+      let bookingMode = "open";
       let availableDrivers = [];
       let selectedPickup = null;
       let selectedDropoff = null;
       let currentOffer = null;
       let currentReceipt = null;
       let currentCancelToken = null;
+      let currentOpenRequest = null;
+      let currentOpenRequestToken = null;
+      let openRequestEvt = null;
+      let userEditedPrice = false;
       let currentPassengerId = "pax_web";
       let lastPassengerCoords = null;
       const debounceTimers = { pickup: null, dropoff: null };
@@ -695,6 +729,17 @@
             routeMap.fitBounds(line.getBounds(), { padding: [36, 36] });
             const providerTxt = isRoadRoute ? "Rota pelas ruas (OSRM)" : "Prévia direta";
             badge.innerHTML = `<strong style="color:var(--accent);">${providerTxt}:</strong> ${formatBrl(data.distanceKm)} km · ~${data.durationMin} min`;
+            if (!userEditedPrice && Number.isFinite(data.distanceKm) && data.distanceKm > 0) {
+              const suggestedBase = Math.max(15, Math.round((8 + data.distanceKm * 2.6 + data.durationMin * 0.45) / 5) * 5);
+              const suggestedMin = Math.max(10, Math.round((suggestedBase * 0.85) / 1));
+              const suggestedMax = Math.max(suggestedMin + 5, Math.round((suggestedBase * 1.15) / 1));
+              document.getElementById("minPriceBrl").value = String(suggestedMin);
+              document.getElementById("maxPriceBrl").value = String(suggestedMax);
+              const hint = document.getElementById("priceHintMsg");
+              if (hint) {
+                hint.textContent = `Sugestão para ${formatBrl(data.distanceKm)} km (~${data.durationMin} min): R$ ${suggestedMin} a R$ ${suggestedMax} — ajuste livremente.`;
+              }
+            }
             return;
           }
         } catch {
@@ -1027,7 +1072,284 @@
       }
 
       const ACTIVE_BOOKING_STORAGE_KEY = "openride_active_booking_v1";
+      const ACTIVE_OPEN_REQ_STORAGE_KEY = "openride_active_open_request_v1";
       const PAX_SID_STORAGE_KEY = "openride_pax_sid";
+
+      function saveOpenRequestToStorage(payload) {
+        try {
+          localStorage.setItem(ACTIVE_OPEN_REQ_STORAGE_KEY, JSON.stringify(payload));
+        } catch {
+          // ignore
+        }
+      }
+
+      function clearOpenRequestFromStorage() {
+        try {
+          localStorage.removeItem(ACTIVE_OPEN_REQ_STORAGE_KEY);
+        } catch {
+          // ignore
+        }
+      }
+
+      function renderOpenModeHeader() {
+        bookingMode = "open";
+        activeDriverId = null;
+        document.getElementById("driverTitle").textContent = "Viagem Avulsa · Pedido Aberto";
+        document.getElementById("driverMeta").textContent =
+          "Defina sua faixa de preço (mínimo e máximo). O primeiro motorista verificado que aceitar confirma na hora.";
+        document.getElementById("cancelPolicySummary").textContent =
+          "Pagar no embarque via Pix direto (R$ 0,00 taxa). Cancele grátis enquanto aguarda aceite.";
+        const badgesEl = document.getElementById("driverTrustBadges");
+        if (badgesEl) {
+          badgesEl.innerHTML = [
+            "✓ Você define a faixa R$",
+            "✓ CNH + EAR Verificada",
+            "✓ Taxa Plataforma R$ 0,00",
+            "✓ Pagar no Embarque",
+          ]
+            .map((t) => `<span class="trust-badge">${escapeHtml(t)}</span>`)
+            .join("");
+        }
+        document.getElementById("openPriceFields").classList.remove("hidden");
+        const btn = document.getElementById("quoteBtn");
+        btn.disabled = false;
+        btn.textContent = "Publicar Pedido Aberto (0% Taxa) →";
+      }
+
+      function renderDirectModeHeader(drv) {
+        bookingMode = "direct";
+        renderActiveDriver(drv);
+        document.getElementById("openPriceFields").classList.add("hidden");
+        const btn = document.getElementById("quoteBtn");
+        btn.disabled = false;
+        btn.textContent = "Cotar Corrida via A2A →";
+      }
+
+      function handlePrimaryBookingAction() {
+        if (bookingMode === "open") {
+          submitOpenRequest();
+        } else {
+          requestQuote();
+        }
+      }
+
+      function renderOpenRequestCard(req, pickup, dropoff) {
+        currentOpenRequest = req;
+        if (pickup) selectedPickup = pickup;
+        if (dropoff) selectedDropoff = dropoff;
+        const details = document.getElementById("openRequestDetails");
+        details.innerHTML = `
+          <div style="display:grid;gap:6px;">
+            <div><strong>Pedido:</strong> <code>${escapeHtml(req.requestId)}</code></div>
+            <div><strong>Rota:</strong> ${escapeHtml(req.pickup.zoneLabel)} → ${escapeHtml(req.dropoff.zoneLabel)} (${formatBrl(req.estimatedDistanceKm)} km · ~${req.estimatedDurationMin} min)</div>
+            <div><strong>Horário:</strong> ${escapeHtml(new Date(req.scheduledAtIso).toLocaleString("pt-BR"))}</div>
+            <div><strong>Faixa ofertada:</strong> <span class="tabular" style="font-weight:800;color:var(--green);">R$ ${formatBrl(req.minPriceCents / 100)} – R$ ${formatBrl(req.maxPriceCents / 100)}</span></div>
+            ${req.notes ? `<div class="muted" style="font-size:0.84rem;">Obs.: ${escapeHtml(req.notes)}</div>` : ""}
+            <div class="muted" style="font-size:0.82rem;">Mantenha ou reabra esta página quando quiser — assim que um motorista aceitar, o Escudo de Viagem abre automaticamente aqui.</div>
+          </div>
+        `;
+        document.getElementById("quoteCard").classList.add("hidden");
+        document.getElementById("receiptCard").classList.add("hidden");
+        document.getElementById("openRequestCard").classList.remove("hidden");
+        document.getElementById("cancelOpenReqBtn").disabled = false;
+        document.getElementById("openRequestMsg").textContent = "Aguardando um motorista verificado aceitar...";
+      }
+
+      function connectOpenRequestStream(requestId, token) {
+        if (openRequestEvt) {
+          openRequestEvt.close();
+          openRequestEvt = null;
+        }
+        const url = `/api/public/open-requests/${encodeURIComponent(requestId)}/stream?token=${encodeURIComponent(token)}`;
+        openRequestEvt = new EventSource(url);
+        openRequestEvt.onmessage = async (e) => {
+          const ev = JSON.parse(e.data);
+          if (ev.type === "claimed" && ev.confirmedBooking?.response?.kind === "openride.booking_receipt") {
+            openRequestEvt?.close();
+            openRequestEvt = null;
+            clearOpenRequestFromStorage();
+            document.getElementById("openRequestCard").classList.add("hidden");
+            const pickup = ev.request?.pickup || selectedPickup;
+            const dropoff = ev.request?.dropoff || selectedDropoff;
+            saveActiveBookingToStorage({
+              receipt: ev.confirmedBooking.response,
+              cancelToken: ev.confirmedBooking.passengerCancelToken || null,
+              pickup,
+              dropoff,
+              pixQrSvgDataUri: ev.confirmedBooking.pixQrSvgDataUri || null,
+              whatsappShareText: ev.confirmedBooking.whatsappShareText || "",
+            });
+            await renderConfirmedReceipt(ev.confirmedBooking, pickup, dropoff);
+            document.getElementById("statusMsg").textContent = "Um motorista aceitou sua corrida!";
+            if (window.openrideToast) window.openrideToast("Corrida aceita! Escudo de viagem ativo.", "success");
+          } else if (ev.type === "cancelled" || (ev.request && (ev.request.status === "CANCELLED" || ev.request.status === "EXPIRED"))) {
+            openRequestEvt?.close();
+            openRequestEvt = null;
+            clearOpenRequestFromStorage();
+            document.getElementById("openRequestMsg").textContent =
+              ev.request?.status === "EXPIRED"
+                ? "Este pedido expirou sem aceite. Você pode publicar um novo pedido."
+                : "Pedido aberto cancelado.";
+            document.getElementById("cancelOpenReqBtn").disabled = true;
+          }
+        };
+      }
+
+      async function restoreActiveOpenRequestIfPresent() {
+        let saved = null;
+        try {
+          const raw = localStorage.getItem(ACTIVE_OPEN_REQ_STORAGE_KEY);
+          if (!raw) return false;
+          saved = JSON.parse(raw);
+        } catch {
+          clearOpenRequestFromStorage();
+          return false;
+        }
+        if (!saved?.requestId || !saved?.passengerToken) {
+          clearOpenRequestFromStorage();
+          return false;
+        }
+        try {
+          const res = await fetch(
+            `/api/public/open-requests/${encodeURIComponent(saved.requestId)}?token=${encodeURIComponent(saved.passengerToken)}`,
+          );
+          if (!res.ok) {
+            if (res.status === 403 || res.status === 404) {
+              clearOpenRequestFromStorage();
+            }
+            return false;
+          }
+          const data = await res.json();
+          if (data.request?.status === "CLAIMED" && data.confirmedBooking?.response?.kind === "openride.booking_receipt") {
+            clearOpenRequestFromStorage();
+            saveActiveBookingToStorage({
+              receipt: data.confirmedBooking.response,
+              cancelToken: data.confirmedBooking.passengerCancelToken || null,
+              pickup: data.request.pickup || saved.pickup || null,
+              dropoff: data.request.dropoff || saved.dropoff || null,
+              pixQrSvgDataUri: data.confirmedBooking.pixQrSvgDataUri || null,
+              whatsappShareText: data.confirmedBooking.whatsappShareText || "",
+            });
+            await renderConfirmedReceipt(
+              data.confirmedBooking,
+              data.request.pickup || saved.pickup || null,
+              data.request.dropoff || saved.dropoff || null,
+            );
+            return true;
+          }
+          if (data.request?.status === "OPEN") {
+            currentOpenRequestToken = saved.passengerToken;
+            renderOpenRequestCard(data.request, data.request.pickup || saved.pickup, data.request.dropoff || saved.dropoff);
+            connectOpenRequestStream(data.request.requestId, saved.passengerToken);
+            return true;
+          }
+          clearOpenRequestFromStorage();
+          return false;
+        } catch {
+          return false;
+        }
+      }
+
+      async function submitOpenRequest() {
+        syncScheduleLocalToIso();
+        const msg = document.getElementById("statusMsg");
+        const btn = document.getElementById("quoteBtn");
+        btn.disabled = true;
+        msg.textContent = "Resolvendo endereços e publicando pedido aberto...";
+
+        try {
+          const pickup = await ensurePlaceResolved("pickup");
+          const dropoff = await ensurePlaceResolved("dropoff");
+          if (!pickup || !dropoff) {
+            msg.innerHTML = `<span class="error">Informe uma Origem e um Destino válidos no Brasil (ex.: Avenida Paulista, São Paulo e Aeroporto de Congonhas).</span>`;
+            return;
+          }
+          const minCents = Math.round(Number(document.getElementById("minPriceBrl").value) * 100);
+          const maxCents = Math.round(Number(document.getElementById("maxPriceBrl").value) * 100);
+          if (!Number.isSafeInteger(minCents) || !Number.isSafeInteger(maxCents) || minCents < 500 || maxCents < minCents) {
+            msg.innerHTML = `<span class="error">Informe uma faixa de preço válida (mínimo R$ 5,00 e máximo maior ou igual ao mínimo).</span>`;
+            return;
+          }
+
+          const rawName = document.getElementById("passengerName").value.trim() || "Passageiro Piloto";
+          const cleanName = rawName.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12) || "web";
+          currentPassengerId = `pax_${cleanName}_${getPassengerSessionId()}`;
+          const passengerContact = document.getElementById("passengerContact").value.trim() || undefined;
+          const notes = document.getElementById("openNotes").value.trim() || undefined;
+
+          const res = await fetch("/api/public/open-requests", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              passengerId: currentPassengerId,
+              passengerName: rawName.slice(0, 80),
+              passengerContact,
+              pickup: {
+                lat: pickup.lat,
+                lng: pickup.lng,
+                zoneLabel: String(pickup.zoneLabel || pickup.label || "Origem").slice(0, 120),
+              },
+              dropoff: {
+                lat: dropoff.lat,
+                lng: dropoff.lng,
+                zoneLabel: String(dropoff.zoneLabel || dropoff.label || "Destino").slice(0, 120),
+              },
+              scheduledAtIso: document.getElementById("scheduledAt").value.trim(),
+              minPriceCents: minCents,
+              maxPriceCents: maxCents,
+              notes,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            msg.innerHTML = `<span class="error">${escapeHtml(data.error || "Não foi possível publicar o pedido aberto.")}</span>`;
+            return;
+          }
+
+          currentOpenRequestToken = data.passengerToken;
+          saveOpenRequestToStorage({
+            requestId: data.request.requestId,
+            passengerToken: data.passengerToken,
+            pickup,
+            dropoff,
+          });
+          renderOpenRequestCard(data.request, pickup, dropoff);
+          connectOpenRequestStream(data.request.requestId, data.passengerToken);
+          msg.textContent = "Pedido aberto publicado! Aguardando o primeiro motorista verificado aceitar.";
+          if (window.openrideToast) window.openrideToast("Pedido aberto publicado!", "success");
+          document.getElementById("openRequestCard").scrollIntoView({ behavior: "smooth", block: "start" });
+        } catch (err) {
+          msg.innerHTML = `<span class="error">${escapeHtml(err instanceof Error ? err.message : "Erro ao publicar pedido.")}</span>`;
+        } finally {
+          btn.disabled = false;
+        }
+      }
+
+      async function cancelOpenRequest() {
+        if (!currentOpenRequest || !currentOpenRequestToken) return;
+        const btn = document.getElementById("cancelOpenReqBtn");
+        const msgEl = document.getElementById("openRequestMsg");
+        btn.disabled = true;
+        msgEl.textContent = "Cancelando pedido aberto...";
+        const res = await fetch(`/api/public/open-requests/${encodeURIComponent(currentOpenRequest.requestId)}/cancel`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: currentOpenRequestToken }),
+        });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          openRequestEvt?.close();
+          openRequestEvt = null;
+          clearOpenRequestFromStorage();
+          currentOpenRequest = null;
+          currentOpenRequestToken = null;
+          msgEl.textContent = "Pedido aberto cancelado com sucesso (nenhuma cobrança gerada).";
+          if (window.openrideToast) window.openrideToast("Pedido cancelado.", "success");
+        } else {
+          btn.disabled = false;
+          msgEl.innerHTML = `<span class="error">${escapeHtml(data.error || "Não foi possível cancelar.")}</span>`;
+        }
+      }
 
       function getPassengerSessionId() {
         try {
@@ -1170,9 +1492,14 @@
 
       function startNewBooking() {
         clearActiveBookingFromStorage();
+        clearOpenRequestFromStorage();
         if (liveBookingEvt) {
           liveBookingEvt.close();
           liveBookingEvt = null;
+        }
+        if (openRequestEvt) {
+          openRequestEvt.close();
+          openRequestEvt = null;
         }
         if (passengerGpsWatchId !== null) {
           navigator.geolocation.clearWatch(passengerGpsWatchId);
@@ -1181,9 +1508,12 @@
         currentReceipt = null;
         currentCancelToken = null;
         currentOffer = null;
+        currentOpenRequest = null;
+        currentOpenRequestToken = null;
         document.getElementById("receiptCard").classList.add("hidden");
+        document.getElementById("openRequestCard").classList.add("hidden");
         document.getElementById("quoteCard").classList.add("hidden");
-        document.getElementById("statusMsg").textContent = "Pronto para uma nova cotação.";
+        document.getElementById("statusMsg").textContent = "Pronto para uma nova solicitação.";
         document.getElementById("bookingCard").scrollIntoView({ behavior: "smooth", block: "start" });
       }
 
@@ -1191,6 +1521,8 @@
         initSchedulePicker();
         wireAutocomplete("pickup");
         wireAutocomplete("dropoff");
+        document.getElementById("minPriceBrl").addEventListener("input", () => { userEditedPrice = true; });
+        document.getElementById("maxPriceBrl").addEventListener("input", () => { userEditedPrice = true; });
 
         const params = new URLSearchParams(location.search);
         const qPickup = params.get("pickup");
@@ -1205,40 +1537,51 @@
         const modePill = document.getElementById("modePill");
         if (data.mode === "real") {
           modePill.className = "pill";
-          modePill.textContent = "MODO REAL · OpenRide A2A · Taxa Plataforma R$ 0,00";
+          modePill.textContent = "OpenRide · CNH + EAR Verificada · Taxa R$ 0,00";
         } else {
           modePill.className = "pill demo";
           modePill.textContent = "MODO DEMO · Motoristas Sintéticos · Taxa R$ 0,00";
         }
 
-        if (availableDrivers.length === 0) {
-          document.getElementById("driverTitle").textContent = "Sem motoristas cadastrados";
-          document.getElementById("emptyDriversBox").classList.remove("hidden");
-          document.getElementById("quoteBtn").disabled = true;
-          return;
-        }
+        const requestedDriverId = pathParts[0] === "book" && pathParts[1] ? pathParts[1] : null;
+        const matchedDirect = requestedDriverId
+          ? availableDrivers.find((d) => d.driverId === requestedDriverId)
+          : null;
 
-        const sel = document.getElementById("driverSelect");
-        sel.innerHTML = "";
-        for (const d of availableDrivers) {
-          sel.add(new Option(`${d.displayName} (${d.serviceArea.city}/${d.serviceArea.state} · ${d.vehicleClass})`, d.driverId));
-        }
-
-        const drv = availableDrivers.find((d) => d.driverId === activeDriverId) || availableDrivers[0];
-        sel.value = drv.driverId;
-        renderActiveDriver(drv);
-
-        if (availableDrivers.length > 1 || !pathParts[1]) {
+        if (availableDrivers.length > 0) {
+          const sel = document.getElementById("driverSelect");
+          sel.innerHTML = "";
+          sel.add(new Option("🌐 Qualquer motorista verificado (Pedido Aberto com faixa de preço)", "__open__"));
+          for (const d of availableDrivers) {
+            sel.add(new Option(`${d.displayName} (${d.serviceArea.city}/${d.serviceArea.state} · ${d.vehicleClass})`, d.driverId));
+          }
           document.getElementById("driverSelectorWrap").classList.remove("hidden");
+          if (matchedDirect) {
+            sel.value = matchedDirect.driverId;
+            renderDirectModeHeader(matchedDirect);
+          } else {
+            sel.value = "__open__";
+            renderOpenModeHeader();
+          }
+          sel.addEventListener("change", () => {
+            if (sel.value === "__open__") {
+              renderOpenModeHeader();
+            } else {
+              const picked = availableDrivers.find((d) => d.driverId === sel.value);
+              if (picked) renderDirectModeHeader(picked);
+            }
+          });
+        } else {
+          document.getElementById("driverSelectorWrap").classList.add("hidden");
+          renderOpenModeHeader();
         }
-        sel.addEventListener("change", () => {
-          const picked = availableDrivers.find((d) => d.driverId === sel.value);
-          if (picked) renderActiveDriver(picked);
-        });
 
         if (qPickup) searchPlace("pickup");
         if (qDropoff) searchPlace("dropoff");
-        await restoreActiveBookingIfPresent();
+        const restoredOpen = await restoreActiveOpenRequestIfPresent();
+        if (!restoredOpen) {
+          await restoreActiveBookingIfPresent();
+        }
       }
 
       async function parseIntent() {

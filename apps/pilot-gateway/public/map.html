@@ -304,8 +304,8 @@
         if (currentMode === "real") {
           banner.className = "mode-banner real";
           banner.innerHTML =
-            `<span><strong>MODO REAL ATIVO</strong> — Rede limpa: 0 motoristas fictícios e 0 carros simulados. Apenas motoristas verificados com conta própria aparecem aqui.</span>` +
-            `<a class="cta-link" href="/cadastro">Cadastrar Motorista Real →</a>`;
+            `<span><strong>Rede OpenRide Verificada</strong> — Motoristas com CNH + EAR conferida · Taxa de plataforma R$ 0,00.</span>` +
+            `<a class="cta-link" href="/book">Pedir Corrida →</a>`;
           simBtn.classList.add("hidden");
         } else {
           banner.className = "mode-banner demo";
@@ -557,8 +557,8 @@
 
         if (!data.agents || data.agents.length === 0) {
           el.innerHTML =
-            `<div>Nenhum motorista cadastrado ainda nesta rede.</div>` +
-            `<div style="margin-top:8px;"><a class="cta-link" href="/cadastro">Cadastrar Primeiro Motorista →</a></div>`;
+            `<div>Nenhum motorista com agenda pública fixa agora — publique um Pedido Aberto com sua faixa de preço.</div>` +
+            `<div style="margin-top:8px;"><a class="cta-link" href="/book">Fazer Pedido Aberto →</a></div>`;
           if (data.mode === "real" && !hasAdjustedInitialRealView) {
             hasAdjustedInitialRealView = true;
             map.setView([-23.5505, -46.6333], 6);

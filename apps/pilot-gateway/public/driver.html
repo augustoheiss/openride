@@ -310,6 +310,18 @@
         <div id="policyMsg" class="muted" style="margin-top:8px;"></div>
       </section>
 
+      <section class="card hidden" id="openRequestsCard">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <h2 style="margin:0;">Mural de Pedidos Abertos (Corridas Avulsas)</h2>
+          <button type="button" class="secondary small" onclick="loadOpenRequests()">Atualizar Mural</button>
+        </div>
+        <p class="muted" style="margin-top:0;font-size:0.84rem;">
+          Passageiros publicam origem, destino e faixa de preço [mín–máx]. O primeiro motorista verificado que aceitar fecha a corrida na hora (contato do passageiro revelado somente após o aceite).
+        </p>
+        <div id="openRequestsList" class="muted">Nenhum pedido aberto no momento.</div>
+        <div id="openRequestsMsg" class="muted" style="margin-top:8px;"></div>
+      </section>
+
       <section class="card hidden" id="scheduleCard">
         <h2>Agenda Ativa &amp; Controle de Corridas (SQLite Persistente)</h2>
         <div id="slotsList" class="muted"></div>
@@ -425,6 +437,7 @@
         document.getElementById("peersCard").classList.add("hidden");
         document.getElementById("pixCard").classList.add("hidden");
         document.getElementById("policyCard").classList.add("hidden");
+        document.getElementById("openRequestsCard").classList.add("hidden");
         document.getElementById("scheduleCard").classList.add("hidden");
         document.getElementById("logoutBtn").classList.add("hidden");
         if (mode === "demo") {
@@ -453,9 +466,11 @@
           document.getElementById("pixCard").classList.remove("hidden");
           if (data.agentActive) {
             document.getElementById("peersCard").classList.remove("hidden");
+            document.getElementById("openRequestsCard").classList.remove("hidden");
             document.getElementById("scheduleCard").classList.remove("hidden");
           } else {
             document.getElementById("peersCard").classList.add("hidden");
+            document.getElementById("openRequestsCard").classList.add("hidden");
             document.getElementById("scheduleCard").classList.add("hidden");
           }
           if (data.requireKyc && data.verification) {
@@ -481,6 +496,7 @@
           }
           if (data.agentActive) {
             loadPeers();
+            loadOpenRequests();
           }
           initDefaultBlockInputs();
         } else {
@@ -488,6 +504,7 @@
           document.getElementById("liveGpsCard").classList.add("hidden");
           document.getElementById("peersCard").classList.add("hidden");
           document.getElementById("pixCard").classList.add("hidden");
+          document.getElementById("openRequestsCard").classList.add("hidden");
           document.getElementById("scheduleCard").classList.remove("hidden");
           initDefaultBlockInputs();
         }
@@ -527,6 +544,7 @@
         const settlementsByBooking = new Map(
           (data.settlements || []).map((st) => [st.bookingId, st]),
         );
+        const contactsByBooking = data.passengerContactsByBooking || {};
         latestTrackingsByBooking = new Map(
           (data.trackings || []).map((t) => [t.bookingId, t]),
         );
@@ -563,6 +581,11 @@
                 trk?.pickupLabel && trk?.dropoffLabel
                   ? `<div class="muted" style="font-size:0.8rem;">Rota: ${escapeHtml(trk.pickupLabel)} → ${escapeHtml(trk.dropoffLabel)}</div>`
                   : "";
+              const rawContact = s.bookingId ? contactsByBooking[s.bookingId] : undefined;
+              const contactDigits = rawContact ? String(rawContact).replace(/\D+/g, "") : "";
+              const contactMeta = rawContact
+                ? `<div style="font-size:0.82rem;margin-top:3px;color:var(--green);">Contato do passageiro: <strong>${escapeHtml(rawContact)}</strong>${contactDigits.length >= 10 ? ` · <a href="https://wa.me/${escapeHtml(contactDigits)}" target="_blank" rel="noopener">Abrir WhatsApp ↗</a>` : ""}</div>`
+                : "";
 
               const boardingBadge =
                 !isManual && s.bookingId
@@ -594,7 +617,7 @@
               }
 
               return `<div class="slot">
-                <div>${badge}${boardingBadge} · ${escapeHtml(s.startAtIso)} → ${escapeHtml(s.endAtIso)} · <code>${escapeHtml(s.bookingId || s.slotId)}</code> (${escapeHtml(s.passengerId)})${payMeta}${routeMeta}</div>
+                <div>${badge}${boardingBadge} · ${escapeHtml(s.startAtIso)} → ${escapeHtml(s.endAtIso)} · <code>${escapeHtml(s.bookingId || s.slotId)}</code> (${escapeHtml(s.passengerId)})${payMeta}${routeMeta}${contactMeta}</div>
                 ${actionsHtml}
               </div>`;
             })
@@ -918,6 +941,12 @@
           if (list.textContent === "Aguardando eventos...") list.textContent = "";
           list.prepend(item);
 
+          if (ev.phase === "open_request") {
+            loadOpenRequests();
+            if (ev.data?.status === "OPEN" && "Notification" in window && Notification.permission === "granted") {
+              new Notification("OpenRide — Novo Pedido Aberto!", { body: ev.summary });
+            }
+          }
           if (ev.phase === "booking_confirmed" || ev.phase === "rejected") {
             loadDashboard();
             if (ev.phase === "booking_confirmed" && "Notification" in window && Notification.permission === "granted") {
@@ -1320,6 +1349,86 @@
           ? `<span class="ok">Horário bloqueado no SQLite!</span>`
           : `<span class="err">${escapeHtml(data.reason || data.error || "Erro ao bloquear.")}</span>`;
         await loadDashboard();
+      }
+
+      async function loadOpenRequests() {
+        if (authMode !== "cookie") return;
+        const list = document.getElementById("openRequestsList");
+        if (!list) return;
+        try {
+          const res = await fetch("/api/me/open-requests", { credentials: "same-origin" });
+          if (!res.ok) return;
+          const data = await res.json();
+          const items = data.openRequests || [];
+          if (items.length === 0) {
+            list.innerHTML = "Nenhum pedido aberto no momento.";
+            return;
+          }
+          list.innerHTML = items
+            .map((r) => {
+              const minBrl = (r.minPriceCents / 100).toFixed(2);
+              const maxBrl = (r.maxPriceCents / 100).toFixed(2);
+              const floorBrl = (r.driverMinFloorCents / 100).toFixed(2).replace(".", ",");
+              const marginBadge = r.belowFloor
+                ? `<div style="margin-top:4px;color:var(--amber);font-size:0.82rem;font-weight:600;">⚠ ${escapeHtml(r.floorWarning || `Abaixo do seu piso estimado (R$ ${floorBrl}) — você decide se aceita.`)}</div>`
+                : `<div style="margin-top:4px;color:var(--green);font-size:0.82rem;font-weight:600;">✓ Dentro do seu piso (piso estimado R$ ${floorBrl})</div>`;
+              const conflictBadge = r.hasScheduleConflict
+                ? `<div style="margin-top:4px;color:var(--err, #f87171);font-size:0.82rem;font-weight:600;">⚠ Conflito com um horário já ocupado na sua agenda.</div>`
+                : "";
+              const reqIdEsc = escapeHtml(r.requestId);
+              return `
+                <div class="slot" style="flex-direction:column;align-items:stretch;gap:8px;">
+                  <div>
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <strong>${escapeHtml(r.pickup.zoneLabel)} → ${escapeHtml(r.dropoff.zoneLabel)}</strong>
+                      <span class="pill">R$ ${escapeHtml(minBrl.replace(".", ","))} – R$ ${escapeHtml(maxBrl.replace(".", ","))}</span>
+                    </div>
+                    <div class="muted" style="font-size:0.82rem;margin-top:3px;">
+                      Passageiro: <strong>${escapeHtml(r.passengerName)}</strong> · ${r.estimatedDistanceKm.toFixed(2).replace(".", ",")} km · ~${r.estimatedDurationMin} min · Deslocamento até embarque: ${r.deadheadKm.toFixed(1).replace(".", ",")} km · ${escapeHtml(new Date(r.scheduledAtIso).toLocaleString("pt-BR"))}
+                    </div>
+                    ${r.notes ? `<div class="muted" style="font-size:0.81rem;margin-top:2px;">Obs.: ${escapeHtml(r.notes)}</div>` : ""}
+                    ${marginBadge}
+                    ${conflictBadge}
+                  </div>
+                  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                    <label for="acceptFare-${reqIdEsc}" style="margin:0;font-size:0.82rem;">Aceitar por (R$):</label>
+                    <input id="acceptFare-${reqIdEsc}" type="number" step="0.50" min="${minBrl}" max="${maxBrl}" value="${maxBrl}" style="width:120px;margin:0;" />
+                    <button type="button" class="green small" onclick="acceptOpenRequest('${reqIdEsc}')">Aceitar Corrida Primeiro</button>
+                  </div>
+                </div>
+              `;
+            })
+            .join("");
+        } catch {
+          // ignore transient fetch errors
+        }
+      }
+
+      async function acceptOpenRequest(requestId) {
+        const msg = document.getElementById("openRequestsMsg");
+        const fareInput = document.getElementById(`acceptFare-${requestId}`);
+        const acceptedFareCents = Math.round(Number(fareInput?.value || 0) * 100);
+        if (!Number.isSafeInteger(acceptedFareCents) || acceptedFareCents <= 0) {
+          msg.innerHTML = `<span class="err">Informe um valor válido dentro da faixa.</span>`;
+          return;
+        }
+        msg.textContent = "Confirmando corrida avulsa...";
+        const res = await fetch(`/api/me/open-requests/${encodeURIComponent(requestId)}/accept`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ acceptedFareCents }),
+        });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          const contactNote = data.passengerContact ? ` · Contato: ${escapeHtml(data.passengerContact)}` : "";
+          msg.innerHTML = `<span class="ok">Corrida ${escapeHtml(data.bookingId)} aceita (Embarque ${escapeHtml(data.boardingCode)}) por R$ ${(data.acceptedFareCents / 100).toFixed(2).replace(".", ",")}${contactNote}</span>`;
+          if (window.openrideToast) window.openrideToast(`Corrida aceita! Embarque ${data.boardingCode}`, "success");
+          await loadDashboard();
+        } else {
+          msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível aceitar este pedido.")}</span>`;
+          await loadOpenRequests();
+        }
       }
 
       async function unblockWindow(slotId) {
