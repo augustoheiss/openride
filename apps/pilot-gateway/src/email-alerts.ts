@@ -668,6 +668,82 @@ export function formatNewRecommendationAdminEmail(input: {
   };
 }
 
+export function formatMapsGuardrailAlertEmail(input: {
+  kind: "warning_80" | "blocked_quota" | "blocked_billing_or_api_change";
+  providerLabel: string;
+  reason: string;
+  dailyUsed: number;
+  dailyCap: number;
+  monthlyUsed: number;
+  monthlyCap: number;
+  fallbackActive: string;
+  publicBaseUrl: string;
+}): { subject: string; text: string; html: string } {
+  const base = input.publicBaseUrl.replace(/\/+$/, "");
+  const adminUrl = `${base}/admin/verificacao`;
+  const isWarning = input.kind === "warning_80";
+  const isBilling = input.kind === "blocked_billing_or_api_change";
+
+  const subject = stripCrlf(
+    isWarning
+      ? `⚠️ Guardrail Mapas (${input.providerLabel}): 80% da cota gratuita atingida — OpenRide`
+      : isBilling
+        ? `🛑 BLOQUEIO AUTOMÁTICO Mapas (${input.providerLabel}): possível mudança de API/plano — OpenRide`
+        : `🛡️ BLOQUEIO AUTOMÁTICO Mapas (${input.providerLabel}): cota gratuita atingida (Fallback Free ativo) — OpenRide`,
+  );
+
+  const headline = isWarning
+    ? `Alerta preventivo (80% da cota gratuita) — ${input.providerLabel}`
+    : isBilling
+      ? `Provedor travado automaticamente por segurança — ${input.providerLabel}`
+      : `Cota gratuita atingida — Fallback gratuito ativado (${input.providerLabel})`;
+
+  const actionLine = isWarning
+    ? "Nenhuma cobrança foi gerada. Caso atinja 100%, o OpenRide bloqueia automaticamente este provedor e desvia para o fallback gratuito."
+    : "Este provedor foi BLOQUEADO automaticamente (0 chamadas externas a partir de agora) e NÃO será reativado sem sua permissão explícita no painel /admin/verificacao.";
+
+  const text = [
+    headline,
+    "",
+    `Provedor: ${input.providerLabel}`,
+    `Motivo: ${input.reason}`,
+    `Uso hoje: ${input.dailyUsed} / ${input.dailyCap}`,
+    `Uso no mês: ${input.monthlyUsed} / ${input.monthlyCap}`,
+    `Fallback ativo em produção (zero erros para os usuários): ${input.fallbackActive}`,
+    "",
+    actionLine,
+    "",
+    `Gerenciar Guardrail de Mapas em: ${adminUrl}`,
+  ].join("\n");
+
+  const accentBg = isWarning ? "#451a03" : "#450a0a";
+  const accentBorder = isWarning ? "#f59e0b" : "#ef4444";
+  const accentText = isWarning ? "#fde68a" : "#fecaca";
+
+  const bodyHtml = [
+    `<div style="padding:12px 14px;border-radius:10px;background:${accentBg};border:1px solid ${accentBorder};color:${accentText};margin-bottom:14px;font-size:13px;"><strong>${escapeHtml(headline)}</strong><br/>${escapeHtml(input.reason)}</div>`,
+    `<table role="presentation" width="100%" cellspacing="0" cellpadding="6" style="border-collapse:collapse;margin-bottom:14px;font-size:13px;background:#0f172a;border:1px solid #1e293b;border-radius:8px;">`,
+    `<tr><td style="color:#94a3b8;">Provedor</td><td style="font-weight:700;color:#f8fafc;">${escapeHtml(input.providerLabel)}</td></tr>`,
+    `<tr><td style="color:#94a3b8;">Uso hoje</td><td style="font-weight:700;color:#f8fafc;">${escapeHtml(String(input.dailyUsed))} / ${escapeHtml(String(input.dailyCap))}</td></tr>`,
+    `<tr><td style="color:#94a3b8;">Uso no mês</td><td style="font-weight:700;color:#f8fafc;">${escapeHtml(String(input.monthlyUsed))} / ${escapeHtml(String(input.monthlyCap))}</td></tr>`,
+    `<tr><td style="color:#94a3b8;">Fallback ativo</td><td style="font-weight:700;color:#34d399;">${escapeHtml(input.fallbackActive)}</td></tr>`,
+    `</table>`,
+    `<p style="margin:0 0 14px;font-size:13px;color:#cbd5e1;">${escapeHtml(actionLine)}</p>`,
+    `<div style="text-align:center;"><a href="${escapeHtml(adminUrl)}" style="display:inline-block;padding:10px 20px;border-radius:8px;background:#10b981;color:#052e16;font-weight:800;text-decoration:none;">Abrir Guardrail em /admin/verificacao →</a></div>`,
+  ].join("");
+
+  return {
+    subject,
+    text,
+    html: renderEmailShell(
+      headline,
+      "OpenRide · Guardrail de Mapas (Custo Zero)",
+      bodyHtml,
+      "O OpenRide nunca gera cobrança automática: em caso de bloqueio, o site continua funcionando 100% no modo gratuito.",
+    ),
+  };
+}
+
 export function formatTestAlertEmail(
   radiusKm: number,
   publicBaseUrl: string,

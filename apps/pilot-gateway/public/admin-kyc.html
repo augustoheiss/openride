@@ -159,6 +159,28 @@
         <div id="recQueueMsg" class="muted" style="margin-bottom:10px;"></div>
         <div id="recQueueList" class="muted">Carregando...</div>
       </section>
+
+      <section class="card hidden" id="mapsGuardrailCard">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <div>
+            <h2 style="margin:0;">🗺️ Guardrail de Mapas (Custo Zero · Sem Cartão)</h2>
+            <div class="muted" style="font-size:0.82rem;">
+              Cascata em ordem de prioridade: <strong>1º HERE (só busca) → 2º Geoapify → 3º LocationIQ → 4º OSM/ViaCEP/Photon/OSRM (sempre grátis)</strong>. Google Maps Platform propositalmente fora nesta fase.
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="secondary small" onclick="loadMapsGuardrail()">Atualizar Guardrail</button>
+            <button type="button" class="secondary small" onclick="clearMapsCache()">🧹 Limpar Cache</button>
+          </div>
+        </div>
+        <div id="mapsGuardrailBanner" class="muted" style="margin-bottom:10px;"></div>
+        <div id="mapsGuardrailMsg" class="muted" style="margin-bottom:10px;"></div>
+        <div id="mapsProvidersList" class="muted">Carregando...</div>
+        <details style="margin-top:12px;">
+          <summary class="muted" style="cursor:pointer;font-size:0.84rem;">Ver histórico recente do Guardrail (bloqueios, alertas 80% e aprovações)</summary>
+          <div id="mapsEventsList" class="muted" style="margin-top:8px;font-size:0.8rem;"></div>
+        </details>
+      </section>
     </main>
 
     <script>
@@ -182,6 +204,7 @@
         document.getElementById("guideCard").classList.add("hidden");
         document.getElementById("queueCard").classList.add("hidden");
         document.getElementById("recommendationsCard").classList.add("hidden");
+        document.getElementById("mapsGuardrailCard").classList.add("hidden");
         document.getElementById("logoutBtn").classList.add("hidden");
       }
 
@@ -190,6 +213,7 @@
         document.getElementById("guideCard").classList.remove("hidden");
         document.getElementById("queueCard").classList.remove("hidden");
         document.getElementById("recommendationsCard").classList.remove("hidden");
+        document.getElementById("mapsGuardrailCard").classList.remove("hidden");
         document.getElementById("logoutBtn").classList.remove("hidden");
       }
 
@@ -447,6 +471,226 @@
         await loadRecommendationsQueue();
       });
 
+      function mapsStatusBadge(effectiveState) {
+        if (effectiveState === "ACTIVE") return `<span class="pill APPROVED">ATIVO (GRÁTIS)</span>`;
+        if (effectiveState === "UNCONFIGURED") return `<span class="pill">SEM CHAVE (OK)</span>`;
+        if (effectiveState === "GLOBAL_FREE_ONLY") return `<span class="pill PENDING_REVIEW">MODO FREE GLOBAL</span>`;
+        if (effectiveState === "PAUSED_MANUAL") return `<span class="pill PENDING_REVIEW">PAUSADO</span>`;
+        if (effectiveState === "LOCKED_QUOTA") return `<span class="pill REJECTED">BLOQUEADO · COTA 100%</span>`;
+        return `<span class="pill REJECTED">BLOQUEADO · API/PLANO</span>`;
+      }
+
+      function renderMapsGuardrailSnapshot(snap) {
+        const banner = document.getElementById("mapsGuardrailBanner");
+        const listEl = document.getElementById("mapsProvidersList");
+        const eventsEl = document.getElementById("mapsEventsList");
+        if (!snap || !banner || !listEl) return;
+
+        const isFreeOnly = Boolean(snap.policy?.globalFreeOnlyMode);
+        const cache = snap.cacheStats || {};
+        banner.innerHTML = `
+          <div class="driver-box" style="margin-bottom:0;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+            <div style="font-size:0.84rem;">
+              <strong>Política Zero-Cartão Ativa:</strong> Google Maps desativado · Trava de aprovação explícita: <strong>${snap.policy?.requireExplicitAdminUnlock ? "LIGADA" : "AUTO-RESET"}</strong><br/>
+              <span class="muted">Cache SQLite persistente: <strong>${cache.geocodeEntries || 0}</strong> endereços (${cache.totalGeocodeHits || 0} hits) · <strong>${cache.routeEntries || 0}</strong> rotas (${cache.totalRouteHits || 0} hits)</span>
+            </div>
+            <button type="button" class="${isFreeOnly ? "green" : "danger"} small" id="toggleGlobalFreeMapsBtn" data-next-free="${isFreeOnly ? "false" : "true"}">
+              ${isFreeOnly ? "▶️ Sair do Modo 100% Free Global" : "🛑 Forçar Modo 100% Gratuito Agora"}
+            </button>
+          </div>
+        `;
+
+        const providers = Array.isArray(snap.providers) ? snap.providers : [];
+        listEl.innerHTML =
+          providers
+            .map((p) => {
+              const safeId = escapeHtml(p.provider);
+              const isLocked = p.status !== "ACTIVE";
+              return `
+                <div class="driver-box">
+                  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+                    <div>
+                      <strong>${p.rank}º · ${escapeHtml(p.displayName)}</strong>
+                      <span class="pill" style="margin-left:6px;font-size:0.7rem;">Sem Cartão</span>
+                      <div class="muted" style="font-size:0.8rem;">${escapeHtml(p.freeTierSummary)}</div>
+                      <div class="muted" style="font-size:0.78rem;">${escapeHtml(p.termsNote)}</div>
+                    </div>
+                    ${mapsStatusBadge(p.effectiveState)}
+                  </div>
+                  <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;font-size:0.83rem;">
+                    <span>Hoje: <strong>${p.dailyUsed} / ${p.dailyCap}</strong></span>
+                    <span>Mês: <strong>${p.monthlyUsed} / ${p.monthlyCap}</strong></span>
+                    <span>Cache hits hoje: <strong>${p.cacheHitsToday}</strong></span>
+                    <span>Chave configurada: <strong>${p.configured ? "SIM" : "NÃO"}</strong></span>
+                  </div>
+                  ${
+                    p.lockedReason
+                      ? `<div class="err" style="margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.35);font-size:0.82rem;"><strong>Motivo do bloqueio:</strong> ${escapeHtml(p.lockedReason)}</div>`
+                      : ""
+                  }
+                  <div class="grid-2" style="margin-top:10px;">
+                    <div>
+                      <label for="capDay-${safeId}">Teto diário gratuito (req/dia)</label>
+                      <input id="capDay-${safeId}" type="number" min="1" max="500000" value="${escapeHtml(p.dailyCap)}" />
+                    </div>
+                    <div>
+                      <label for="capMonth-${safeId}">Teto mensal gratuito (req/mês)</label>
+                      <input id="capMonth-${safeId}" type="number" min="1" max="5000000" value="${escapeHtml(p.monthlyCap)}" />
+                    </div>
+                  </div>
+                  <label class="check-row" style="margin-top:8px;">
+                    <input id="confirmPerm-${safeId}" type="checkbox" />
+                    <span style="font-size:0.8rem;"><strong>Permissão explícita:</strong> confirmei que ${escapeHtml(p.displayName)} continua no plano gratuito (sem cobrança) e autorizo operar dentro dos tetos acima.</span>
+                  </label>
+                  <div class="action-row" style="margin-top:8px;">
+                    <button type="button" class="green small" data-maps-action="approve" data-maps-provider="${safeId}">🔓 ${isLocked ? "Autorizar e Desbloquear" : "Salvar Tetos / Reautorizar"}</button>
+                    <button type="button" class="danger small" data-maps-action="pause" data-maps-provider="${safeId}" ${p.status === "PAUSED_MANUAL" ? "disabled" : ""}>⏸️ Pausar (Cair p/ Próximo / Free)</button>
+                  </div>
+                </div>
+              `;
+            })
+            .join("") +
+          `
+            <div class="driver-box" style="border-color:rgba(16,185,129,0.4);">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+                <div>
+                  <strong>4º · OSM + ViaCEP + Photon + Nominatim + OSRM (Fallback Nativo)</strong>
+                  <div class="muted" style="font-size:0.8rem;">100% gratuito, sem chave, sem cartão e sempre ativo automaticamente se qualquer provedor acima pausar, atingir a cota ou mudar de plano.</div>
+                </div>
+                <span class="pill APPROVED">SEMPRE ATIVO</span>
+              </div>
+            </div>
+          `;
+
+        const events = Array.isArray(snap.recentEvents) ? snap.recentEvents : [];
+        if (eventsEl) {
+          eventsEl.innerHTML =
+            events.length === 0
+              ? "Nenhum evento de bloqueio ou alerta registrado ainda."
+              : events
+                  .slice(0, 12)
+                  .map(
+                    (ev) =>
+                      `<div style="padding:6px 0;border-bottom:1px solid var(--border);"><strong>[${escapeHtml(ev.eventType)}]</strong> <code>${escapeHtml(ev.provider)}</code> · ${escapeHtml(new Date(ev.createdAtIso).toLocaleString("pt-BR"))}<br/>${escapeHtml(ev.reason)}</div>`,
+                  )
+                  .join("");
+        }
+      }
+
+      async function loadMapsGuardrail() {
+        const res = await fetch("/api/admin/maps/status", { credentials: "same-origin" });
+        if (!res.ok) return;
+        const snap = await res.json();
+        renderMapsGuardrailSnapshot(snap);
+      }
+
+      async function clearMapsCache() {
+        const msg = document.getElementById("mapsGuardrailMsg");
+        msg.className = "muted";
+        msg.textContent = "Limpando cache SQLite de mapas...";
+        const res = await fetch("/api/admin/maps/cache/clear", {
+          method: "POST",
+          credentials: "same-origin",
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          msg.className = "err";
+          msg.textContent = data.error || "Falha ao limpar cache.";
+          return;
+        }
+        msg.className = "ok";
+        msg.textContent = `Cache limpo: ${data.cleared?.clearedGeocode || 0} endereços e ${data.cleared?.clearedRoutes || 0} rotas removidos.`;
+        renderMapsGuardrailSnapshot(data.snapshot);
+      }
+
+      document.getElementById("mapsGuardrailBanner").addEventListener("click", async (ev) => {
+        const btn = ev.target instanceof Element ? ev.target.closest("#toggleGlobalFreeMapsBtn") : null;
+        if (!btn) return;
+        const nextFree = btn.getAttribute("data-next-free") === "true";
+        const msg = document.getElementById("mapsGuardrailMsg");
+        msg.className = "muted";
+        msg.textContent = "Atualizando modo do guardrail...";
+        const res = await fetch("/api/admin/maps/mode", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ freeOnlyMode: nextFree }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          msg.className = "err";
+          msg.textContent = data.error || "Falha ao alternar modo.";
+          return;
+        }
+        msg.className = "ok";
+        msg.textContent = nextFree
+          ? "Modo 100% Gratuito Global ATIVADO — todas as buscas vão direto para OSM/ViaCEP/Photon/OSRM."
+          : "Cascata sem-cartão liberada sob guardrail rígido.";
+        renderMapsGuardrailSnapshot(data.snapshot);
+      });
+
+      document.getElementById("mapsProvidersList").addEventListener("click", async (ev) => {
+        const btn = ev.target instanceof Element ? ev.target.closest("button[data-maps-action]") : null;
+        if (!btn) return;
+        const action = btn.getAttribute("data-maps-action");
+        const provider = btn.getAttribute("data-maps-provider");
+        if (!action || !provider) return;
+        const msg = document.getElementById("mapsGuardrailMsg");
+
+        if (action === "approve") {
+          const confirmed = document.getElementById(`confirmPerm-${provider}`)?.checked === true;
+          if (!confirmed) {
+            msg.className = "err";
+            msg.textContent = "Marque a caixa de permissão explícita antes de autorizar/desbloquear este provedor.";
+            return;
+          }
+          const dailyCap = Number(document.getElementById(`capDay-${provider}`)?.value || 0);
+          const monthlyCap = Number(document.getElementById(`capMonth-${provider}`)?.value || 0);
+          msg.className = "muted";
+          msg.textContent = `Autorizando ${provider}...`;
+          const res = await fetch(`/api/admin/maps/providers/${encodeURIComponent(provider)}/approve`, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              confirmExplicitPermission: true,
+              dailyCap: dailyCap > 0 ? dailyCap : undefined,
+              monthlyCap: monthlyCap > 0 ? monthlyCap : undefined,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            msg.className = "err";
+            msg.textContent = data.error || "Falha ao autorizar provedor.";
+            return;
+          }
+          msg.className = "ok";
+          msg.textContent = `Provedor '${provider}' autorizado e ativo dentro dos novos tetos gratuitos!`;
+          renderMapsGuardrailSnapshot(data.snapshot);
+          return;
+        }
+
+        if (action === "pause") {
+          msg.className = "muted";
+          msg.textContent = `Pausando ${provider}...`;
+          const res = await fetch(`/api/admin/maps/providers/${encodeURIComponent(provider)}/pause`, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ reason: "Pausado manualmente pelo admin no painel." }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            msg.className = "err";
+            msg.textContent = data.error || "Falha ao pausar provedor.";
+            return;
+          }
+          msg.className = "ok";
+          msg.textContent = `Provedor '${provider}' pausado! O site segue usando o próximo provedor / modo gratuito sem erros.`;
+          renderMapsGuardrailSnapshot(data.snapshot);
+        }
+      });
+
       document.getElementById("reviewerLoginForm").addEventListener("submit", async (e) => {
         e.preventDefault();
         const msg = document.getElementById("loginMsg");
@@ -465,7 +709,7 @@
         document.getElementById("revPassword").value = "";
         msg.textContent = "";
         showLoggedIn();
-        await Promise.all([loadQueue(), loadRecommendationsQueue()]);
+        await Promise.all([loadQueue(), loadRecommendationsQueue(), loadMapsGuardrail()]);
       });
 
       async function reviewerLogout() {
@@ -477,7 +721,7 @@
         const res = await fetch("/api/admin/auth/me", { credentials: "same-origin" });
         if (res.ok) {
           showLoggedIn();
-          await Promise.all([loadQueue(), loadRecommendationsQueue()]);
+          await Promise.all([loadQueue(), loadRecommendationsQueue(), loadMapsGuardrail()]);
         } else {
           showLoggedOut();
         }

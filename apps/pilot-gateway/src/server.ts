@@ -94,6 +94,15 @@ import {
   resolveGoogleOAuthConfigFromEnv,
   type GoogleOAuthConfig,
 } from "./google-oauth.js";
+import {
+  GuardedCascadeGeocoder,
+  GuardedRoutePreviewService,
+  MapsBudgetGovernor,
+  NO_CARD_MAPS_PROVIDERS_PRIORITY,
+  resolveMapsGuardrailConfigFromEnv,
+  type MapsGuardrailConfig,
+  type NoCardMapsProviderId,
+} from "./maps-guardrail.js";
 import { DEFAULT_LANDMARKS, parseNaturalRideIntentAsync } from "./intent-parser.js";
 import { EncryptedKycVault, KycDocumentValidationError } from "./kyc-vault.js";
 import { OpenRideBoardService, type OpenRideRequestPublic } from "./open-ride-board.js";
@@ -118,6 +127,7 @@ import {
   formatBookingConfirmedDriverEmail,
   formatKycDecisionDriverEmail,
   formatKycSubmittedReviewerEmail,
+  formatMapsGuardrailAlertEmail,
   formatNewRecommendationAdminEmail,
   formatOpenRidesDigestEmail,
   formatPassengerEmailVerificationEmail,
@@ -206,6 +216,8 @@ export interface PilotGatewayOptions {
   requirePassengerAuth?: boolean;
   /** Optional Google OAuth 2.0 credentials (defaults to OPENRIDE_GOOGLE_CLIENT_ID / SECRET env) */
   googleOAuth?: Partial<GoogleOAuthConfig> | null;
+  /** Optional Wave 12 zero-card Maps Guardrail configuration (HERE / Geoapify / LocationIQ + SQLite cache) */
+  mapsGuardrail?: MapsGuardrailConfig;
 }
 
 export interface RunningPilotGateway {
@@ -223,6 +235,7 @@ export interface RunningPilotGateway {
   avatarStore: DriverAvatarStore;
   rideChat: RideChatService;
   recommendations: RecommendationService;
+  mapsGovernor: MapsBudgetGovernor;
   paymentAdapter: BcbPixApiPaymentAdapter;
   geocoder: GeocodingPort;
   telemetry: TelemetryEngine;
@@ -439,7 +452,7 @@ export async function startPilotGateway(
       onDead?.();
     }
   };
-  const geocoder: GeocodingPort = options.geocoder ?? new OsmBrazilGeocoder();
+  const baseGeocoder: GeocodingPort = options.geocoder ?? new OsmBrazilGeocoder();
   const routingPort = new OsrmRoutingAdapter({
     baseUrl: options.osrmBaseUrl ?? process.env.OPENRIDE_OSRM_BASE_URL,
   });
@@ -865,6 +878,65 @@ export async function startPilotGateway(
   const legalForum =
     (options.legalForum ?? process.env.OPENRIDE_LEGAL_FORUM ?? "").trim() ||
     "Foro do domicílio do consumidor (quando aplicável, Art. 101, I, CDC) ou foro competente conforme a legislação brasileira.";
+
+  // Wave 12: Zero-Card Maps Guardrail + SQLite Persistent Cache + 3-Tier Cascade (HERE -> Geoapify -> LocationIQ -> OSM Free)
+  // If tests explicitly inject options.geocoder without options.mapsGuardrail, keep external providers unconfigured so tests stay 100% offline.
+  const effectiveMapsGuardrailCfg: MapsGuardrailConfig =
+    options.mapsGuardrail !== undefined
+      ? options.mapsGuardrail
+      : options.geocoder !== undefined
+        ? {}
+        : resolveMapsGuardrailConfigFromEnv();
+  const mapsUserAlertHook = effectiveMapsGuardrailCfg.onAlert;
+  const mapsGovernor = new MapsBudgetGovernor(path.join(dataDir, "db", "maps-cache.sqlite"), {
+    ...effectiveMapsGuardrailCfg,
+    now: effectiveMapsGuardrailCfg.now ?? nowFn,
+    onAlert: async (alert) => {
+      if (mapsUserAlertHook) {
+        try {
+          await mapsUserAlertHook(alert);
+        } catch {
+          // keep request path resilient
+        }
+      }
+      if (reviewerAlertEmail && emailAlertNotifier.providerName !== "disabled") {
+        try {
+          const emailPayload = formatMapsGuardrailAlertEmail({
+            kind: alert.kind,
+            providerLabel: alert.providerLabel,
+            reason: alert.reason,
+            dailyUsed: alert.dailyUsed,
+            dailyCap: alert.dailyCap,
+            monthlyUsed: alert.monthlyUsed,
+            monthlyCap: alert.monthlyCap,
+            fallbackActive: alert.fallbackActive,
+            publicBaseUrl: resolvedPublicBaseUrl,
+          });
+          await emailAlertNotifier.sendEmailAlert({
+            toEmail: reviewerAlertEmail,
+            subject: emailPayload.subject,
+            text: emailPayload.text,
+            html: emailPayload.html,
+          });
+        } catch {
+          // Never interrupt live maps serving if alert email fails
+        }
+      }
+    },
+  });
+  const guardedGeocoder = new GuardedCascadeGeocoder({
+    governor: mapsGovernor,
+    fallback: baseGeocoder,
+    fetchImpl: effectiveMapsGuardrailCfg.fetchImpl,
+    timeoutMs: effectiveMapsGuardrailCfg.timeoutMs,
+  });
+  const geocoder: GeocodingPort = guardedGeocoder;
+  const routePreviewService = new GuardedRoutePreviewService({
+    governor: mapsGovernor,
+    osrmBaseUrl: options.osrmBaseUrl ?? process.env.OPENRIDE_OSRM_BASE_URL,
+    fetchImpl: effectiveMapsGuardrailCfg.fetchImpl,
+    timeoutMs: effectiveMapsGuardrailCfg.timeoutMs,
+  });
 
   const findActiveRideForDriver = (srv: RunningDriverAgentServer): ActiveRideDropoffInfo | undefined => {
     const trackings = srv.ledger.listBookingTrackings(srv.driverId);
@@ -3835,6 +3907,69 @@ export async function startPilotGateway(
     return res.json({ ok: true, recommendation: updated });
   });
 
+  // ------------------------------------------------------------------
+  // Wave 12: Admin Zero-Card Maps Guardrail Control Panel APIs
+  // ------------------------------------------------------------------
+  app.get("/api/admin/maps/status", requireReviewerSession, (_req, res) => {
+    return res.json(mapsGovernor.getDashboardSnapshot());
+  });
+
+  app.post("/api/admin/maps/mode", requireReviewerSession, (req, res) => {
+    const freeOnlyMode = Boolean(req.body?.freeOnlyMode);
+    const adminNote =
+      typeof req.body?.adminNote === "string" ? req.body.adminNote.slice(0, 200) : undefined;
+    mapsGovernor.setGlobalFreeOnlyMode(freeOnlyMode, adminNote);
+    return res.json({ ok: true, snapshot: mapsGovernor.getDashboardSnapshot() });
+  });
+
+  app.post("/api/admin/maps/providers/:provider/approve", requireReviewerSession, (req, res) => {
+    const rawProvider = String(req.params.provider ?? "").trim().toLowerCase();
+    if (!(NO_CARD_MAPS_PROVIDERS_PRIORITY as readonly string[]).includes(rawProvider)) {
+      return res.status(400).json({
+        error: "Provedor inválido. Provedores sem-cartão permitidos: here, geoapify, locationiq.",
+      });
+    }
+    const confirmExplicitPermission = req.body?.confirmExplicitPermission === true;
+    const dailyCap =
+      req.body?.dailyCap !== undefined && req.body?.dailyCap !== ""
+        ? Number(req.body.dailyCap)
+        : undefined;
+    const monthlyCap =
+      req.body?.monthlyCap !== undefined && req.body?.monthlyCap !== ""
+        ? Number(req.body.monthlyCap)
+        : undefined;
+    const adminNote =
+      typeof req.body?.adminNote === "string" ? req.body.adminNote.slice(0, 200) : undefined;
+
+    const result = mapsGovernor.approveAndUnlockProvider(rawProvider as NoCardMapsProviderId, {
+      confirmExplicitPermission,
+      dailyCap,
+      monthlyCap,
+      adminNote,
+    });
+    if (!result.ok) {
+      return res.status(400).json({ error: result.error });
+    }
+    return res.json({ ok: true, provider: result.state, snapshot: mapsGovernor.getDashboardSnapshot() });
+  });
+
+  app.post("/api/admin/maps/providers/:provider/pause", requireReviewerSession, (req, res) => {
+    const rawProvider = String(req.params.provider ?? "").trim().toLowerCase();
+    if (!(NO_CARD_MAPS_PROVIDERS_PRIORITY as readonly string[]).includes(rawProvider)) {
+      return res.status(400).json({
+        error: "Provedor inválido. Provedores sem-cartão permitidos: here, geoapify, locationiq.",
+      });
+    }
+    const reason = typeof req.body?.reason === "string" ? req.body.reason.slice(0, 200) : undefined;
+    const updated = mapsGovernor.pauseProvider(rawProvider as NoCardMapsProviderId, reason);
+    return res.json({ ok: true, provider: updated, snapshot: mapsGovernor.getDashboardSnapshot() });
+  });
+
+  app.post("/api/admin/maps/cache/clear", requireReviewerSession, (_req, res) => {
+    const cleared = mapsGovernor.clearCaches();
+    return res.json({ ok: true, cleared, snapshot: mapsGovernor.getDashboardSnapshot() });
+  });
+
   app.put("/api/me/pix", requireOwnDriverSession, async (req, res) => {
     const session = (req as express.Request & { driverSession: AuthenticatedDriver }).driverSession;
     const pixKey = String(req.body?.pixKey ?? "").trim();
@@ -4811,10 +4946,15 @@ export async function startPilotGateway(
     publicGeocodeRateLimiter.recordFailure(geoKey);
     const q = String(req.query.q ?? "").trim();
     if (q.length < 2) {
-      return res.json({ places: [] });
+      return res.json({ places: [], providerUsed: "none", cached: false, attribution: null });
     }
-    const places = await geocoder.search(q, 5);
-    return res.json({ places });
+    const result = await guardedGeocoder.searchWithMeta(q, 5);
+    return res.json({
+      places: result.places,
+      providerUsed: result.providerUsed,
+      cached: result.cached,
+      attribution: result.attribution,
+    });
   });
 
   app.get("/api/public/route-preview", async (req, res) => {
@@ -4845,65 +4985,13 @@ export async function startPilotGateway(
       return res.status(400).json({ error: "Coordenadas de origem e destino inválidas." });
     }
 
-    const osrmBase = (
-      options.osrmBaseUrl ??
-      process.env.OPENRIDE_OSRM_BASE_URL ??
-      "https://router.project-osrm.org"
-    ).replace(/\/+$/, "");
-
-    try {
-      const url = `${osrmBase}/route/v1/driving/${fromLng},${fromLat};${toLng},${toLat}?overview=full&geometries=geojson`;
-      const resp = await fetch(url, {
-        headers: { "User-Agent": "OpenRide-Protocol/0.4 (+https://github.com/augustoheiss/openride)" },
-        signal: AbortSignal.timeout(3000),
-      });
-      if (resp.ok) {
-        const data = (await resp.json()) as {
-          code?: string;
-          routes?: Array<{
-            distance: number;
-            duration: number;
-            geometry?: { coordinates?: Array<[number, number]> };
-          }>;
-        };
-        const route = data.routes?.[0];
-        const coords = route?.geometry?.coordinates;
-        if (data.code === "Ok" && route && Array.isArray(coords) && coords.length >= 2) {
-          return res.json({
-            ok: true,
-            provider: "osrm",
-            distanceKm: Number((route.distance / 1000).toFixed(2)),
-            durationMin: Math.max(1, Math.round(route.duration / 60)),
-            // Convert GeoJSON [lng, lat] -> Leaflet [lat, lng]
-            coordinates: coords.map(([lng, lat]) => [lat, lng]),
-          });
-        }
-      }
-    } catch {
-      // Fallback gracefully below
-    }
-
-    // Haversine direct fallback when OSRM is unavailable
-    const toRad = (deg: number) => (deg * Math.PI) / 180;
-    const dLat = toRad(toLat - fromLat);
-    const dLng = toRad(toLng - fromLng);
-    const a =
-      Math.sin(dLat / 2) ** 2 +
-      Math.cos(toRad(fromLat)) * Math.cos(toRad(toLat)) * Math.sin(dLng / 2) ** 2;
-    const straightKm = 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    const estimatedKm = Math.max(0.5, Number((straightKm * 1.25).toFixed(2)));
-    const estimatedMin = Math.max(2, Math.round((estimatedKm / 28) * 60));
-
-    return res.json({
-      ok: true,
-      provider: "direct-fallback",
-      distanceKm: estimatedKm,
-      durationMin: estimatedMin,
-      coordinates: [
-        [fromLat, fromLng],
-        [toLat, toLng],
-      ],
+    const preview = await routePreviewService.previewRoute({
+      fromLat,
+      fromLng,
+      toLat,
+      toLng,
     });
+    return res.json(preview);
   });
 
   app.get("/api/me/open-requests", requireOwnDriverSession, (req, res) => {
@@ -6579,6 +6667,7 @@ export async function startPilotGateway(
     avatarStore,
     rideChat,
     recommendations,
+    mapsGovernor,
     paymentAdapter,
     geocoder,
     telemetry,
@@ -6622,6 +6711,7 @@ export async function startPilotGateway(
       auth.close();
       rideChat.close();
       recommendations.close();
+      mapsGovernor.close();
       telemetry.close();
       directory.close();
       webhookLedger.close();

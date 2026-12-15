@@ -414,6 +414,10 @@
             <div id="routeSummaryBadge" class="muted">Selecione origem e destino para traçar a rota...</div>
           </div>
           <div id="routeMap"></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-top:6px;">
+            <span class="muted" style="font-size:0.76rem;">💡 Arraste os pinos <strong>A</strong> ou <strong>B</strong> (ou toque no mapa) para ajustar o portão exato.</span>
+            <span id="geocodeAttributionNote" class="muted" style="font-size:0.74rem;"></span>
+          </div>
         </div>
 
         <label for="scheduledAtLocal">Data e horário da corrida (seu fuso local)</label>
@@ -1051,8 +1055,52 @@
             attribution: "&copy; OpenStreetMap contributors",
           }).addTo(routeMap);
           routeLayerGroup = L.layerGroup().addTo(routeMap);
+          routeMap.on("click", (ev) => {
+            if (!ev?.latlng) return;
+            const targetKind = !selectedPickup ? "pickup" : !selectedDropoff ? "dropoff" : null;
+            if (targetKind) {
+              resolvePointFromMapCoords(targetKind, ev.latlng.lat, ev.latlng.lng);
+            }
+          });
         }
         setTimeout(() => routeMap && routeMap.invalidateSize(), 60);
+      }
+
+      async function resolvePointFromMapCoords(kind, lat, lng) {
+        const coordsQuery = `${Number(lat).toFixed(6)}, ${Number(lng).toFixed(6)}`;
+        const badgeEl = document.getElementById(kind === "pickup" ? "pickupResolved" : "dropoffResolved");
+        if (badgeEl) badgeEl.textContent = `Ajustando ponto (${Number(lat).toFixed(4)}, ${Number(lng).toFixed(4)})...`;
+        try {
+          const res = await fetch(`/api/public/geocode?q=${encodeURIComponent(coordsQuery)}`);
+          const data = await res.json();
+          if (data?.attribution) renderGeocodeAttribution(data.attribution);
+          const resolved = (data.places || [])[0] || {
+            lat,
+            lng,
+            label: `Ponto no mapa (${coordsQuery})`,
+            zoneLabel: `Ponto (${Number(lat).toFixed(4)}, ${Number(lng).toFixed(4)})`,
+            source: "direct-coords",
+          };
+          setSelectedPlace(kind, { ...resolved, lat: Number(lat), lng: Number(lng) });
+        } catch {
+          setSelectedPlace(kind, {
+            lat: Number(lat),
+            lng: Number(lng),
+            label: `Ponto no mapa (${coordsQuery})`,
+            zoneLabel: `Ponto (${Number(lat).toFixed(4)}, ${Number(lng).toFixed(4)})`,
+            source: "direct-coords",
+          });
+        }
+      }
+
+      function renderGeocodeAttribution(attribution) {
+        const el = document.getElementById("geocodeAttributionNote");
+        if (!el || !attribution || !attribution.text) return;
+        if (attribution.url && isSafeHttpsUrl(attribution.url)) {
+          el.innerHTML = `<a href="${escapeHtml(attribution.url)}" target="_blank" rel="noopener noreferrer" style="color:var(--muted);text-decoration:underline;">${escapeHtml(attribution.text)}</a>`;
+        } else {
+          el.textContent = String(attribution.text);
+        }
       }
 
       function makePinIcon(letter, bgColor) {
@@ -1072,23 +1120,33 @@
         const badge = document.getElementById("routeSummaryBadge");
 
         if (selectedPickup) {
-          L.marker([selectedPickup.lat, selectedPickup.lng], {
+          const pickupMarker = L.marker([selectedPickup.lat, selectedPickup.lng], {
             icon: makePinIcon("A", "#10b981"),
+            draggable: true,
           })
             .bindPopup(
-              `<strong>Embarque (A)</strong><br/>${escapeHtml(selectedPickup.label || selectedPickup.zoneLabel)}`,
+              `<strong>Embarque (A)</strong><br/>${escapeHtml(selectedPickup.label || selectedPickup.zoneLabel)}<br/><span style="font-size:0.75rem;opacity:0.8;">Arraste para ajustar o portão</span>`,
             )
             .addTo(routeLayerGroup);
+          pickupMarker.on("dragend", (ev) => {
+            const pos = ev.target.getLatLng();
+            resolvePointFromMapCoords("pickup", pos.lat, pos.lng);
+          });
         }
 
         if (selectedDropoff) {
-          L.marker([selectedDropoff.lat, selectedDropoff.lng], {
+          const dropoffMarker = L.marker([selectedDropoff.lat, selectedDropoff.lng], {
             icon: makePinIcon("B", "#f59e0b"),
+            draggable: true,
           })
             .bindPopup(
-              `<strong>Destino (B)</strong><br/>${escapeHtml(selectedDropoff.label || selectedDropoff.zoneLabel)}`,
+              `<strong>Destino (B)</strong><br/>${escapeHtml(selectedDropoff.label || selectedDropoff.zoneLabel)}<br/><span style="font-size:0.75rem;opacity:0.8;">Arraste para ajustar o ponto exato</span>`,
             )
             .addTo(routeLayerGroup);
+          dropoffMarker.on("dragend", (ev) => {
+            const pos = ev.target.getLatLng();
+            resolvePointFromMapCoords("dropoff", pos.lat, pos.lng);
+          });
         }
 
         if (selectedPickup && !selectedDropoff) {
@@ -1118,7 +1176,7 @@
 
           if (res.ok && data.ok && Array.isArray(data.coordinates) && data.coordinates.length >= 2) {
             lastRouteCoordinates = data.coordinates;
-            const isRoadRoute = data.provider === "osrm";
+            const isRoadRoute = data.provider === "osrm" || data.provider === "geoapify-routing";
             const line = L.polyline(data.coordinates, {
               color: "#38bdf8",
               weight: isRoadRoute ? 5 : 4,
@@ -1127,7 +1185,12 @@
             }).addTo(routeLayerGroup);
 
             routeMap.fitBounds(line.getBounds(), { padding: [36, 36] });
-            const providerTxt = isRoadRoute ? "Rota pelas ruas (OSRM)" : "Prévia direta";
+            const providerTxt =
+              data.provider === "osrm"
+                ? "Rota pelas ruas (OSRM)"
+                : data.provider === "geoapify-routing"
+                  ? "Rota pelas ruas (Geoapify Free)"
+                  : "Prévia direta";
             badge.innerHTML = `<strong style="color:var(--accent);">${providerTxt}:</strong> ${formatBrl(data.distanceKm)} km · ~${data.durationMin} min`;
             if (!userEditedPrice && Number.isFinite(data.distanceKm) && data.distanceKm > 0) {
               const suggestedBase = Math.max(15, Math.round((8 + data.distanceKm * 2.6 + data.durationMin * 0.45) / 5) * 5);
@@ -1200,6 +1263,7 @@
         }
         const res = await fetch(`/api/public/geocode?q=${encodeURIComponent(q)}`);
         const data = await res.json();
+        if (data?.attribution) renderGeocodeAttribution(data.attribution);
         const places = data.places || [];
         sugEl.innerHTML = "";
 
