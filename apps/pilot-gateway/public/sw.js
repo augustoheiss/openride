@@ -1,7 +1,16 @@
-const CACHE_NAME = "openride-shell-v0.8.2";
+const CACHE_NAME = "openride-shell-v0.9.5";
 const SHELL_URLS = [
   "/assets/openride-ui.css",
   "/assets/openride-ui.js",
+  "/assets/openride-local-wallet.js",
+  "/vendor/finance-engine/browser.js",
+  "/vendor/finance-engine/date-utils.js",
+  "/vendor/finance-engine/metrics.js",
+  "/vendor/finance-engine/hourly.js",
+  "/vendor/finance-engine/vehicle-cpk.js",
+  "/vendor/finance-engine/health.js",
+  "/vendor/finance-engine/moeda-csv.js",
+  "/vendor/finance-engine/analyst-context.js",
   "/vendor/leaflet/leaflet.css",
   "/vendor/leaflet/leaflet.js",
 ];
@@ -48,6 +57,13 @@ self.addEventListener("fetch", (event) => {
         }
         return res;
       })
-      .catch(() => caches.match(event.request)),
+      .catch(async () => {
+        const cached = await caches.match(event.request);
+        if (cached) return cached;
+        return new Response(
+          "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/><title>OpenRide — Sem conexão</title></head><body style=\"font-family:system-ui,sans-serif;background:#0b1220;color:#e2e8f0;padding:24px;text-align:center\"><h2>Sem conexão no momento</h2><p>Verifique sua internet e recarregue a página do OpenRide.</p></body></html>",
+          { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } },
+        );
+      }),
   );
 });

@@ -461,7 +461,8 @@
 
       function refreshSelectedPointXrayThrottled() {
         if (!selectedXrayPoint) return;
-        if (Date.now() - lastXrayRefreshMs < 800) return;
+        // PERF-04 fix: throttle live point intelligence refreshes to >= 10s instead of every 1s SSE tick
+        if (Date.now() - lastXrayRefreshMs < 10_000) return;
         inspectRoadAtPoint(selectedXrayPoint, false);
       }
 
@@ -921,17 +922,15 @@
             `<button type="button" style="margin-top:6px;width:auto;min-height:auto;padding:4px 10px;border-radius:6px;border:1px solid #38bdf8;background:#172546;color:#fff;cursor:pointer;font-size:12px;" onclick="window.openrideCopyText ? window.openrideCopyText('${coordsText}', 'Coordenadas copiadas!') : navigator.clipboard.writeText('${coordsText}')">Copiar lat, lng</button>`,
           )
           .openOn(map);
-        if (currentMode === "real") {
-          inspectRoadAtPoint(
-            {
-              label: `Ponto selecionado (${lat}, ${lng})`,
-              lat: ev.latlng.lat,
-              lng: ev.latlng.lng,
-              source: "map-click",
-            },
-            false,
-          );
-        }
+        inspectRoadAtPoint(
+          {
+            label: `Ponto selecionado (${lat}, ${lng})`,
+            lat: ev.latlng.lat,
+            lng: ev.latlng.lng,
+            source: "map-click",
+          },
+          false,
+        );
       });
 
       window.toggleSimulator = async function () {

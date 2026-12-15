@@ -10,10 +10,21 @@ export interface IncomingWhatsAppMessage {
 }
 
 export interface WhatsAppWebhookOptions {
-  verifyToken: string;
+  verifyToken?: string;
   appSecret?: string;
+  /** When true (production/real mode), refuse GET/POST with 503 if verifyToken/appSecret are not explicitly configured */
+  requireConfiguredSecrets?: boolean;
   dedupLedger: ScheduleLedgerPort;
   onMessage: (msg: IncomingWhatsAppMessage) => Promise<{ replyText: string; data?: unknown }>;
+}
+
+const SAFE_CHALLENGE_REGEX = /^[A-Za-z0-9._-]{1,128}$/;
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf-8");
+  const bufB = Buffer.from(b, "utf-8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 export function computeWhatsAppSignature(rawBody: Buffer, appSecret: string): string {
@@ -57,14 +68,30 @@ interface MetaWebhookBody {
 export function createWhatsAppWebhookRouter(opts: WhatsAppWebhookOptions): express.Router {
   const router = express.Router();
 
-  // Meta Webhook Verification Handshake
+  // Meta Webhook Verification Handshake (SEC-01 hardened: text/plain, strict challenge regex, timingSafeEqual)
   router.get("/", (req, res) => {
+    const verifyToken = opts.verifyToken?.trim();
+    if (!verifyToken) {
+      return res.status(503).json({
+        error: "WhatsApp webhook não configurado neste servidor (WHATSAPP_VERIFY_TOKEN ausente).",
+      });
+    }
+
     const mode = req.query["hub.mode"];
     const token = req.query["hub.verify_token"];
     const challenge = req.query["hub.challenge"];
 
-    if (mode === "subscribe" && token === opts.verifyToken && typeof challenge === "string") {
-      return res.status(200).send(challenge);
+    if (
+      mode === "subscribe" &&
+      typeof token === "string" &&
+      timingSafeStringEqual(token, verifyToken) &&
+      typeof challenge === "string"
+    ) {
+      if (!SAFE_CHALLENGE_REGEX.test(challenge)) {
+        return res.status(400).json({ error: "Invalid hub.challenge format" });
+      }
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      return res.status(200).type("text/plain; charset=utf-8").send(challenge);
     }
     return res.status(403).json({ error: "Invalid webhook verify token" });
   });
@@ -75,9 +102,16 @@ export function createWhatsAppWebhookRouter(opts: WhatsAppWebhookOptions): expre
       ? req.body
       : Buffer.from(typeof req.body === "string" ? req.body : JSON.stringify(req.body ?? {}));
 
-    if (opts.appSecret) {
+    const appSecret = opts.appSecret?.trim();
+    if (opts.requireConfiguredSecrets && !appSecret) {
+      return res.status(503).json({
+        error: "WhatsApp webhook desativado: WHATSAPP_APP_SECRET obrigatório em modo real.",
+      });
+    }
+
+    if (appSecret) {
       const signature = req.header("x-hub-signature-256");
-      if (!verifyWhatsAppSignature(rawBody, signature, opts.appSecret)) {
+      if (!verifyWhatsAppSignature(rawBody, signature, appSecret)) {
         return res.status(401).json({ error: "Invalid X-Hub-Signature-256" });
       }
     }

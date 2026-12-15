@@ -37,9 +37,10 @@
     <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" />
     <link rel="stylesheet" href="/assets/openride-ui.css" />
     <script src="/assets/openride-ui.js"></script>
+    <script type="module" src="/assets/openride-local-wallet.js"></script>
     <style>
       details.dev-box {
-        margin-top: 16px;
+        margin-top: 14px;
         padding-top: 12px;
         border-top: 1px dashed var(--border);
       }
@@ -47,14 +48,20 @@
         cursor: pointer;
         color: var(--muted);
         font-size: 0.84rem;
+        font-weight: 600;
       }
       #driverGpsMap {
         width: 100%;
-        height: 250px;
+        height: 240px;
         border-radius: 12px;
         border: 1px solid var(--border);
         background: var(--bg);
         margin-top: 12px;
+      }
+      .wallet-subgrid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 14px;
       }
     </style>
   </head>
@@ -104,6 +111,7 @@
     </header>
 
     <main class="or-main or-main--wide">
+      <!-- Driver Summary Header & Permanent Public Link -->
       <section class="card card--trust hidden" id="driverHeaderCard">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
           <div>
@@ -113,18 +121,55 @@
           </div>
           <a id="openBookBtn" href="/book" class="cta-link" style="min-height:38px;">Abrir Página do Passageiro →</a>
         </div>
-        <div class="muted" style="margin-top:12px;display:flex;align-items:center;flex-wrap:wrap;gap:8px;">
-          <span>Link público para enviar aos seus clientes no WhatsApp:</span>
-          <a id="bookLink" style="color:var(--accent);font-weight:600;" href="#"></a>
-          <button type="button" class="secondary small" onclick="copyDriverBookingLink()">Copiar Link</button>
+        <div id="publicLinkActiveRow" class="muted" style="margin-top:12px;display:flex;align-items:center;flex-wrap:wrap;gap:8px;">
+          <span>🔗 <strong>Seu link permanente</strong> (cotação direta + proposta exclusiva):</span>
+          <a id="bookLink" style="color:var(--accent);font-weight:700;word-break:break-all;" href="#"></a>
+          <button type="button" id="copyBookLinkBtn" class="secondary small" onclick="copyDriverBookingLink()">Copiar Link</button>
+          <a id="shareBookLinkWaBtn" class="button-link green small" href="#" target="_blank" rel="noopener">WhatsApp ↗</a>
         </div>
+        <div id="publicLinkLockedNote" class="or-direct-banner hidden" style="margin-top:10px;">
+          🔒 <strong>Link permanente reservado:</strong> <code id="bookLinkPreviewCode"></code> — ele será ativado automaticamente para seus clientes assim que sua verificação <strong>CNH + EAR</strong> for aprovada.
+        </div>
+        <details id="publicSlugEditorBox" style="margin-top:10px;">
+          <summary style="cursor:pointer;font-size:0.85rem;font-weight:700;color:var(--accent);">✏️ Personalizar meu link público (ex.: /book/seu-nome)</summary>
+          <div style="margin-top:10px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--bg-subtle);">
+            <div class="muted" style="font-size:0.8rem;margin-bottom:8px;">
+              Escolha um apelido curto e fácil de lembrar (3 a 40 caracteres: letras sem acento, números e hífen). Seu link padrão antigo continua funcionando para clientes que já salvaram.
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span id="publicSlugOriginPrefix" class="muted" style="font-size:0.82rem;font-family:var(--font-mono);">/book/</span>
+              <input id="publicSlugInput" maxlength="40" placeholder="ex.: carlos-sp" oninput="updatePublicSlugPreview()" style="flex:1;min-width:160px;margin:0;" />
+              <button type="button" class="small" onclick="savePublicSlug(false)">Salvar Link</button>
+              <button type="button" class="secondary small" onclick="savePublicSlug(true)">Usar Padrão</button>
+            </div>
+            <div id="publicSlugPreviewLine" class="muted" style="font-size:0.8rem;margin-top:6px;"></div>
+            <div id="publicSlugMsg" class="muted" style="font-size:0.82rem;margin-top:6px;"></div>
+          </div>
+        </details>
       </section>
 
+      <!-- Sticky 4-Tab Cockpit Bar (Mobile-First) -->
+      <nav class="or-cockpit-tabs hidden" id="cockpitTabs" role="tablist" aria-label="Abas do Painel do Motorista">
+        <button type="button" class="or-tab-btn active" data-tab="operacao" role="tab" aria-selected="true" onclick="switchCockpitTab('operacao')">
+          🚗 Operação <span class="or-tab-badge hidden" id="tabBadgeOperacao">0</span>
+        </button>
+        <button type="button" class="or-tab-btn" data-tab="carteira" role="tab" aria-selected="false" onclick="switchCockpitTab('carteira')">
+          🪙 Carteira
+        </button>
+        <button type="button" class="or-tab-btn" data-tab="rede" role="tab" aria-selected="false" onclick="switchCockpitTab('rede')">
+          🔔 Rede &amp; Alertas
+        </button>
+        <button type="button" class="or-tab-btn" data-tab="conta" role="tab" aria-selected="false" onclick="switchCockpitTab('conta')">
+          ⚙️ Conta &amp; Política
+        </button>
+      </nav>
+
+      <!-- Login Card -->
       <section class="card card--elevated" id="authCard">
         <span class="pill" style="margin-bottom:8px;">Acesso Isolado por Motorista</span>
         <h2>Entrar no Seu Painel Privado</h2>
         <p class="muted" style="margin-top:0;">
-          Suas informações e sua chave Pix ficam protegidas em sessão individual com cookie <code>HttpOnly; SameSite=Strict</code> (com proteção contra força bruta: bloqueio automático após 5 senhas incorretas).
+          Suas informações, carteira financeira e chave Pix ficam protegidas em sessão individual com cookie <code>HttpOnly; SameSite=Strict</code> (bloqueio automático após 5 senhas incorretas).
         </p>
         <form id="loginForm">
           <label for="emailInput">E-mail</label>
@@ -152,283 +197,567 @@
         </details>
       </section>
 
-      <section class="card card--elevated hidden" id="kycCard">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          <h2 style="margin:0;">🛡️ Verificação Obrigatória de Motorista (CNH + EAR)</h2>
-          <span class="pill" id="kycStatusPill">Verificando...</span>
-        </div>
-        <div id="kycStatusDetails" class="muted" style="margin-top:8px;"></div>
+      <!-- =================================================================== -->
+      <!-- TAB 1: OPERAÇÃO (KYC Gate + GPS + Mural + Agenda Ativa)             -->
+      <!-- =================================================================== -->
+      <div class="or-tab-panel hidden" id="tab-operacao" role="tabpanel">
+        <section class="card card--elevated hidden" id="kycCard">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <h2 style="margin:0;">🛡️ Verificação Obrigatória de Motorista (CNH + EAR)</h2>
+            <span class="pill" id="kycStatusPill">Verificando...</span>
+          </div>
+          <div id="kycStatusDetails" class="muted" style="margin-top:8px;"></div>
 
-        <div id="kycUploadWrap" class="hidden" style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--border);">
-          <p class="muted" style="margin-top:0;">
-            Envie o <strong>PDF oficial da CNH Digital (Carteira Digital de Trânsito — CDT)</strong> contendo a observação <strong>EAR</strong> (ou imagem legível até 5 MB). Por segurança LGPD, o arquivo é cifrado em <strong>AES-256-GCM</strong> e <strong>apagado do disco automaticamente</strong> assim que o revisor concluir a validação.
+          <div id="kycUploadWrap" class="hidden" style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--border);">
+            <p class="muted" style="margin-top:0;">
+              Envie o <strong>PDF oficial da CNH Digital (CDT)</strong> contendo a observação <strong>EAR</strong> (ou imagem legível até 5 MB). Por segurança LGPD, o arquivo é cifrado em <strong>AES-256-GCM</strong> e <strong>apagado do disco automaticamente</strong> após a validação.
+            </p>
+            <div class="grid-2">
+              <div>
+                <label for="kycDocKind">Tipo de documento</label>
+                <select id="kycDocKind">
+                  <option value="cnh_ear">CNH Digital / Foto com EAR (obrigatório)</option>
+                  <option value="app_insurance">Comprovante de Seguro APP (opcional)</option>
+                  <option value="vehicle_crlv">CRLV do Veículo (opcional)</option>
+                </select>
+              </div>
+              <div>
+                <label for="kycFileInput">Arquivo (PDF, JPG ou PNG — máx. 5 MB)</label>
+                <input id="kycFileInput" type="file" accept=".pdf,image/jpeg,image/png" />
+              </div>
+            </div>
+            <button type="button" class="green" onclick="uploadKycDocument()">Enviar Documento para Verificação</button>
+            <div id="kycUploadMsg" class="muted" style="margin-top:8px;"></div>
+          </div>
+        </section>
+
+        <section class="card hidden" id="liveGpsCard">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <h2 style="margin:0;">📍 GPS Ao Vivo &amp; Turno Automático (R$/h)</h2>
+            <span class="pill demo" id="driverGpsStatusPill">Offline</span>
+          </div>
+          <p class="muted" style="margin:8px 0 10px;">
+            Ao ficar <strong>Online</strong>, seu GPS aparece no <a href="/map" target="_blank" rel="noopener">Mapa Vivo</a> (RAM TTL 60s), atualiza o mapa da corrida ativa e contabiliza automaticamente suas horas online para o cálculo exato de <strong>R$/h na Carteira</strong>.
           </p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" id="driverLiveGpsBtn" class="green small" onclick="toggleDriverLiveGps()">🟢 Ficar Online (GPS Ao Vivo)</button>
+            <button type="button" id="driverBaseGpsBtn" class="secondary small hidden" onclick="sendBasePositionOnline()">Usar Posição Base (Teste Demo)</button>
+            <a href="/map" target="_blank" rel="noopener" class="cta-link" style="background:var(--bg-subtle);border-color:var(--border-strong);color:var(--accent);">Abrir Mapa Vivo ↗</a>
+          </div>
+          <div id="driverGpsMsg" class="muted" style="margin-top:8px;">Você está offline no mapa.</div>
+          <div id="driverGpsMap"></div>
+        </section>
+
+        <section class="card hidden" id="openRequestsCard">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <h2 style="margin:0;">📋 Mural de Pedidos Abertos &amp; ⭐ Propostas Diretas</h2>
+            <button type="button" class="secondary small" onclick="loadOpenRequests()">Atualizar Mural</button>
+          </div>
+          <p class="muted" style="margin-top:0;font-size:0.84rem;">
+            Propostas marcadas com <strong>⭐ Exclusiva</strong> foram enviadas só para você pelo seu link permanente. Pedidos abertos são fechados pelo primeiro motorista verificado que aceitar (contato revelado somente após o aceite).
+          </p>
+          <div id="openRequestsList" class="muted">Nenhum pedido aberto ou proposta direta no momento.</div>
+          <div id="openRequestsMsg" class="muted" style="margin-top:8px;"></div>
+        </section>
+
+        <section class="card hidden" id="scheduleCard">
+          <h2>🗓️ Agenda Ativa &amp; Controle de Corridas</h2>
+          <div id="slotsList" class="muted"></div>
+          <div id="bookingActionMsg" class="muted" style="margin-top:8px;"></div>
+
+          <h2 style="margin-top:20px;">Histórico Recente de Liquidações / Estornos</h2>
+          <div id="settlementsList" class="muted">Nenhuma corrida registrada ainda.</div>
+
+          <details class="dev-box" style="margin-top:16px;">
+            <summary>Bloquear Horário Manual (Folga / Almoço)</summary>
+            <div class="grid-2" style="margin-top:10px;">
+              <div>
+                <label for="blkStart">Início (seu horário local)</label>
+                <input id="blkStart" type="datetime-local" />
+              </div>
+              <div>
+                <label for="blkEnd">Fim (seu horário local)</label>
+                <input id="blkEnd" type="datetime-local" />
+              </div>
+            </div>
+            <button type="button" onclick="blockWindow()">Bloquear Janela</button>
+            <div id="blockMsg" class="muted" style="margin-top:8px;"></div>
+          </details>
+        </section>
+      </div>
+
+      <!-- =================================================================== -->
+      <!-- TAB 2: CARTEIRA (Motor Assistente Moeda / Sekundo + R$/h + A2A)     -->
+      <!-- =================================================================== -->
+      <div class="or-tab-panel hidden" id="tab-carteira" role="tabpanel">
+        <section class="card card--trust" id="walletOverviewCard">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+            <div>
+              <span class="pill">Motor Assistente Moeda · Centavos Inteiros · 0 Tokens IA</span>
+              <h2 style="margin:6px 0 2px;">🪙 Minha Carteira &amp; Lucro por Hora (R$/h)</h2>
+              <div class="muted" id="walletWindowSubtitle">Carregando seu consolidado financeiro...</div>
+            </div>
+            <button type="button" class="secondary small" onclick="loadWalletSummary()">Atualizar Carteira</button>
+          </div>
+
+          <!-- Local-First Privacy Bar & Opt-In Cloud Vault Control -->
+          <div id="walletPrivacyBanner" class="notice-box" style="margin-bottom:14px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div>
+                <span class="pill" id="walletStoragePill">🔒 Local-First · Só no Seu Aparelho</span>
+                <div class="muted" id="walletStorageDesc" style="margin-top:6px;font-size:0.82rem;">
+                  Seus custos pessoais, corridas externas, metas, turnos e TCO/CPK ficam gravados <strong>somente neste aparelho (IndexedDB)</strong> — <strong>zero dados financeiros privados</strong> são enviados à Hostinger.
+                </div>
+                <div class="muted" id="walletLocalBackupStatus" style="margin-top:4px;font-size:0.78rem;"></div>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <button type="button" class="secondary small" style="margin:0;width:auto;" onclick="downloadWalletCsv('moeda_v3')">💾 Backup CSV (Moeda)</button>
+                <button type="button" id="walletToggleCloudBtn" class="secondary small" style="margin:0;width:auto;" onclick="toggleFinanceCloudOptIn()">☁️ Ativar Cofre Remoto (A2A)</button>
+              </div>
+            </div>
+            <div id="walletStorageMsg" class="muted" style="margin-top:6px;font-size:0.8rem;"></div>
+          </div>
+
+          <!-- Period Switcher: Hoje | Semana | Mês | Ano | Por Ano | Geral -->
+          <div class="or-period-pills" id="walletPeriodPills" role="group" aria-label="Período da Carteira">
+            <button type="button" class="or-period-pill" data-period="day" onclick="setWalletPeriod('day')">Hoje</button>
+            <button type="button" class="or-period-pill" data-period="week" onclick="setWalletPeriod('week')">Semana</button>
+            <button type="button" class="or-period-pill active" data-period="month" onclick="setWalletPeriod('month')">Mês</button>
+            <button type="button" class="or-period-pill" data-period="year" onclick="setWalletPeriod('year')">Ano</button>
+            <button type="button" class="or-period-pill" data-period="by_year" onclick="setWalletPeriod('by_year')">Todos os Anos</button>
+            <button type="button" class="or-period-pill" data-period="all" onclick="setWalletPeriod('all')">Geral (Tudo)</button>
+          </div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px;">
+            <label for="walletAnchorDate" style="margin:0;font-size:0.8rem;">Data de referência:</label>
+            <input id="walletAnchorDate" type="date" style="width:auto;margin:0;padding:6px 10px;" onchange="loadWalletSummary()" />
+          </div>
+
+          <!-- Hero KPI Grid -->
+          <div class="or-wallet-kpis" id="walletKpiGrid">
+            <div class="or-wallet-kpi highlight">
+              <div class="wk-label">Lucro Líquido (Caixa)</div>
+              <div class="wk-val" id="wkNetProfit" style="color:var(--green);">R$ 0,00</div>
+              <div class="wk-sub" id="wkMarginSub">Margem 0%</div>
+            </div>
+            <div class="or-wallet-kpi">
+              <div class="wk-label">Receita Bruta</div>
+              <div class="wk-val" id="wkGrossRevenue">R$ 0,00</div>
+              <div class="wk-sub" id="wkRidesSub">0 corridas · 0,0 km</div>
+            </div>
+            <div class="or-wallet-kpi highlight">
+              <div class="wk-label">Ganho Bruto / Hora</div>
+              <div class="wk-val" id="wkGrossPerHour" style="color:var(--accent);">R$ 0,00/h</div>
+              <div class="wk-sub" id="wkHoursSub">0,0h online · Ocupação 0%</div>
+            </div>
+            <div class="or-wallet-kpi">
+              <div class="wk-label">Lucro Líquido / Hora</div>
+              <div class="wk-val" id="wkNetPerHour">R$ 0,00/h</div>
+              <div class="wk-sub" id="wkPerKmSub">R$ 0,00/km bruto</div>
+            </div>
+            <div class="or-wallet-kpi">
+              <div class="wk-label">Despesas + Rateios</div>
+              <div class="wk-val" id="wkExpenses" style="color:var(--amber);">R$ 0,00</div>
+              <div class="wk-sub" id="wkReserveSub">Reserva acumulada: R$ 0,00</div>
+            </div>
+            <div class="or-wallet-kpi">
+              <div class="wk-label">Economia vs Apps (30%)</div>
+              <div class="wk-val" id="wkSavings30" style="color:var(--green);">R$ 0,00</div>
+              <div class="wk-sub">Retido no seu bolso (0% taxa)</div>
+            </div>
+          </div>
+
+          <!-- Financial Health 0-100 & Next Best Action -->
+          <div style="padding:12px 14px;border:1px solid var(--border);border-radius:12px;background:var(--bg-subtle);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+              <strong>🩺 Saúde Financeira (Motor Sekundo / Moeda): <span id="wkHealthScore">0/100</span></strong>
+              <span class="pill" id="wkHealthPill">Nota --</span>
+            </div>
+            <div class="or-health-track"><div class="or-health-fill" id="wkHealthFill" style="width:0%;"></div></div>
+            <div id="wkHealthPillars" class="muted" style="font-size:0.78rem;margin-top:6px;"></div>
+            <div id="wkNextBestAction" style="margin-top:8px;font-size:0.85rem;font-weight:600;color:var(--text);"></div>
+          </div>
+        </section>
+
+        <!-- Dynamic CPK & PolicyGuard Sync -->
+        <section class="card" id="walletCpkCard">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <h2 style="margin:0;">⛽ Custo Real por Km (CPK Dinâmico) vs PolicyGuard</h2>
+            <button type="button" id="applyCpkPolicyBtn" class="green small" onclick="applyCpkToPolicyGuard()">Aplicar CPK Real ao PolicyGuard</button>
+          </div>
+          <div id="wkCpkBanner" class="notice-box" style="margin-top:10px;">Calculando CPK...</div>
+          <div id="wkCpkBreakdown" class="muted" style="margin-top:8px;font-size:0.84rem;"></div>
+          <div id="wkWeibullNote" class="muted" style="margin-top:6px;font-size:0.82rem;"></div>
+
+          <details class="dev-box">
+            <summary>Ajustar Parâmetros do Veículo (TCO / CPK) &amp; Metas (R$/h · Sobrevivência)</summary>
+            <div class="grid-2" style="margin-top:10px;">
+              <div>
+                <label for="vehFuelPrice">Preço Combustível (R$/L)</label>
+                <input id="vehFuelPrice" type="number" step="0.01" value="6.19" />
+              </div>
+              <div>
+                <label for="vehKmPerL">Consumo Médio (km/L)</label>
+                <input id="vehKmPerL" type="number" step="0.1" value="11.5" />
+              </div>
+              <div>
+                <label for="vehOdometer">Odômetro Atual (km)</label>
+                <input id="vehOdometer" type="number" step="100" value="45000" />
+              </div>
+              <div>
+                <label for="vehMonthlyKm">Rodagem Mensal Média (km)</label>
+                <input id="vehMonthlyKm" type="number" step="100" value="3500" />
+              </div>
+              <div>
+                <label for="vehAnnualInsurance">Seguro Anual (R$)</label>
+                <input id="vehAnnualInsurance" type="number" step="10" value="3600" />
+              </div>
+              <div>
+                <label for="vehAnnualIpva">IPVA + Licenciamento Anual (R$)</label>
+                <input id="vehAnnualIpva" type="number" step="10" value="2400" />
+              </div>
+              <div>
+                <label for="goalHourlyTarget">Sua Meta por Hora (R$/h)</label>
+                <input id="goalHourlyTarget" type="number" step="1" value="60" />
+              </div>
+              <div>
+                <label for="goalSurvivalMonth">Custo de Vida / Sobrevivência Mensal (R$)</label>
+                <input id="goalSurvivalMonth" type="number" step="50" value="3500" />
+              </div>
+            </div>
+            <button type="button" class="secondary small" onclick="saveVehicleAndGoals()">Salvar TCO do Veículo &amp; Metas</button>
+            <div id="wkTcoMsg" class="muted" style="margin-top:6px;"></div>
+          </details>
+        </section>
+
+        <!-- Quick Entry: Expenses, Prorated Annual Costs, External Rides, Deposits & Shifts -->
+        <section class="card" id="walletQuickAddCard">
+          <h2>➕ Lançar Custo, Rateio Anual, Receita Externa ou Turno</h2>
           <div class="grid-2">
             <div>
-              <label for="kycDocKind">Tipo de documento</label>
-              <select id="kycDocKind">
-                <option value="cnh_ear">CNH Digital / Foto com EAR (obrigatório)</option>
-                <option value="app_insurance">Comprovante de Seguro APP (opcional)</option>
-                <option value="vehicle_crlv">CRLV do Veículo (opcional)</option>
+              <label for="finEntryType">Tipo de lançamento</label>
+              <select id="finEntryType" onchange="onFinanceTypeChange()">
+                <option value="expense">💸 Despesa / Custo (Combustível, Manutenção, Pedágio...)</option>
+                <option value="revenue">🚗 Corrida Externa / Particular (Receita)</option>
+                <option value="deposit">🏦 Depósito em Reserva do Veículo</option>
+                <option value="waiver">🛌 Folga / Oficina (Ajusta meta diária)</option>
               </select>
             </div>
             <div>
-              <label for="kycFileInput">Arquivo (PDF, JPG ou PNG — máx. 5 MB)</label>
-              <input id="kycFileInput" type="file" accept=".pdf,image/jpeg,image/png" />
+              <label for="finCategory">Categoria</label>
+              <input id="finCategory" value="Combustível" placeholder="Ex.: Combustível, Seguro Anual, Manutenção, Particular" />
+            </div>
+            <div>
+              <label for="finAmountBrl">Valor (R$)</label>
+              <input id="finAmountBrl" type="number" step="0.01" min="0" placeholder="Ex.: 180.00" />
+            </div>
+            <div>
+              <label for="finDate">Data</label>
+              <input id="finDate" type="date" />
             </div>
           </div>
-          <button type="button" class="green" onclick="uploadKycDocument()">Enviar Documento para Verificação</button>
-          <div id="kycUploadMsg" class="muted" style="margin-top:8px;"></div>
-        </div>
-      </section>
+          <label for="finDescription">Descrição (opcional)</label>
+          <input id="finDescription" maxlength="200" placeholder="Ex.: Posto Shell 32L · ou Seguro 12 meses" />
 
-      <section class="card hidden" id="liveGpsCard">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          <h2 style="margin:0;">GPS Ao Vivo &amp; Disponibilidade no Mapa</h2>
-          <span class="pill demo" id="driverGpsStatusPill">Offline</span>
-        </div>
-        <p class="muted" style="margin:8px 0 10px;">
-          Ao ficar <strong>Online</strong>, seu GPS real aparece no <a href="/map" target="_blank" rel="noopener">Mapa Vivo</a> como carro disponível e também atualiza automaticamente o mapa da corrida ativa do passageiro (envio a cada 4s, apenas em RAM com TTL 60s — sem histórico em disco).
-        </p>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button type="button" id="driverLiveGpsBtn" class="green small" onclick="toggleDriverLiveGps()">🟢 Ficar Online (GPS Ao Vivo)</button>
-          <button type="button" id="driverBaseGpsBtn" class="secondary small" onclick="sendBasePositionOnline()">Usar Posição Base (Teste sem GPS)</button>
-          <a href="/map" target="_blank" rel="noopener" class="cta-link" style="background:var(--bg-subtle);border-color:var(--border-strong);color:var(--accent);">Abrir Mapa Vivo ↗</a>
-        </div>
-        <div id="driverGpsMsg" class="muted" style="margin-top:8px;">Você está offline no mapa.</div>
-        <div id="driverGpsMap"></div>
-      </section>
+          <details class="dev-box" style="margin-top:8px;">
+            <summary>Opções avançadas: Rateio Anual (Seguro/IPVA) ou Km/Duração de Corrida Externa</summary>
+            <div class="grid-2" style="margin-top:10px;">
+              <div>
+                <label for="finPeriodStart">Início do Rateio (opcional)</label>
+                <input id="finPeriodStart" type="date" />
+              </div>
+              <div>
+                <label for="finPeriodEnd">Fim do Rateio (opcional)</label>
+                <input id="finPeriodEnd" type="date" />
+              </div>
+              <div>
+                <label for="finTripKm">Km da Corrida Externa (opcional)</label>
+                <input id="finTripKm" type="number" step="0.1" min="0" placeholder="Ex.: 14.5" />
+              </div>
+              <div>
+                <label for="finDurationMin">Duração em Minutos (opcional)</label>
+                <input id="finDurationMin" type="number" step="1" min="0" placeholder="Ex.: 28" />
+              </div>
+            </div>
+          </details>
+          <button type="button" class="green" onclick="submitFinanceEntry()">Salvar Lançamento na Carteira</button>
+          <div id="finEntryMsg" class="muted" style="margin-top:8px;"></div>
 
-      <section class="card hidden" id="whatsappAlertsCard">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          <h2 style="margin:0;">🔔 Alertas Automáticos (E-mail &amp; WhatsApp — Viagens Avulsas)</h2>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <span class="pill demo" id="emailProviderPill">E-mail verificando...</span>
-            <span class="pill demo" id="waProviderPill">WhatsApp verificando...</span>
+          <details class="dev-box">
+            <summary>⏱️ Registrar Turno Manual (para calibrar seu R$/h quando trabalhou sem GPS aberto)</summary>
+            <div class="grid-2" style="margin-top:10px;">
+              <div>
+                <label for="shiftStartLocal">Início do Turno</label>
+                <input id="shiftStartLocal" type="datetime-local" />
+              </div>
+              <div>
+                <label for="shiftEndLocal">Fim do Turno</label>
+                <input id="shiftEndLocal" type="datetime-local" />
+              </div>
+            </div>
+            <input id="shiftNotes" placeholder="Ex.: Turno manhã + aeroporto" />
+            <button type="button" class="secondary small" onclick="submitManualShift()">Registrar Turno</button>
+            <div id="shiftMsg" class="muted" style="margin-top:6px;"></div>
+          </details>
+        </section>
+
+        <!-- Historical Comparisons (By Year / Month / Weekday / Recent Entries) -->
+        <section class="card" id="walletTablesCard">
+          <h2>📊 Histórico Consolidado, Comparativo por Ano &amp; Melhores Horários</h2>
+          <div id="walletSeriesWrap" style="margin-bottom:14px;"></div>
+
+          <div class="wallet-subgrid" style="margin-bottom:14px;">
+            <div>
+              <h3>Rentabilidade por Dia da Semana</h3>
+              <div id="walletWeekdayWrap" class="muted"></div>
+            </div>
+            <div>
+              <h3>Lançamentos no Período</h3>
+              <div id="walletEntriesWrap" class="muted" style="max-height:280px;overflow:auto;"></div>
+            </div>
           </div>
-        </div>
-        <p class="muted" style="margin:8px 0 12px;">
-          Receba aviso automático sempre que um passageiro solicitar uma viagem avulsa dentro do seu raio — e também a confirmação com os <strong>2 links do Google Maps</strong> ao aceitar e quando o Pix confirmar. Se você já estiver em viagem no OpenRide, calculamos o raio a partir do <strong>ponto final onde vai entregar o passageiro atual</strong>.
-        </p>
 
-        <div style="padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-subtle);margin-bottom:12px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
-            <strong style="font-size:0.9rem;">✉️ Alertas por E-mail</strong>
-            <span class="pill" style="font-size:0.72rem;">Recomendado · sem risco de bloqueio</span>
+          <details class="dev-box">
+            <summary>📤 Exportar / Importar CSV Lossless (Assistente Moeda v3 · Sekundo Omni-CSV · Excel)</summary>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+              <button type="button" class="small" style="margin:0;width:auto;" onclick="downloadWalletCsv('moeda_v3')">Baixar Backup Assistente Moeda v3 (.csv)</button>
+              <button type="button" class="secondary small" style="margin:0;width:auto;" onclick="downloadWalletCsv('sekundo_omni')">Baixar Sekundo Omni-CSV (.csv)</button>
+              <button type="button" class="green small" style="margin:0;width:auto;" onclick="downloadWalletCsv('excel_tabular')">Baixar Planilha Excel PT-BR (.csv)</button>
+            </div>
+            <div style="margin-top:12px;">
+              <label for="walletCsvFile">Importar CSV do Assistente Moeda, Sekundo ou Excel</label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <input id="walletCsvFile" type="file" accept=".csv,text/csv" style="flex:1;min-width:200px;margin:0;" />
+                <button type="button" class="secondary small" style="margin:0;width:auto;" onclick="importWalletCsv()">Importar CSV</button>
+              </div>
+              <div id="walletCsvMsg" class="muted" style="margin-top:6px;"></div>
+            </div>
+          </details>
+
+          <details class="dev-box">
+            <summary>🤖 Integração A2A &amp; API Assistente Moeda (Plugar Seu Agente Financeiro Pessoal)</summary>
+            <div id="finCloudOptInNotice" class="or-direct-banner" style="margin:8px 0;">
+              🔒 <strong>Modo Local-First ativo:</strong> suas finanças estão salvas só neste aparelho (0 dados privados no servidor). Para plugar um agente remoto 24h via <code>/api/v1/finance/*</code> ou A2A, clique em <strong>☁️ Ativar Cofre Remoto (A2A)</strong> no topo da Carteira.
+            </div>
+            <p class="muted" style="margin:8px 0;">
+              Com o Cofre Remoto (opt-in) ativado, gere uma chave revogável (compatível com <code>X-OpenRide-Finance-Key</code> e <code>X-Spreadsheet-Key</code> em <code>/api/v1/finance/agent-prompt</code> e <code>/api/v1/finance/ai-analyst</code>) ou um token JWT A2A temporário para conectar seu próprio agente de IA com 100% de privacidade.
+            </p>
+            <div id="finRemoteControlsWrap" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">
+              <div style="flex:1;min-width:180px;">
+                <label for="finKeyLabel">Nome do Agente / App</label>
+                <input id="finKeyLabel" placeholder="Ex.: Meu Agente Moeda / OpenClaw" style="margin-bottom:0;" />
+              </div>
+              <button type="button" id="btnCreateFinKey" class="green small" style="margin:0;width:auto;" onclick="createFinanceApiKey()">Gerar Chave API</button>
+              <button type="button" id="btnIssueFinJwt" class="secondary small" style="margin:0;width:auto;" onclick="issueFinanceA2aToken()">Gerar Token A2A (15 min)</button>
+            </div>
+            <div id="finKeyCreatedBox" class="muted" style="margin-top:8px;"></div>
+            <div id="finKeysList" class="muted" style="margin-top:8px;"></div>
+          </details>
+        </section>
+      </div>
+
+      <!-- =================================================================== -->
+      <!-- TAB 3: REDE & ALERTAS (E-mail/WhatsApp + Handoff Peers + SSE)       -->
+      <!-- =================================================================== -->
+      <div class="or-tab-panel hidden" id="tab-rede" role="tabpanel">
+        <section class="card hidden" id="whatsappAlertsCard">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <h2 style="margin:0;">🔔 Alertas Automáticos (E-mail &amp; WhatsApp)</h2>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <span class="pill demo" id="emailProviderPill">E-mail verificando...</span>
+              <span class="pill demo" id="waProviderPill">WhatsApp verificando...</span>
+            </div>
           </div>
-          <label for="emailAlertAddress">E-mail para alertas (cifrado em AES-256-GCM · nunca público)</label>
-          <input id="emailAlertAddress" type="email" autocomplete="email" placeholder="Deixe vazio para usar seu e-mail de cadastro" />
-          <label class="check-row" style="margin-bottom:0;">
-            <input id="emailAlertsEnabled" type="checkbox" />
-            <span>Ativar envio automático de alertas de viagens avulsas e confirmações no meu e-mail</span>
-          </label>
-        </div>
+          <p class="muted" style="margin:8px 0 12px;">
+            Receba aviso automático para propostas diretas exclusivas e viagens avulsas no seu raio — além dos <strong>2 links do Google Maps</strong> ao aceitar e ao confirmar Pix. Em viagem ativa, o raio é calculado a partir do <strong>ponto final da entrega atual</strong>.
+          </p>
 
-        <div style="padding:12px;border:1px solid var(--border);border-radius:10px;margin-bottom:12px;">
-          <strong style="font-size:0.9rem;display:block;margin-bottom:6px;">📲 Alertas no WhatsApp (opcional)</strong>
-          <label for="waAlertPhone">Seu WhatsApp com DDD (cifrado em AES-256-GCM · nunca público)</label>
-          <input id="waAlertPhone" placeholder="Ex.: (11) 99999-8888" autocomplete="tel" />
-          <label class="check-row" style="margin-bottom:0;">
-            <input id="waAlertsEnabled" type="checkbox" />
-            <span>Ativar envio automático de alertas de viagens avulsas e confirmações no meu WhatsApp</span>
-          </label>
-        </div>
-
-        <div class="grid-2">
-          <div>
-            <label for="waAlertRadiusKm">Raio máximo para receber alertas (km)</label>
-            <input id="waAlertRadiusKm" type="number" min="1" max="80" step="1" value="10" />
-          </div>
-          <div style="display:flex;align-items:flex-end;">
-            <label class="check-row" style="margin-bottom:12px;">
-              <input id="waAlertFromBase" type="checkbox" checked />
-              <span>Sem GPS aberto, usar minha região base cadastrada</span>
+          <div style="padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-subtle);margin-bottom:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+              <strong style="font-size:0.9rem;">✉️ Alertas por E-mail</strong>
+              <span class="pill" style="font-size:0.72rem;">Recomendado · sem risco de bloqueio</span>
+            </div>
+            <label for="emailAlertAddress">E-mail para alertas (cifrado em AES-256-GCM · nunca público)</label>
+            <input id="emailAlertAddress" type="email" autocomplete="email" placeholder="Deixe vazio para usar seu e-mail de cadastro" />
+            <label class="check-row" style="margin-bottom:0;">
+              <input id="emailAlertsEnabled" type="checkbox" />
+              <span>Ativar envio automático de alertas e confirmações no meu e-mail</span>
             </label>
           </div>
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
-          <button type="button" class="green small" onclick="saveWhatsAppAlertPrefs()">Salvar Preferências de Alerta</button>
-          <button type="button" class="secondary small" onclick="sendEmailAlertTest()">Enviar Teste no Meu E-mail</button>
-          <button type="button" class="secondary small" onclick="sendWhatsAppAlertTest()">Enviar Teste no Meu WhatsApp</button>
-        </div>
-        <div id="waAlertMsg" class="muted" style="margin-top:8px;"></div>
-      </section>
 
-      <section class="card hidden" id="alertsCard">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          <h2 style="margin:0;">Central de Notificações Ao Vivo (SSE Privado)</h2>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="small" onclick="enableBrowserNotifications()">Ativar Alertas no Navegador</button>
-            <button type="button" class="green small" onclick="sendAnonymousRoadPing()">Enviar Ping Anônimo no Mapa</button>
+          <div style="padding:12px;border:1px solid var(--border);border-radius:10px;margin-bottom:12px;">
+            <strong style="font-size:0.9rem;display:block;margin-bottom:6px;">📲 Alertas no WhatsApp (opcional)</strong>
+            <label for="waAlertPhone">Seu WhatsApp com DDD (cifrado em AES-256-GCM · nunca público)</label>
+            <input id="waAlertPhone" placeholder="Ex.: (11) 99999-8888" autocomplete="tel" />
+            <label class="check-row" style="margin-bottom:0;">
+              <input id="waAlertsEnabled" type="checkbox" />
+              <span>Ativar envio automático de alertas e confirmações no meu WhatsApp</span>
+            </label>
           </div>
-        </div>
-        <div id="liveAlertsList" class="muted" style="margin-top:10px;max-height:220px;overflow:auto;">Aguardando eventos...</div>
-      </section>
 
-      <section class="card hidden" id="peersCard">
-        <h2>Colegas de Confiança (Handoff Federado A2A)</h2>
-        <p class="muted" style="margin-top:0;">
-          Quando sua agenda estiver ocupada, seu agente A2A consulta automaticamente os colegas abaixo e devolve a melhor proposta ao cliente — sem editar nenhum arquivo técnico.
-        </p>
-        <div id="peersList" class="muted" style="margin-bottom:10px;">Nenhum colega cadastrado ainda.</div>
-
-        <div class="grid-2">
-          <div>
-            <label for="peerDirectorySelect">Escolher colega já cadastrado nesta rede</label>
-            <select id="peerDirectorySelect">
-              <option value="">-- Nenhum outro motorista disponível --</option>
-            </select>
-          </div>
-          <div>
-            <label for="peerCreditInput">Crédito de indicação combinado (R$)</label>
-            <input id="peerCreditInput" type="number" step="0.50" min="0" max="100" value="3.00" />
-          </div>
-        </div>
-        <label for="peerUrlInput">Ou informe a URL A2A pública de um colega federado (opcional · anti-SSRF)</label>
-        <input id="peerUrlInput" placeholder="https://agente-colega.example.com" />
-        <button type="button" class="green" onclick="addTrustedPeer()">Adicionar Colega de Handoff</button>
-        <div id="peerMsg" class="muted" style="margin-top:8px;"></div>
-      </section>
-
-      <section class="card hidden" id="pixCard">
-        <h2>Chave Pix Privada &amp; Estorno Automático (0% Taxa Plataforma)</h2>
-        <div id="pixStatus" class="muted" style="margin-bottom:8px;">Status: verificando...</div>
-        <label for="pixKeyInput">Atualizar Chave Pix (EVP aleatória, e-mail ou celular — nunca pública)</label>
-        <input id="pixKeyInput" maxlength="120" placeholder="Digite a nova chave Pix ou deixe vazio para remover" />
-        <details class="dev-box" style="margin-top:12px;">
-          <summary>Configuração opcional: API Pix própria para estorno automático (pré-pago)</summary>
-          <div class="grid-2" style="margin-top:10px;">
+          <div class="grid-2">
             <div>
-              <label for="pixApiProviderSelect">Provedor API Pix BCB</label>
-              <select id="pixApiProviderSelect">
-                <option value="">Manter atual (Pagar no Embarque)</option>
-                <option value="efi">Efí (Gerencianet)</option>
-                <option value="inter">Banco Inter</option>
-                <option value="asaas">Asaas</option>
-                <option value="generic_bcb">API Pix BCB Compatível</option>
+              <label for="waAlertRadiusKm">Raio máximo para alertas de viagens avulsas (km)</label>
+              <input id="waAlertRadiusKm" type="number" min="1" max="80" step="1" value="10" />
+            </div>
+            <div style="display:flex;align-items:flex-end;">
+              <label class="check-row" style="margin-bottom:12px;">
+                <input id="waAlertFromBase" type="checkbox" checked />
+                <span>Sem GPS aberto, usar minha região base cadastrada</span>
+              </label>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
+            <button type="button" class="green small" onclick="saveWhatsAppAlertPrefs()">Salvar Preferências de Alerta</button>
+            <button type="button" class="secondary small" onclick="sendEmailAlertTest()">Enviar Teste no Meu E-mail</button>
+            <button type="button" class="secondary small" onclick="sendWhatsAppAlertTest()">Enviar Teste no Meu WhatsApp</button>
+          </div>
+          <div id="waAlertMsg" class="muted" style="margin-top:8px;"></div>
+        </section>
+
+        <section class="card hidden" id="peersCard">
+          <h2>🤝 Colegas de Confiança (Handoff Federado A2A)</h2>
+          <p class="muted" style="margin-top:0;">
+            Quando sua agenda estiver ocupada, seu agente A2A consulta automaticamente seus colegas abaixo (sobrevivendo a reinícios do servidor) e devolve a melhor proposta ao cliente.
+          </p>
+          <div id="peersList" class="muted" style="margin-bottom:10px;">Nenhum colega cadastrado ainda.</div>
+
+          <div class="grid-2">
+            <div>
+              <label for="peerDirectorySelect">Escolher colega já cadastrado nesta rede</label>
+              <select id="peerDirectorySelect">
+                <option value="">-- Nenhum outro motorista disponível --</option>
               </select>
             </div>
             <div>
-              <label for="pixApiBaseUrlInput">Base URL da API Pix (HTTPS)</label>
-              <input id="pixApiBaseUrlInput" placeholder="https://pix.api.seubanco.com.br" />
+              <label for="peerCreditInput">Crédito de indicação combinado (R$)</label>
+              <input id="peerCreditInput" type="number" step="0.50" min="0" max="100" value="3.00" />
             </div>
           </div>
-          <label for="pixApiTokenInput">Token de acesso da API Pix (cifrado em AES-256-GCM no disco)</label>
-          <input id="pixApiTokenInput" type="password" autocomplete="new-password" placeholder="Deixe vazio para manter o token atual" />
-        </details>
-        <button type="button" class="green" onclick="savePixKey()">Salvar Chave Pix Privada</button>
-        <div id="pixMsg" class="muted" style="margin-top:8px;"></div>
-      </section>
+          <label for="peerUrlInput">Ou informe a URL A2A pública de um colega federado (opcional · anti-SSRF)</label>
+          <input id="peerUrlInput" placeholder="https://agente-colega.example.com" />
+          <button type="button" class="green" onclick="addTrustedPeer()">Adicionar Colega de Handoff</button>
+          <div id="peerMsg" class="muted" style="margin-top:8px;"></div>
+        </section>
 
-      <section class="card hidden" id="policyCard">
-        <h2>Política Econômica, Pagamento &amp; Cancelamento</h2>
-        <div class="grid-2">
-          <div>
-            <label for="pricePerKm">Preço por km (R$)</label>
-            <input id="pricePerKm" type="number" step="0.01" />
+        <section class="card hidden" id="alertsCard">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <h2 style="margin:0;">📡 Central de Eventos Ao Vivo (SSE Privado)</h2>
+            <button type="button" class="small" style="width:auto;margin:0;" onclick="enableBrowserNotifications()">Ativar Notificações no Navegador</button>
           </div>
-          <div>
-            <label for="minFare">Tarifa mínima (R$)</label>
-            <input id="minFare" type="number" step="0.01" />
-          </div>
-          <div>
-            <label for="operatingCost">Custo operacional/km (R$)</label>
-            <input id="operatingCost" type="number" step="0.01" />
-          </div>
-          <div>
-            <label for="minNetPerKm">Lucro líquido mínimo/km (R$)</label>
-            <input id="minNetPerKm" type="number" step="0.01" />
-          </div>
-          <div>
-            <label for="paymentModeSelect">Modo de pagamento padrão</label>
-            <select id="paymentModeSelect">
-              <option value="pix_on_pickup">Pagar no Embarque via Pix Direto (R$ 0,00 taxa · sem estorno)</option>
-              <option value="pix_api_prepaid">Pré-Pago via API Pix (estorno automático BCB e2eid)</option>
-            </select>
-            <div id="pixPrepaidWarning" class="muted hidden" style="margin-top:6px;color:var(--amber);font-size:0.8rem;">
-              Atenção: configure sua API Pix bancária acima para habilitar estorno automático real no modo pré-pago.
+          <div id="liveAlertsList" class="muted" style="margin-top:10px;max-height:220px;overflow:auto;">Aguardando eventos...</div>
+        </section>
+      </div>
+
+      <!-- =================================================================== -->
+      <!-- TAB 4: CONTA & POLÍTICA (PolicyGuard + Pix + LGPD)                  -->
+      <!-- =================================================================== -->
+      <div class="or-tab-panel hidden" id="tab-conta" role="tabpanel">
+        <section class="card hidden" id="policyCard">
+          <h2>⚖️ Política Econômica (PolicyGuard), Pagamento &amp; Cancelamento</h2>
+          <div class="grid-2">
+            <div>
+              <label for="pricePerKm">Preço por km (R$)</label>
+              <input id="pricePerKm" type="number" step="0.01" />
+            </div>
+            <div>
+              <label for="minFare">Tarifa mínima (R$)</label>
+              <input id="minFare" type="number" step="0.01" />
+            </div>
+            <div>
+              <label for="operatingCost">Custo operacional/km (R$)</label>
+              <input id="operatingCost" type="number" step="0.01" />
+            </div>
+            <div>
+              <label for="minNetPerKm">Lucro líquido mínimo/km (R$)</label>
+              <input id="minNetPerKm" type="number" step="0.01" />
+            </div>
+            <div>
+              <label for="paymentModeSelect">Modo de pagamento padrão</label>
+              <select id="paymentModeSelect">
+                <option value="pix_on_pickup">Pagar no Embarque via Pix Direto (R$ 0,00 taxa · sem estorno)</option>
+                <option value="pix_api_prepaid">Pré-Pago via API Pix (estorno automático BCB e2eid)</option>
+              </select>
+              <div id="pixPrepaidWarning" class="muted hidden" style="margin-top:6px;color:var(--amber);font-size:0.8rem;">
+                Atenção: configure sua API Pix bancária abaixo para habilitar estorno automático real no modo pré-pago.
+              </div>
+            </div>
+            <div>
+              <label for="freeCancelHours">Cancelamento grátis até (horas antes do embarque)</label>
+              <input id="freeCancelHours" type="number" step="0.5" min="0" max="72" value="1" />
+            </div>
+            <div>
+              <label for="lateRefundPercent">Reembolso em cancelamento tardio pelo passageiro (%)</label>
+              <input id="lateRefundPercent" type="number" step="1" min="0" max="100" value="80" />
             </div>
           </div>
-          <div>
-            <label for="freeCancelHours">Cancelamento grátis até (horas antes do embarque)</label>
-            <input id="freeCancelHours" type="number" step="0.5" min="0" max="72" value="1" />
+          <div class="notice-box" style="margin-top:12px;">
+            Segurança: corridas marcadas como <strong>Concluídas</strong> têm cancelamento e estorno bloqueados permanentemente e entram automaticamente na sua <strong>Carteira</strong>.
           </div>
-          <div>
-            <label for="lateRefundPercent">Reembolso em cancelamento tardio pelo passageiro (%)</label>
-            <input id="lateRefundPercent" type="number" step="1" min="0" max="100" value="80" />
+          <button type="button" onclick="savePolicy()">Salvar Política no Agente A2A</button>
+          <div id="policyMsg" class="muted" style="margin-top:8px;"></div>
+        </section>
+
+        <section class="card hidden" id="pixCard">
+          <h2>💳 Chave Pix Privada &amp; Estorno Automático (0% Taxa Plataforma)</h2>
+          <div id="pixStatus" class="muted" style="margin-bottom:8px;">Status: verificando...</div>
+          <label for="pixKeyInput">Atualizar Chave Pix (máx. 77 caracteres · cifrada em AES-256-GCM · nunca pública)</label>
+          <input id="pixKeyInput" maxlength="77" placeholder="Digite a nova chave Pix ou deixe vazio para remover" />
+          <details class="dev-box" style="margin-top:12px;">
+            <summary>Configuração opcional: API Pix própria para estorno automático (pré-pago)</summary>
+            <div class="grid-2" style="margin-top:10px;">
+              <div>
+                <label for="pixApiProviderSelect">Provedor API Pix BCB</label>
+                <select id="pixApiProviderSelect">
+                  <option value="">Manter atual (Pagar no Embarque)</option>
+                  <option value="efi">Efí (Gerencianet)</option>
+                  <option value="inter">Banco Inter</option>
+                  <option value="asaas">Asaas</option>
+                  <option value="generic_bcb">API Pix BCB Compatível</option>
+                </select>
+              </div>
+              <div>
+                <label for="pixApiBaseUrlInput">Base URL da API Pix (somente HTTPS público)</label>
+                <input id="pixApiBaseUrlInput" placeholder="https://pix.api.seubanco.com.br" />
+              </div>
+            </div>
+            <label for="pixApiTokenInput">Token de acesso da API Pix (cifrado em AES-256-GCM no disco)</label>
+            <input id="pixApiTokenInput" type="password" autocomplete="new-password" placeholder="Deixe vazio para manter o token atual" />
+          </details>
+          <button type="button" class="green" onclick="savePixKey()">Salvar Chave Pix Privada</button>
+          <div id="pixMsg" class="muted" style="margin-top:8px;"></div>
+        </section>
+
+        <section class="card hidden" id="privacyRightsCard">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <h2 style="margin:0;">🔐 Privacidade &amp; Direitos LGPD (Art. 18)</h2>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:0.82rem;">
+              <a href="/termos" target="_blank" rel="noopener">Termos de Uso</a>
+              <a href="/privacidade" target="_blank" rel="noopener">Política LGPD</a>
+            </div>
           </div>
-        </div>
-        <div class="notice-box" style="margin-top:12px;">
-          Segurança: corridas marcadas como <strong>Concluídas</strong> têm cancelamento e estorno bloqueados permanentemente.
-        </div>
-        <button type="button" onclick="savePolicy()">Salvar Política no Agente A2A</button>
-        <div id="policyMsg" class="muted" style="margin-top:8px;"></div>
-      </section>
-
-      <section class="card hidden" id="openRequestsCard">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-          <h2 style="margin:0;">Mural de Pedidos Abertos (Corridas Avulsas)</h2>
-          <button type="button" class="secondary small" onclick="loadOpenRequests()">Atualizar Mural</button>
-        </div>
-        <p class="muted" style="margin-top:0;font-size:0.84rem;">
-          Passageiros publicam origem, destino e faixa de preço [mín–máx]. O primeiro motorista verificado que aceitar fecha a corrida na hora (contato do passageiro revelado somente após o aceite).
-        </p>
-        <div id="openRequestsList" class="muted">Nenhum pedido aberto no momento.</div>
-        <div id="openRequestsMsg" class="muted" style="margin-top:8px;"></div>
-      </section>
-
-      <section class="card hidden" id="scheduleCard">
-        <h2>Agenda Ativa &amp; Controle de Corridas (SQLite Persistente)</h2>
-        <div id="slotsList" class="muted"></div>
-        <div id="bookingActionMsg" class="muted" style="margin-top:8px;"></div>
-
-        <h2 style="margin-top:20px;">Histórico de Liquidações / Estornos</h2>
-        <div id="settlementsList" class="muted">Nenhuma corrida registrada ainda.</div>
-
-        <h2 style="margin-top:20px;">Bloquear Horário Manual (Folga / Almoço)</h2>
-        <div class="grid-2">
-          <div>
-            <label for="blkStart">Início (seu horário local)</label>
-            <input id="blkStart" type="datetime-local" />
-          </div>
-          <div>
-            <label for="blkEnd">Fim (seu horário local)</label>
-            <input id="blkEnd" type="datetime-local" />
-          </div>
-        </div>
-        <button type="button" onclick="blockWindow()">Bloquear Janela</button>
-        <div id="blockMsg" class="muted" style="margin-top:8px;"></div>
-      </section>
-
-      <section class="card hidden" id="privacyRightsCard">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          <h2 style="margin:0;">🔐 Privacidade &amp; Direitos LGPD (Art. 18)</h2>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:0.82rem;">
-            <a href="/termos" target="_blank" rel="noopener">Termos de Uso</a>
-            <a href="/privacidade" target="_blank" rel="noopener">Política LGPD</a>
-          </div>
-        </div>
-        <p class="muted" style="margin:8px 0 12px;">
-          Você tem controle total sobre seus dados nesta instância: exporte uma cópia estruturada em JSON ou exclua sua conta permanentemente (com expurgo de documentos KYC, remoção do diretório A2A e limpeza de GPS em RAM).
-        </p>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <button type="button" class="secondary small" onclick="exportMyLgpdData()">Exportar Meus Dados (LGPD JSON)</button>
-        </div>
-        <details class="dev-box" style="margin-top:12px;">
-          <summary>Excluir minha conta permanentemente (irreversível)</summary>
-          <p class="muted" style="margin:8px 0;">
-            Confirme sua senha atual para apagar sua conta, sessões, preferências e política do agente A2A. Corridas em andamento precisam ser finalizadas ou canceladas antes.
+          <p class="muted" style="margin:8px 0 12px;">
+            Exporte uma cópia estruturada em JSON ou exclua sua conta permanentemente (com expurgo de documentos KYC, remoção do diretório A2A e limpeza de GPS em RAM).
           </p>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">
-            <div style="flex:1;min-width:200px;">
-              <label for="deleteAccountPassword">Sua senha atual</label>
-              <input id="deleteAccountPassword" type="password" autocomplete="current-password" placeholder="Confirme sua senha" style="margin-bottom:0;" />
-            </div>
-            <button type="button" class="danger small" onclick="deleteMyDriverAccount()">Excluir Minha Conta</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="secondary small" onclick="exportMyLgpdData()">Exportar Meus Dados (LGPD JSON)</button>
           </div>
-        </details>
-        <div id="privacyRightsMsg" class="muted" style="margin-top:8px;"></div>
-      </section>
+          <details class="dev-box" style="margin-top:12px;">
+            <summary>Excluir minha conta permanentemente (irreversível)</summary>
+            <p class="muted" style="margin:8px 0;">
+              Confirme sua senha atual para apagar sua conta, sessões, preferências e política do agente A2A.
+            </p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">
+              <div style="flex:1;min-width:200px;">
+                <label for="deleteAccountPassword">Sua senha atual</label>
+                <input id="deleteAccountPassword" type="password" autocomplete="current-password" placeholder="Confirme sua senha" style="margin-bottom:0;" />
+              </div>
+              <button type="button" class="danger small" onclick="deleteMyDriverAccount()">Excluir Minha Conta</button>
+            </div>
+          </details>
+          <div id="privacyRightsMsg" class="muted" style="margin-top:8px;"></div>
+        </section>
+      </div>
     </main>
 
     <footer class="or-footer">
@@ -450,7 +779,13 @@
       const urlDriverId = pathParts[0] === "driver" && pathParts[1] ? pathParts[1] : null;
 
       let authMode = "none";
+      let gatewayMode = "real";
       let activeDriverId = urlDriverId || null;
+      let activeTab = "operacao";
+      let walletPeriod = "month";
+      let walletLoadedOnce = false;
+      let financeStorageMode = "local_first";
+      let latestCalculatedCpkCents = null;
       let legacyToken = sessionStorage.getItem("openride_admin_token") || "";
       let currentPolicy = null;
       let driverEvtSource = null;
@@ -468,10 +803,84 @@
         navigator.serviceWorker.register("/sw.js").catch(() => {});
       }
 
+      function switchCockpitTab(tabName) {
+        const valid = ["operacao", "carteira", "rede", "conta"];
+        if (!valid.includes(tabName)) tabName = "operacao";
+        activeTab = tabName;
+        for (const t of valid) {
+          const panel = document.getElementById(`tab-${t}`);
+          if (panel) panel.classList.toggle("hidden", t !== tabName);
+        }
+        document.querySelectorAll("#cockpitTabs .or-tab-btn").forEach((btn) => {
+          const isAct = btn.dataset.tab === tabName;
+          btn.classList.toggle("active", isAct);
+          btn.setAttribute("aria-selected", isAct ? "true" : "false");
+        });
+        if (tabName === "operacao" && driverGpsMap) {
+          setTimeout(() => driverGpsMap && driverGpsMap.invalidateSize(), 60);
+        }
+        if (tabName === "carteira" && authMode === "cookie") {
+          loadWalletSummary();
+          loadWalletConfigAndKeys();
+        }
+      }
+
+      let currentPublicOrigin = location.origin;
+      let currentPublicSlug = "";
+
+      function normalizeSlugPreview(raw) {
+        return String(raw || "")
+          .trim()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .toLowerCase()
+          .replace(/[\s_]+/g, "-")
+          .replace(/[^a-z0-9-]/g, "")
+          .replace(/-{2,}/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 40);
+      }
+
+      function updatePublicSlugPreview() {
+        const input = document.getElementById("publicSlugInput");
+        const prev = document.getElementById("publicSlugPreviewLine");
+        if (!input || !prev) return;
+        const clean = normalizeSlugPreview(input.value);
+        const target = clean || activeDriverId || "seu-nome";
+        prev.innerHTML = `Prévia: <code>${escapeHtml(`${currentPublicOrigin}/book/${target}`)}</code>`;
+      }
+
+      async function savePublicSlug(resetToDefault) {
+        const msg = document.getElementById("publicSlugMsg");
+        const input = document.getElementById("publicSlugInput");
+        const rawValue = resetToDefault ? "" : (input ? input.value.trim() : "");
+        msg.textContent = "Salvando link personalizado...";
+        try {
+          const res = await fetch("/api/me/public-link", {
+            method: "PUT",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ publicSlug: rawValue || null }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível salvar o link.")}</span>`;
+            return;
+          }
+          currentPublicSlug = data.publicSlug || "";
+          if (input) input.value = currentPublicSlug;
+          msg.innerHTML = `<span class="ok">Link atualizado para <code>${escapeHtml(data.publicBookingUrl)}</code>!</span>`;
+          if (window.openrideToast) window.openrideToast("Link público atualizado!", "success");
+          await loadDashboard();
+        } catch (err) {
+          msg.innerHTML = `<span class="err">${escapeHtml(err instanceof Error ? err.message : "Erro ao salvar link.")}</span>`;
+        }
+      }
+
       function copyDriverBookingLink() {
         const href = document.getElementById("bookLink").href;
         if (window.openrideCopyText) {
-          window.openrideCopyText(href, "Link de agendamento copiado!");
+          window.openrideCopyText(href, "Link permanente copiado!");
         }
       }
 
@@ -485,8 +894,7 @@
 
       function deriveBoardingCode(bookingId) {
         const clean = String(bookingId || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
-        const suffix = clean.slice(-4) || "OPEN";
-        return `#${suffix}`;
+        return `#${clean.slice(-4) || "OPEN"}`;
       }
 
       function pad2(n) {
@@ -495,6 +903,34 @@
 
       function toDatetimeLocalValue(date) {
         return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+      }
+
+      function formatLocalPtBr(iso) {
+        const dt = new Date(iso);
+        if (Number.isNaN(dt.getTime())) return String(iso || "-");
+        return dt.toLocaleString("pt-BR", {
+          day: "2-digit",
+          month: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+      }
+
+      function normalizeWaDigits(rawContact) {
+        const digits = String(rawContact || "").replace(/\D+/g, "");
+        if (digits.length === 10 || digits.length === 11) return `55${digits}`;
+        return digits;
+      }
+
+      function formatCents(cents) {
+        const val = Number(cents || 0);
+        const sign = val < 0 ? "-" : "";
+        return `${sign}${(Math.abs(val) / 100).toFixed(2).replace(".", ",")}`;
+      }
+
+      function isUserEditingInside(elId) {
+        const el = document.getElementById(elId);
+        return Boolean(el && document.activeElement && el.contains(document.activeElement));
       }
 
       function initDefaultBlockInputs() {
@@ -507,10 +943,19 @@
           startEl.value = toDatetimeLocalValue(s);
           endEl.value = toDatetimeLocalValue(e);
         }
-      }
-
-      function formatCents(cents) {
-        return (Number(cents || 0) / 100).toFixed(2).replace(".", ",");
+        const todayYmd = new Date().toLocaleDateString("en-CA");
+        const anchorEl = document.getElementById("walletAnchorDate");
+        if (anchorEl && !anchorEl.value) anchorEl.value = todayYmd;
+        const finDateEl = document.getElementById("finDate");
+        if (finDateEl && !finDateEl.value) finDateEl.value = todayYmd;
+        const shiftStartEl = document.getElementById("shiftStartLocal");
+        const shiftEndEl = document.getElementById("shiftEndLocal");
+        if (shiftStartEl && !shiftStartEl.value) {
+          const endDt = new Date();
+          const startDt = new Date(endDt.getTime() - 4 * 3600_000);
+          shiftStartEl.value = toDatetimeLocalValue(startDt);
+          shiftEndEl.value = toDatetimeLocalValue(endDt);
+        }
       }
 
       function formatPayStatus(st) {
@@ -527,24 +972,21 @@
       }
 
       function showLoggedOut(mode) {
+        gatewayMode = mode || "real";
+        walletLoadedOnce = false;
         document.getElementById("authCard").classList.remove("hidden");
         document.getElementById("driverHeaderCard").classList.add("hidden");
-        document.getElementById("kycCard").classList.add("hidden");
-        document.getElementById("liveGpsCard").classList.add("hidden");
-        document.getElementById("whatsappAlertsCard").classList.add("hidden");
-        document.getElementById("alertsCard").classList.add("hidden");
-        document.getElementById("peersCard").classList.add("hidden");
-        document.getElementById("pixCard").classList.add("hidden");
-        document.getElementById("policyCard").classList.add("hidden");
-        document.getElementById("openRequestsCard").classList.add("hidden");
-        document.getElementById("scheduleCard").classList.add("hidden");
-        document.getElementById("privacyRightsCard").classList.add("hidden");
-        document.getElementById("logoutBtn").classList.add("hidden");
-        if (mode === "demo") {
-          document.getElementById("legacyDemoBox").classList.remove("hidden");
-        } else {
-          document.getElementById("legacyDemoBox").classList.add("hidden");
+        document.getElementById("cockpitTabs").classList.add("hidden");
+        for (const t of ["operacao", "carteira", "rede", "conta"]) {
+          document.getElementById(`tab-${t}`).classList.add("hidden");
         }
+        document.getElementById("logoutBtn").classList.add("hidden");
+        // Security polish: wipe all form input values on logout!
+        ["emailInput", "passwordInput", "pixKeyInput", "pixApiTokenInput", "deleteAccountPassword"].forEach((id) => {
+          const el = document.getElementById(id);
+          if (el) el.value = "";
+        });
+        document.getElementById("legacyDemoBox").classList.toggle("hidden", mode !== "demo");
         if (driverEvtSource) {
           driverEvtSource.close();
           driverEvtSource = null;
@@ -552,21 +994,29 @@
       }
 
       function showLoggedIn(data) {
+        gatewayMode = data.mode || "real";
         activeDriverId = data.driverId;
         currentPolicy = data.policy;
+        financeStorageMode = data.financeStorageMode === "cloud_opt_in" ? "cloud_opt_in" : "local_first";
+        renderWalletPrivacyBanner();
 
         document.getElementById("authCard").classList.add("hidden");
         document.getElementById("driverHeaderCard").classList.remove("hidden");
+        document.getElementById("cockpitTabs").classList.remove("hidden");
         document.getElementById("alertsCard").classList.remove("hidden");
         document.getElementById("policyCard").classList.remove("hidden");
         document.getElementById("logoutBtn").classList.remove("hidden");
+
+        // Hide dev/simulator buttons in mode=real
+        const baseBtn = document.getElementById("driverBaseGpsBtn");
+        if (baseBtn) baseBtn.classList.toggle("hidden", gatewayMode === "real");
 
         if (authMode === "cookie") {
           document.getElementById("liveGpsCard").classList.remove("hidden");
           document.getElementById("whatsappAlertsCard").classList.remove("hidden");
           document.getElementById("pixCard").classList.remove("hidden");
           document.getElementById("privacyRightsCard").classList.remove("hidden");
-          if (data.alertPrefs) {
+          if (data.alertPrefs && !isUserEditingInside("whatsappAlertsCard")) {
             renderWhatsAppAlertPrefs(data.alertPrefs, data.whatsappProvider, data.emailProvider);
           }
           if (data.agentActive) {
@@ -589,7 +1039,7 @@
             ? ` · API Pix externa ativa (${escapeHtml(data.pixApiProvider || "configurada")})`
             : "";
           pixStatus.innerHTML = data.hasPixKeyConfigured
-            ? `Status: <span class="tag-ok">Chave Pix configurada</span> (protegida no SQLite privado)${apiNote}`
+            ? `Status: <span class="tag-ok">Chave Pix configurada</span> (cifrada em AES-256-GCM)${apiNote}`
             : `Status: <span class="tag-blk">Não configurada</span> — cadastre abaixo para emitir Pix Copia e Cola automático.`;
           const warnEl = document.getElementById("pixPrepaidWarning");
           if (warnEl) {
@@ -619,7 +1069,7 @@
         const pill = document.getElementById("sessionPill");
         if (authMode === "cookie") {
           pill.className = "pill";
-          pill.textContent = "Sessão Privada · Cookie HttpOnly (0 tokens na URL)";
+          pill.textContent = "Sessão Privada · Cookie HttpOnly";
         } else {
           pill.className = "pill demo";
           pill.textContent = "Sessão Demo Local (Token Admin)";
@@ -629,24 +1079,61 @@
         document.getElementById("driverSubInfo").textContent =
           `ID: ${data.driverId} · ${data.policy.serviceArea.city}/${data.policy.serviceArea.state} · Classe ${data.policy.vehicleClass}${data.email ? " · " + data.email : ""}`;
 
-        const bookUrl = `${location.origin}/book/${data.driverId}`;
+        // Wave 9.2 fix: ALWAYS use server-resolved publicBookingUrl & lock sharing until KYC APPROVED!
+        // Never leak loopback/0.0.0.0 links when opened on a real public domain (e.g. https://openride.network).
+        const browserIsLocal = location.hostname === "127.0.0.1" || location.hostname === "localhost";
+        const serverBaseUrl = String(data.publicBaseUrl || "");
+        const serverBaseIsLocal = /^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(serverBaseUrl);
+        currentPublicOrigin =
+          serverBaseUrl && (browserIsLocal || !serverBaseIsLocal)
+            ? serverBaseUrl.replace(/\/+$/, "")
+            : location.origin;
+        currentPublicSlug = data.publicSlug || "";
+        const slugOrId = currentPublicSlug || data.driverId;
+        const bookUrl = `${currentPublicOrigin}/book/${encodeURIComponent(slugOrId)}`;
         const linkEl = document.getElementById("bookLink");
+        const openBookBtn = document.getElementById("openBookBtn");
+        const shareWaBtn = document.getElementById("shareBookLinkWaBtn");
+        const activeRow = document.getElementById("publicLinkActiveRow");
+        const lockedNote = document.getElementById("publicLinkLockedNote");
+        const previewCode = document.getElementById("bookLinkPreviewCode");
+        const isPublicReady = Boolean(data.agentActive) || !data.requireKyc;
+
         linkEl.href = bookUrl;
         linkEl.textContent = bookUrl;
-        document.getElementById("openBookBtn").href = `/book/${data.driverId}`;
+        openBookBtn.href = `/book/${encodeURIComponent(slugOrId)}`;
+        if (shareWaBtn) {
+          const shareText = `Olá! Agende sua corrida particular comigo sem taxa de plataforma pelo meu link permanente no OpenRide: ${bookUrl}`;
+          shareWaBtn.href = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
+        }
+        if (previewCode) previewCode.textContent = bookUrl;
+        if (activeRow) activeRow.classList.toggle("hidden", !isPublicReady);
+        if (lockedNote) lockedNote.classList.toggle("hidden", isPublicReady);
+        openBookBtn.classList.toggle("hidden", !isPublicReady);
 
-        document.getElementById("pricePerKm").value = (currentPolicy.pricePerKmCents / 100).toFixed(2);
-        document.getElementById("minFare").value = (currentPolicy.minFareCents / 100).toFixed(2);
-        document.getElementById("operatingCost").value = (currentPolicy.operatingCostPerKmCents / 100).toFixed(2);
-        document.getElementById("minNetPerKm").value = (currentPolicy.minNetPerKmCents / 100).toFixed(2);
-        document.getElementById("paymentModeSelect").value =
-          currentPolicy.defaultPaymentMode || "pix_on_pickup";
-        document.getElementById("freeCancelHours").value = String(
-          currentPolicy.cancellationPolicy?.freeCancelMinHoursBeforePickup ?? 1,
-        );
-        document.getElementById("lateRefundPercent").value = String(
-          currentPolicy.cancellationPolicy?.latePassengerRefundPercent ?? 80,
-        );
+        const prefixEl = document.getElementById("publicSlugOriginPrefix");
+        if (prefixEl) prefixEl.textContent = `${currentPublicOrigin}/book/`;
+        if (!isUserEditingInside("publicSlugEditorBox")) {
+          const slugInput = document.getElementById("publicSlugInput");
+          if (slugInput) slugInput.value = currentPublicSlug;
+          updatePublicSlugPreview();
+        }
+
+        // Do not overwrite policy inputs if driver is currently typing in #policyCard
+        if (!isUserEditingInside("policyCard")) {
+          document.getElementById("pricePerKm").value = (currentPolicy.pricePerKmCents / 100).toFixed(2);
+          document.getElementById("minFare").value = (currentPolicy.minFareCents / 100).toFixed(2);
+          document.getElementById("operatingCost").value = (currentPolicy.operatingCostPerKmCents / 100).toFixed(2);
+          document.getElementById("minNetPerKm").value = (currentPolicy.minNetPerKmCents / 100).toFixed(2);
+          document.getElementById("paymentModeSelect").value =
+            currentPolicy.defaultPaymentMode || "pix_on_pickup";
+          document.getElementById("freeCancelHours").value = String(
+            currentPolicy.cancellationPolicy?.freeCancelMinHoursBeforePickup ?? 1,
+          );
+          document.getElementById("lateRefundPercent").value = String(
+            currentPolicy.cancellationPolicy?.latePassengerRefundPercent ?? 80,
+          );
+        }
 
         const settlementsByBooking = new Map(
           (data.settlements || []).map((st) => [st.bookingId, st]),
@@ -657,6 +1144,15 @@
         );
 
         const list = document.getElementById("slotsList");
+        const confirmedCount = (data.activeSlots || []).filter(
+          (s) => s.status === "CONFIRMED" && !String(s.passengerId || "").startsWith("manual:"),
+        ).length;
+        const opBadge = document.getElementById("tabBadgeOperacao");
+        if (opBadge) {
+          opBadge.textContent = String(confirmedCount);
+          opBadge.classList.toggle("hidden", confirmedCount === 0);
+        }
+
         if (!data.activeSlots || data.activeSlots.length === 0) {
           list.innerHTML = "Nenhuma reserva ou bloqueio ativo.";
         } else {
@@ -689,9 +1185,9 @@
                   ? `<div class="muted" style="font-size:0.8rem;">Rota: ${escapeHtml(trk.pickupLabel)} → ${escapeHtml(trk.dropoffLabel)}</div>`
                   : "";
               const rawContact = s.bookingId ? contactsByBooking[s.bookingId] : undefined;
-              const contactDigits = rawContact ? String(rawContact).replace(/\D+/g, "") : "";
+              const waDigits = normalizeWaDigits(rawContact);
               const contactMeta = rawContact
-                ? `<div style="font-size:0.82rem;margin-top:3px;color:var(--green);">Contato do passageiro: <strong>${escapeHtml(rawContact)}</strong>${contactDigits.length >= 10 ? ` · <a href="https://wa.me/${escapeHtml(contactDigits)}" target="_blank" rel="noopener">Abrir WhatsApp ↗</a>` : ""}</div>`
+                ? `<div style="font-size:0.82rem;margin-top:3px;color:var(--green);">Contato do passageiro: <strong>${escapeHtml(rawContact)}</strong>${waDigits.length >= 12 ? ` · <a href="https://wa.me/${escapeHtml(waDigits)}" target="_blank" rel="noopener">Abrir WhatsApp ↗</a>` : ""}</div>`
                 : "";
               const navLinks = trk?.navigationLinks;
               const mapsLinksMeta =
@@ -722,7 +1218,9 @@
                 }
                 if (isEnRoute || isInProgress) {
                   btns.push(`<button type="button" class="secondary small" onclick="sendRealGps('${bid}')">Enviar GPS Real</button>`);
-                  btns.push(`<button type="button" class="secondary small" onclick="advanceOnRoute('${bid}')">Avançar na Rota</button>`);
+                  if (gatewayMode !== "real") {
+                    btns.push(`<button type="button" class="secondary small" onclick="advanceOnRoute('${bid}')">Avançar na Rota (Demo)</button>`);
+                  }
                 }
                 btns.push(`<button type="button" class="green small" onclick="completeBooking('${bid}')">Concluir Corrida</button>`);
                 if (!isInProgress) {
@@ -732,7 +1230,7 @@
               }
 
               return `<div class="slot">
-                <div>${badge}${boardingBadge} · ${escapeHtml(s.startAtIso)} → ${escapeHtml(s.endAtIso)} · <code>${escapeHtml(s.bookingId || s.slotId)}</code> (${escapeHtml(s.passengerId)})${payMeta}${routeMeta}${contactMeta}${mapsLinksMeta}</div>
+                <div>${badge}${boardingBadge} · ${escapeHtml(formatLocalPtBr(s.startAtIso))} → ${escapeHtml(formatLocalPtBr(s.endAtIso))} · <code>${escapeHtml(s.bookingId || s.slotId)}</code> (${escapeHtml(s.passengerId)})${payMeta}${routeMeta}${contactMeta}${mapsLinksMeta}</div>
                 ${actionsHtml}
               </div>`;
             })
@@ -767,11 +1265,743 @@
             .join("");
         }
 
+        switchCockpitTab(activeTab);
+
         if (!driverEvtSource) {
           connectLiveAlerts();
         }
       }
 
+      // =====================================================================
+      // CARTEIRA FINANCEIRA (Local-First IndexedDB Padrão + Opt-In Cofre A2A)
+      // =====================================================================
+      function waitForLocalWallet() {
+        if (window.OpenRideLocalWallet) return Promise.resolve(window.OpenRideLocalWallet);
+        return new Promise((resolve) => {
+          const onReady = () => {
+            window.removeEventListener("openride:local-wallet-ready", onReady);
+            resolve(window.OpenRideLocalWallet);
+          };
+          window.addEventListener("openride:local-wallet-ready", onReady);
+          setTimeout(() => resolve(window.OpenRideLocalWallet || null), 4000);
+        });
+      }
+
+      function renderWalletPrivacyBanner(localStats) {
+        const isCloud = financeStorageMode === "cloud_opt_in";
+        const pill = document.getElementById("walletStoragePill");
+        const desc = document.getElementById("walletStorageDesc");
+        const btn = document.getElementById("walletToggleCloudBtn");
+        const backupStatus = document.getElementById("walletLocalBackupStatus");
+        const optNotice = document.getElementById("finCloudOptInNotice");
+        const btnKey = document.getElementById("btnCreateFinKey");
+        const btnJwt = document.getElementById("btnIssueFinJwt");
+
+        if (pill) {
+          pill.className = isCloud ? "pill demo" : "pill";
+          pill.textContent = isCloud
+            ? "☁️ Cofre Remoto Ativo (Opt-In · A2A / Moeda)"
+            : "🔒 Local-First · Só no Seu Aparelho";
+        }
+        if (desc) {
+          desc.innerHTML = isCloud
+            ? "Você ativou o <strong>Cofre Remoto (opt-in)</strong> no servidor para conectar agentes externos (Assistente Moeda / A2A 24h). Você pode voltar para Local-First e apagar os dados financeiros do servidor a qualquer momento."
+            : "Seus custos pessoais, corridas externas, metas, turnos e TCO/CPK ficam gravados <strong>somente neste aparelho (IndexedDB)</strong> — <strong>zero dados financeiros privados</strong> são enviados à Hostinger.";
+        }
+        if (btn) {
+          btn.textContent = isCloud
+            ? "🔒 Voltar p/ Local-First & Apagar do Servidor"
+            : "☁️ Ativar Cofre Remoto (A2A)";
+          btn.className = isCloud ? "danger small" : "secondary small";
+        }
+        if (optNotice) optNotice.classList.toggle("hidden", isCloud);
+        if (btnKey) btnKey.disabled = !isCloud;
+        if (btnJwt) btnJwt.disabled = !isCloud;
+        if (backupStatus) {
+          if (isCloud) {
+            backupStatus.textContent = "Dica: você continua podendo baixar backup CSV lossless a qualquer momento.";
+          } else if (localStats) {
+            const bkp = localStats.lastBackupAtIso
+              ? `Último backup CSV: ${formatLocalPtBr(localStats.lastBackupAtIso)}`
+              : "Nenhum backup CSV feito ainda — clique em Backup CSV para guardar uma cópia segura caso troque de aparelho.";
+            backupStatus.textContent = `Armazenado neste navegador: ${localStats.entryCount} lançamento(s), ${localStats.sessionCount} turno(s) · ${bkp}`;
+          }
+        }
+      }
+
+      async function toggleFinanceCloudOptIn() {
+        const msg = document.getElementById("walletStorageMsg");
+        const lw = await waitForLocalWallet();
+        if (!activeDriverId) return;
+
+        if (financeStorageMode === "local_first") {
+          const confirmed = window.openrideConfirmModal
+            ? await window.openrideConfirmModal({
+                title: "Ativar Cofre Remoto (Opt-In) para Agentes A2A / Moeda?",
+                message:
+                  "Ao ativar, seus lançamentos locais serão sincronizados para o SQLite privado da sua conta no servidor para permitir consultas remotas de agentes (Assistente Moeda / A2A) mesmo com o celular fechado. Você pode desativar e apagar os dados do servidor quando quiser.",
+                confirmLabel: "Ativar Cofre Remoto",
+                cancelLabel: "Continuar Local-First",
+              })
+            : window.confirm(
+                "Ativar Cofre Remoto (opt-in) no servidor para agentes A2A/Moeda? Seus dados locais serão sincronizados.",
+              );
+          if (!confirmed) return;
+
+          msg.textContent = "Ativando Cofre Remoto e sincronizando seu histórico local...";
+          const res = await fetch("/api/me/wallet/storage-mode", {
+            method: "PUT",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ mode: "cloud_opt_in" }),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            msg.innerHTML = `<span class="err">${escapeHtml(err.error || "Erro ao ativar Cofre Remoto.")}</span>`;
+            return;
+          }
+          if (lw) {
+            const snap = await lw.exportSnapshot(activeDriverId);
+            await fetch("/api/me/wallet/cloud-sync", {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(snap),
+            });
+          }
+          financeStorageMode = "cloud_opt_in";
+          msg.innerHTML = `<span class="ok">Cofre Remoto (opt-in) ativado! Agora você pode gerar chaves API e tokens A2A abaixo.</span>`;
+          if (window.openrideToast) window.openrideToast("Cofre Remoto ativado!", "success");
+          await loadWalletSummary();
+          await loadWalletConfigAndKeys();
+          return;
+        }
+
+        // Switching BACK from cloud_opt_in -> local_first + purge server personal finance rows!
+        const confirmed = window.openrideConfirmModal
+          ? await window.openrideConfirmModal({
+              title: "Voltar para Local-First e Apagar Dados do Servidor?",
+              message:
+                "Primeiro vamos copiar todos os seus lançamentos, metas, turnos e TCO para o IndexedDB deste aparelho. Em seguida, TODOS os dados financeiros privados e chaves API serão apagados do servidor da Hostinger.",
+              confirmLabel: "Baixar p/ Aparelho & Apagar do Servidor",
+              cancelLabel: "Cancelar",
+              danger: true,
+            })
+          : window.confirm(
+              "Baixar seus dados para este aparelho (IndexedDB) e apagar TODOS os dados financeiros pessoais do servidor?",
+            );
+        if (!confirmed) return;
+
+        msg.textContent = "Baixando cópia completa para o seu aparelho (IndexedDB)...";
+        try {
+          const [entRes, sesRes, goalRes, vehRes] = await Promise.all([
+            fetch("/api/me/wallet/entries?limit=5000", { credentials: "same-origin" }),
+            fetch("/api/me/wallet/sessions", { credentials: "same-origin" }),
+            fetch("/api/me/wallet/goals", { credentials: "same-origin" }),
+            fetch("/api/me/wallet/vehicle", { credentials: "same-origin" }),
+          ]);
+          const [entData, sesData, goalData, vehData] = await Promise.all([
+            entRes.ok ? entRes.json() : { entries: [] },
+            sesRes.ok ? sesRes.json() : { sessions: [] },
+            goalRes.ok ? goalRes.json() : {},
+            vehRes.ok ? vehRes.json() : {},
+          ]);
+          if (lw) {
+            await lw.importSnapshot(activeDriverId, {
+              entries: entData.entries || [],
+              sessions: sesData.sessions || [],
+              goals: goalData.goals,
+              vehicle: vehData.vehicle,
+            });
+          }
+        } catch {
+          // continue safely
+        }
+
+        msg.textContent = "Apagando dados financeiros pessoais do servidor...";
+        const offRes = await fetch("/api/me/wallet/storage-mode", {
+          method: "PUT",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: "local_first", purgeServerData: true }),
+        });
+        const offData = await offRes.json().catch(() => ({}));
+        if (!offRes.ok) {
+          msg.innerHTML = `<span class="err">${escapeHtml(offData.error || "Erro ao voltar para Local-First.")}</span>`;
+          return;
+        }
+        financeStorageMode = "local_first";
+        msg.innerHTML = `<span class="ok">Modo Local-First restaurado! ${Number(offData.purgedRows || 0)} registro(s) removidos do servidor — seus dados estão salvos somente neste aparelho.</span>`;
+        if (window.openrideToast) window.openrideToast("Modo Local-First ativo · Servidor limpo!", "success");
+        await loadWalletSummary();
+        await loadWalletConfigAndKeys();
+      }
+
+      function setWalletPeriod(period) {
+        walletPeriod = period;
+        document.querySelectorAll("#walletPeriodPills .or-period-pill").forEach((b) => {
+          b.classList.toggle("active", b.dataset.period === period);
+        });
+        loadWalletSummary();
+      }
+
+      function onFinanceTypeChange() {
+        const type = document.getElementById("finEntryType").value;
+        const cat = document.getElementById("finCategory");
+        if (!cat) return;
+        const defaults = {
+          expense: "Combustível",
+          revenue: "Corrida Particular",
+          deposit: "Reserva Veículo",
+          waiver: "Folga / Oficina",
+        };
+        cat.value = defaults[type] || "Geral";
+      }
+
+      async function loadWalletSummary() {
+        if (authMode !== "cookie" || !activeDriverId) return;
+        const dateVal = document.getElementById("walletAnchorDate")?.value || "";
+        let w = null;
+
+        if (financeStorageMode === "local_first") {
+          const lw = await waitForLocalWallet();
+          if (!lw) return;
+          // Pull read-only operational OpenRide completed rides onto this device's IndexedDB
+          try {
+            const feedRes = await fetch("/api/me/wallet/ride-feed", { credentials: "same-origin" });
+            if (feedRes.ok) {
+              const feed = await feedRes.json();
+              await lw.syncRideFeed(activeDriverId, feed.rides || []);
+            }
+          } catch {
+            // Offline-safe: still computes full summary from local IndexedDB!
+          }
+          w = await lw.computeSummary(activeDriverId, {
+            period: walletPeriod,
+            anchorDate: dateVal || undefined,
+            policyOperatingCostPerKmCents: currentPolicy?.operatingCostPerKmCents,
+          });
+          const stats = await lw.getStats(activeDriverId);
+          renderWalletPrivacyBanner(stats);
+        } else {
+          const qs = new URLSearchParams({ period: walletPeriod });
+          if (dateVal) qs.set("date", dateVal);
+          const res = await fetch(`/api/me/wallet/summary?${qs.toString()}`, {
+            credentials: "same-origin",
+          });
+          if (!res.ok) return;
+          w = await res.json();
+          renderWalletPrivacyBanner();
+        }
+
+        if (!w) return;
+        walletLoadedOnce = true;
+        latestCalculatedCpkCents = w.cpk?.totalCpkCents ?? null;
+
+        const t = w.totals;
+        const h = w.hourly;
+        const c = w.cpk;
+        const s = w.health;
+
+        document.getElementById("walletWindowSubtitle").textContent =
+          `Período: ${w.window.label} (${w.window.fromDate} a ${w.window.toDate} · ${w.window.timezone})`;
+
+        document.getElementById("wkNetProfit").textContent = `R$ ${formatCents(t.netCashProfitCents)}`;
+        document.getElementById("wkNetProfit").style.color =
+          t.netCashProfitCents >= 0 ? "var(--green)" : "var(--err, #f87171)";
+        document.getElementById("wkMarginSub").textContent =
+          `Margem ${t.profitMarginPct}% · Pós-CPK: R$ ${formatCents(t.netEconomicProfitCents)}`;
+
+        document.getElementById("wkGrossRevenue").textContent = `R$ ${formatCents(t.grossRevenueCents)}`;
+        document.getElementById("wkRidesSub").textContent =
+          `${t.ridesCount} corrida(s) (${t.openRideRidesCount} OpenRide) · ${t.totalKm.toFixed(1).replace(".", ",")} km`;
+
+        const hrsTxt = (h.effectiveOnlineMinutes / 60).toFixed(1).replace(".", ",");
+        document.getElementById("wkGrossPerHour").textContent = `R$ ${formatCents(h.grossPerOnlineHourCents)}/h`;
+        document.getElementById("wkHoursSub").textContent =
+          `${hrsTxt}h (${h.hoursSource === "work_sessions" ? "turnos" : "corridas"}) · Ocupação ${h.occupancyRatePct}%`;
+
+        document.getElementById("wkNetPerHour").textContent = `R$ ${formatCents(h.netCashPerOnlineHourCents)}/h`;
+        document.getElementById("wkPerKmSub").textContent =
+          `R$ ${formatCents(h.grossPerKmCents)}/km bruto · Em corrida: R$ ${formatCents(h.grossPerActiveRideHourCents)}/h`;
+
+        document.getElementById("wkExpenses").textContent = `R$ ${formatCents(t.totalExpensesCents)}`;
+        document.getElementById("wkReserveSub").textContent =
+          `Rateio anual: R$ ${formatCents(t.proratedExpensesCents)} · Reserva: R$ ${formatCents(t.cumulativeReserveCents)}`;
+
+        document.getElementById("wkSavings30").textContent = `R$ ${formatCents(t.openRideSavingsVsApps30PctCents)}`;
+
+        // Health Score 0-100
+        document.getElementById("wkHealthScore").textContent = `${s.overallScore}/100`;
+        const hPill = document.getElementById("wkHealthPill");
+        hPill.textContent = `Nota ${s.grade}`;
+        hPill.className = s.overallScore >= 70 ? "pill" : "pill demo";
+        document.getElementById("wkHealthFill").style.width = `${Math.max(4, s.overallScore)}%`;
+        document.getElementById("wkHealthPillars").textContent =
+          `Sobrevivência: ${s.pillars.survival}/25 · Margem: ${s.pillars.margin}/25 · Reserva: ${s.pillars.reserve}/25 · Eficiência R$/h: ${s.pillars.efficiency}/25`;
+        document.getElementById("wkNextBestAction").textContent = `💡 Próxima melhor ação: ${s.nextBestAction}`;
+
+        // CPK & PolicyGuard Drift
+        const cpkBanner = document.getElementById("wkCpkBanner");
+        cpkBanner.innerHTML =
+          `<strong>CPK Real Calculado: R$ ${formatCents(c.totalCpkCents)}/km</strong>` +
+          (c.policyOperatingCostPerKmCents !== undefined
+            ? ` (PolicyGuard atual: R$ ${formatCents(c.policyOperatingCostPerKmCents)}/km)`
+            : "") +
+          `<div style="margin-top:4px;color:${c.policyAlertLevel === "critical" ? "var(--amber)" : "var(--text)"};">${escapeHtml(c.policyAlertMessage)}</div>`;
+        document.getElementById("wkCpkBreakdown").textContent =
+          `Composição: Combustível R$ ${formatCents(c.fuelCpkCents)} + Manutenção R$ ${formatCents(c.maintenanceCpkCents)} + Pneus/Lavagem R$ ${formatCents(c.tiresWashCpkCents)} + Depreciação R$ ${formatCents(c.depreciationCpkCents)} + Seguro/IPVA R$ ${formatCents(c.fixedCpkCents)} / km`;
+        document.getElementById("wkWeibullNote").textContent =
+          `🔧 Risco Weibull (próx. 5.000 km): ${c.weibullRiskPctNext5kKm}% — ${c.weibullRecommendation}`;
+
+        // Yearly or Monthly series table
+        const seriesWrap = document.getElementById("walletSeriesWrap");
+        if (walletPeriod === "by_year" || walletPeriod === "all") {
+          const rows = (w.yearlySeries || [])
+            .map(
+              (y) => `<tr>
+                <td><strong>${y.year}</strong></td>
+                <td>${y.ridesCount}</td>
+                <td>${y.totalKm.toFixed(1).replace(".", ",")} km</td>
+                <td>R$ ${formatCents(y.grossRevenueCents)}</td>
+                <td>R$ ${formatCents(y.loggedExpensesCents + y.proratedExpensesCents)}</td>
+                <td style="color:${y.netCashProfitCents >= 0 ? "var(--green)" : "var(--err, #f87171)"};font-weight:700;">R$ ${formatCents(y.netCashProfitCents)}</td>
+                <td>R$ ${formatCents(y.grossPerHourCents)}/h</td>
+                <td style="color:var(--green);">R$ ${formatCents(y.openRideSavingsVsApps30PctCents)}</td>
+              </tr>`,
+            )
+            .join("");
+          seriesWrap.innerHTML = `<div class="muted" style="margin-bottom:6px;font-weight:700;">Comparativo Ano a Ano (Todos os Anos)</div>
+            <div class="or-table-wrap"><table class="or-table"><thead><tr>
+              <th>Ano</th><th>Corridas</th><th>Km</th><th>Bruto</th><th>Custos</th><th>Líquido</th><th>R$/h</th><th>Economia 30%</th>
+            </tr></thead><tbody>${rows}</tbody></table></div>`;
+        } else {
+          const activeMonths = (w.monthlySeries || []).filter(
+            (m) => m.grossRevenueCents > 0 || m.totalExpensesCents > 0 || m.ridesCount > 0,
+          );
+          if (activeMonths.length === 0) {
+            seriesWrap.innerHTML = `<div class="muted">Sem movimentação mensal registrada neste ano ainda.</div>`;
+          } else {
+            const rows = activeMonths
+              .map(
+                (m) => `<tr>
+                  <td><strong>${escapeHtml(m.month)}</strong></td>
+                  <td>${m.ridesCount}</td>
+                  <td>${m.totalKm.toFixed(1).replace(".", ",")} km</td>
+                  <td>R$ ${formatCents(m.grossRevenueCents)}</td>
+                  <td>R$ ${formatCents(m.totalExpensesCents)}</td>
+                  <td style="color:${m.netCashProfitCents >= 0 ? "var(--green)" : "var(--err, #f87171)"};font-weight:700;">R$ ${formatCents(m.netCashProfitCents)}</td>
+                  <td>R$ ${formatCents(m.grossPerHourCents)}/h</td>
+                </tr>`,
+              )
+              .join("");
+            seriesWrap.innerHTML = `<div class="muted" style="margin-bottom:6px;font-weight:700;">Evolução Mensal do Ano</div>
+              <div class="or-table-wrap"><table class="or-table"><thead><tr>
+                <th>Mês</th><th>Corridas</th><th>Km</th><th>Bruto</th><th>Custos</th><th>Líquido</th><th>R$/h</th>
+              </tr></thead><tbody>${rows}</tbody></table></div>`;
+          }
+        }
+
+        // Weekday table
+        const wRows = (h.byDayOfWeek || [])
+          .map(
+            (d) => `<tr>
+              <td><strong>${escapeHtml(d.label)}</strong></td>
+              <td>${d.ridesCount}</td>
+              <td>R$ ${formatCents(d.revenueCents)}</td>
+              <td>R$ ${formatCents(d.grossPerHourCents)}/h</td>
+            </tr>`,
+          )
+          .join("");
+        const bestHourTxt = h.bestHourSlot
+          ? `<div class="muted" style="font-size:0.78rem;margin-bottom:6px;">⭐ Melhor faixa horária: <strong>${pad2(h.bestHourSlot.hour)}h</strong> (R$ ${formatCents(h.bestHourSlot.grossPerRideHourCents)}/h em corrida)</div>`
+          : "";
+        document.getElementById("walletWeekdayWrap").innerHTML =
+          `${bestHourTxt}<div class="or-table-wrap"><table class="or-table"><thead><tr><th>Dia</th><th>Corridas</th><th>Bruto</th><th>R$/h</th></tr></thead><tbody>${wRows}</tbody></table></div>`;
+
+        // Recent entries in period
+        const entriesEl = document.getElementById("walletEntriesWrap");
+        if (!w.recentEntries || w.recentEntries.length === 0) {
+          entriesEl.innerHTML = "Nenhum lançamento neste período.";
+        } else {
+          entriesEl.innerHTML = w.recentEntries
+            .slice(0, 25)
+            .map((e) => {
+              const isOut = e.entryType === "expense" || e.entryType === "partner_out";
+              const tag = isOut
+                ? `<span class="tag-blk">${escapeHtml(e.category)}</span>`
+                : e.entryType === "deposit"
+                  ? `<span class="pill" style="font-size:0.7rem;">RESERVA</span>`
+                  : `<span class="tag-ok">${escapeHtml(e.category)}</span>`;
+              const rateio =
+                e.periodStart && e.periodEnd
+                  ? ` · rateio ${escapeHtml(e.periodStart)}..${escapeHtml(e.periodEnd)}`
+                  : "";
+              const delBtn =
+                e.source !== "openride_booking"
+                  ? `<button type="button" class="danger small" style="margin:0;width:auto;min-height:28px;padding:3px 8px;font-size:0.74rem;" onclick="deleteFinanceEntry('${escapeHtml(e.entryId)}')">×</button>`
+                  : "";
+              return `<div class="slot" style="padding:8px 10px;">
+                <div style="font-size:0.82rem;">${tag} <strong>${isOut ? "-" : "+"}R$ ${formatCents(e.amountCents)}</strong> · ${escapeHtml(e.date)}${rateio}${e.description ? `<div class="muted" style="font-size:0.76rem;">${escapeHtml(e.description)}</div>` : ""}</div>
+                ${delBtn}
+              </div>`;
+            })
+            .join("");
+        }
+      }
+
+      function populateVehicleAndGoalsInputs(vehicle, goals) {
+        if (vehicle) {
+          document.getElementById("vehFuelPrice").value = (vehicle.fuelPriceCentsPerLiter / 100).toFixed(2);
+          document.getElementById("vehKmPerL").value = String(vehicle.fuelEfficiencyKmPerLiter);
+          document.getElementById("vehOdometer").value = String(vehicle.odometerKm);
+          document.getElementById("vehMonthlyKm").value = String(vehicle.monthlyKm);
+          document.getElementById("vehAnnualInsurance").value = (vehicle.annualInsuranceCents / 100).toFixed(0);
+          document.getElementById("vehAnnualIpva").value = (vehicle.annualIpvaLicensingCents / 100).toFixed(0);
+        }
+        if (goals) {
+          document.getElementById("goalHourlyTarget").value = (goals.hourlyTargetCents / 100).toFixed(0);
+          document.getElementById("goalSurvivalMonth").value = (goals.monthlySurvivalExpenseCents / 100).toFixed(0);
+        }
+      }
+
+      async function loadWalletConfigAndKeys() {
+        if (authMode !== "cookie" || !activeDriverId) return;
+        try {
+          if (financeStorageMode === "local_first") {
+            const lw = await waitForLocalWallet();
+            if (!lw) return;
+            const [vehicle, goals] = await Promise.all([
+              lw.getVehicle(activeDriverId),
+              lw.getGoals(activeDriverId),
+            ]);
+            populateVehicleAndGoalsInputs(vehicle, goals);
+            renderFinanceApiKeys([]);
+            return;
+          }
+          const [vehRes, goalRes, keysRes] = await Promise.all([
+            fetch("/api/me/wallet/vehicle", { credentials: "same-origin" }),
+            fetch("/api/me/wallet/goals", { credentials: "same-origin" }),
+            fetch("/api/me/wallet/api-keys", { credentials: "same-origin" }),
+          ]);
+          const vehicle = vehRes.ok ? (await vehRes.json()).vehicle : null;
+          const goals = goalRes.ok ? (await goalRes.json()).goals : null;
+          populateVehicleAndGoalsInputs(vehicle, goals);
+          if (keysRes.ok) {
+            const { keys } = await keysRes.json();
+            renderFinanceApiKeys(keys || []);
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      function renderFinanceApiKeys(keys) {
+        const el = document.getElementById("finKeysList");
+        if (!el) return;
+        if (financeStorageMode !== "cloud_opt_in") {
+          el.textContent = "Chaves remotas desativadas (Modo Local-First).";
+          return;
+        }
+        if (!keys.length) {
+          el.textContent = "Nenhuma chave API financeira ativa.";
+          return;
+        }
+        el.innerHTML = keys
+          .map(
+            (k) => `<div class="slot" style="padding:8px 10px;">
+              <div><strong>${escapeHtml(k.label)}</strong> · <code>${escapeHtml(k.keyPrefix)}…</code></div>
+              <button type="button" class="danger small" style="margin:0;width:auto;" onclick="revokeFinanceApiKey('${escapeHtml(k.keyId)}')">Revogar</button>
+            </div>`,
+          )
+          .join("");
+      }
+
+      async function saveVehicleAndGoals() {
+        const msg = document.getElementById("wkTcoMsg");
+        msg.textContent = "Salvando TCO do veículo e metas...";
+        const vehiclePatch = {
+          fuelPriceCentsPerLiter: Math.round(Number(document.getElementById("vehFuelPrice").value || 6.19) * 100),
+          fuelEfficiencyKmPerLiter: Number(document.getElementById("vehKmPerL").value || 11.5),
+          odometerKm: Number(document.getElementById("vehOdometer").value || 45000),
+          monthlyKm: Number(document.getElementById("vehMonthlyKm").value || 3500),
+          annualInsuranceCents: Math.round(Number(document.getElementById("vehAnnualInsurance").value || 3600) * 100),
+          annualIpvaLicensingCents: Math.round(Number(document.getElementById("vehAnnualIpva").value || 2400) * 100),
+        };
+        const goalsPatch = {
+          hourlyTargetCents: Math.round(Number(document.getElementById("goalHourlyTarget").value || 60) * 100),
+          monthlySurvivalExpenseCents: Math.round(Number(document.getElementById("goalSurvivalMonth").value || 3500) * 100),
+        };
+
+        if (financeStorageMode === "local_first") {
+          const lw = await waitForLocalWallet();
+          if (!lw || !activeDriverId) return;
+          await Promise.all([
+            lw.saveVehicle(activeDriverId, vehiclePatch),
+            lw.saveGoals(activeDriverId, goalsPatch),
+          ]);
+          msg.innerHTML = `<span class="ok">TCO do veículo e metas salvos localmente neste aparelho! CPK recalculado.</span>`;
+          await loadWalletSummary();
+          return;
+        }
+
+        const [r1, r2] = await Promise.all([
+          fetch("/api/me/wallet/vehicle", {
+            method: "PUT",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(vehiclePatch),
+          }),
+          fetch("/api/me/wallet/goals", {
+            method: "PUT",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(goalsPatch),
+          }),
+        ]);
+        msg.innerHTML =
+          r1.ok && r2.ok
+            ? `<span class="ok">TCO do veículo e metas atualizados! CPK recalculado.</span>`
+            : `<span class="err">Erro ao salvar parâmetros.</span>`;
+        await loadWalletSummary();
+      }
+
+      async function applyCpkToPolicyGuard() {
+        const body =
+          financeStorageMode === "local_first" && typeof latestCalculatedCpkCents === "number"
+            ? { operatingCostPerKmCents: latestCalculatedCpkCents }
+            : {};
+        const res = await fetch("/api/me/wallet/apply-cpk-to-policy", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        if (res.ok) {
+          if (window.openrideToast) {
+            window.openrideToast(`PolicyGuard atualizado para R$ ${formatCents(data.operatingCostPerKmCents)}/km!`, "success");
+          }
+          await loadDashboard();
+          await loadWalletSummary();
+        }
+      }
+
+      async function submitFinanceEntry() {
+        const msg = document.getElementById("finEntryMsg");
+        const entryType = document.getElementById("finEntryType").value;
+        const category = document.getElementById("finCategory").value.trim() || "Geral";
+        const amountCents = Math.round(Number(document.getElementById("finAmountBrl").value || 0) * 100);
+        const date = document.getElementById("finDate").value || new Date().toLocaleDateString("en-CA");
+        const description = document.getElementById("finDescription").value.trim() || undefined;
+        const periodStart = document.getElementById("finPeriodStart").value || undefined;
+        const periodEnd = document.getElementById("finPeriodEnd").value || undefined;
+        const tripKmRaw = document.getElementById("finTripKm").value;
+        const durationRaw = document.getElementById("finDurationMin").value;
+
+        if (entryType !== "waiver" && amountCents <= 0) {
+          msg.innerHTML = `<span class="err">Informe um valor em R$ maior que zero.</span>`;
+          return;
+        }
+        const payload = {
+          entryType,
+          category,
+          amountCents: entryType === "waiver" ? 0 : amountCents,
+          date,
+          description,
+          periodStart,
+          periodEnd,
+          tripKm: tripKmRaw ? Number(tripKmRaw) : undefined,
+          durationMin: durationRaw ? Math.round(Number(durationRaw)) : undefined,
+        };
+
+        if (financeStorageMode === "local_first") {
+          const lw = await waitForLocalWallet();
+          if (!lw || !activeDriverId) return;
+          await lw.upsertEntry(activeDriverId, { ...payload, source: "manual" });
+          document.getElementById("finAmountBrl").value = "";
+          document.getElementById("finDescription").value = "";
+          document.getElementById("finPeriodStart").value = "";
+          document.getElementById("finPeriodEnd").value = "";
+          msg.innerHTML = `<span class="ok">🔒 Lançamento gravado somente neste aparelho (IndexedDB — 0 bytes enviados à Hostinger)!</span>`;
+          if (window.openrideToast) window.openrideToast("Lançamento salvo localmente!", "success");
+          await loadWalletSummary();
+          return;
+        }
+
+        const res = await fetch("/api/me/wallet/entries", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (res.ok) {
+          document.getElementById("finAmountBrl").value = "";
+          document.getElementById("finDescription").value = "";
+          document.getElementById("finPeriodStart").value = "";
+          document.getElementById("finPeriodEnd").value = "";
+          msg.innerHTML = `<span class="ok">Lançamento gravado no seu Cofre Remoto!</span>`;
+          if (window.openrideToast) window.openrideToast("Lançamento salvo na Carteira!", "success");
+          await loadWalletSummary();
+        } else {
+          msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Erro ao salvar lançamento.")}</span>`;
+        }
+      }
+
+      async function deleteFinanceEntry(entryId) {
+        if (financeStorageMode === "local_first") {
+          const lw = await waitForLocalWallet();
+          if (!lw || !activeDriverId) return;
+          await lw.deleteEntry(activeDriverId, entryId);
+          await loadWalletSummary();
+          return;
+        }
+        const res = await fetch(`/api/me/wallet/entries/${encodeURIComponent(entryId)}`, {
+          method: "DELETE",
+          credentials: "same-origin",
+        });
+        if (res.ok) await loadWalletSummary();
+      }
+
+      async function submitManualShift() {
+        const msg = document.getElementById("shiftMsg");
+        const s = new Date(document.getElementById("shiftStartLocal").value);
+        const e = new Date(document.getElementById("shiftEndLocal").value);
+        if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || e <= s) {
+          msg.innerHTML = `<span class="err">Informe início e fim válidos (término após o início).</span>`;
+          return;
+        }
+        const notes = document.getElementById("shiftNotes").value.trim() || undefined;
+        if (financeStorageMode === "local_first") {
+          const lw = await waitForLocalWallet();
+          if (!lw || !activeDriverId) return;
+          const saved = await lw.recordManualSession(activeDriverId, {
+            startedAtIso: s.toISOString(),
+            endedAtIso: e.toISOString(),
+            notes,
+          });
+          msg.innerHTML = `<span class="ok">Turno de ${saved.durationMinutes} min salvo localmente neste aparelho! Seu R$/h foi atualizado.</span>`;
+          await loadWalletSummary();
+          return;
+        }
+        const res = await fetch("/api/me/wallet/sessions", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            startedAtIso: s.toISOString(),
+            endedAtIso: e.toISOString(),
+            notes,
+          }),
+        });
+        const data = await res.json();
+        msg.innerHTML = res.ok
+          ? `<span class="ok">Turno de ${data.session.durationMinutes} min salvo! Seu R$/h foi atualizado.</span>`
+          : `<span class="err">${escapeHtml(data.error || "Erro ao salvar turno.")}</span>`;
+        if (res.ok) await loadWalletSummary();
+      }
+
+      async function downloadWalletCsv(format) {
+        if (financeStorageMode === "local_first") {
+          const lw = await waitForLocalWallet();
+          if (!lw || !activeDriverId) return;
+          const exported = await lw.exportCsv(activeDriverId, format);
+          const blob = new Blob([exported.content], { type: exported.contentType });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = exported.filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          if (window.openrideToast) window.openrideToast("Backup CSV baixado do seu aparelho!", "success");
+          const stats = await lw.getStats(activeDriverId);
+          renderWalletPrivacyBanner(stats);
+          return;
+        }
+        window.location.href = `/api/me/wallet/export?format=${encodeURIComponent(format)}`;
+      }
+
+      async function importWalletCsv() {
+        const fileEl = document.getElementById("walletCsvFile");
+        const msg = document.getElementById("walletCsvMsg");
+        const file = fileEl.files && fileEl.files[0];
+        if (!file) {
+          msg.innerHTML = `<span class="err">Selecione um arquivo .csv primeiro.</span>`;
+          return;
+        }
+        const csvText = await file.text();
+        if (financeStorageMode === "local_first") {
+          const lw = await waitForLocalWallet();
+          if (!lw || !activeDriverId) return;
+          const data = await lw.importCsv(activeDriverId, csvText);
+          fileEl.value = "";
+          msg.innerHTML = `<span class="ok">Importados ${data.importedCount} lançamento(s) localmente neste aparelho (formato: ${escapeHtml(data.detectedFormat)}).</span>`;
+          await loadWalletSummary();
+          return;
+        }
+        const res = await fetch("/api/me/wallet/import", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ csvText }),
+        });
+        const data = await res.json();
+        if (res.ok) {
+          fileEl.value = "";
+          msg.innerHTML = `<span class="ok">Importados ${data.importedCount} lançamento(s) (formato detectado: ${escapeHtml(data.detectedFormat)}).</span>`;
+          await loadWalletSummary();
+        } else {
+          msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Erro ao importar CSV.")}</span>`;
+        }
+      }
+
+      async function createFinanceApiKey() {
+        const label = document.getElementById("finKeyLabel").value.trim() || "Agente Financeiro";
+        const box = document.getElementById("finKeyCreatedBox");
+        const res = await fetch("/api/me/wallet/api-keys", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ label }),
+        });
+        const data = await res.json();
+        if (res.ok) {
+          document.getElementById("finKeyLabel").value = "";
+          box.innerHTML = `<div class="notice-box"><strong>Nova Chave API (copie agora):</strong> <code style="word-break:break-all;">${escapeHtml(data.rawKey)}</code></div>`;
+          await loadWalletConfigAndKeys();
+        } else {
+          box.innerHTML = `<span class="err">${escapeHtml(data.error || "Erro ao gerar chave.")}</span>`;
+        }
+      }
+
+      async function revokeFinanceApiKey(keyId) {
+        const res = await fetch(`/api/me/wallet/api-keys/${encodeURIComponent(keyId)}`, {
+          method: "DELETE",
+          credentials: "same-origin",
+        });
+        if (res.ok) await loadWalletConfigAndKeys();
+      }
+
+      async function issueFinanceA2aToken() {
+        const box = document.getElementById("finKeyCreatedBox");
+        const res = await fetch("/api/me/wallet/a2a-token", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ttlSeconds: 900 }),
+        });
+        const data = await res.json();
+        if (res.ok) {
+          box.innerHTML = `<div class="notice-box"><strong>Bearer JWT A2A Financeiro (15 min · extensão <code>${escapeHtml(data.extensionUri)}</code>):</strong><div style="word-break:break-all;font-family:var(--font-mono);font-size:0.74rem;margin-top:4px;">${escapeHtml(data.token)}</div></div>`;
+        }
+      }
+
+      // =====================================================================
+      // KYC, PEERS, RIDES, ALERTS & ACCOUNT FUNCTIONS
+      // =====================================================================
       function renderKycCard(v, docs, agentActive) {
         const card = document.getElementById("kycCard");
         const pill = document.getElementById("kycStatusPill");
@@ -941,7 +2171,7 @@
       async function sendRealGps(bookingId) {
         const msg = document.getElementById("bookingActionMsg");
         if (!("geolocation" in navigator)) {
-          msg.innerHTML = `<span class="err">Navegador sem suporte a GPS. Use 'Avançar na Rota'.</span>`;
+          msg.innerHTML = `<span class="err">Navegador sem suporte a GPS.</span>`;
           return;
         }
         msg.textContent = "Obtendo GPS do dispositivo...";
@@ -963,7 +2193,7 @@
               : `<span class="err">Falha ao enviar GPS.</span>`;
           },
           () => {
-            msg.innerHTML = `<span class="err">Permissão de GPS negada. Você pode testar clicando em 'Avançar na Rota'.</span>`;
+            msg.innerHTML = `<span class="err">Permissão de GPS negada no navegador.</span>`;
           },
           { enableHighAccuracy: true, timeout: 6000 },
         );
@@ -991,7 +2221,7 @@
           body: JSON.stringify({ lat, lng, speedKmh: 42 }),
         });
         msg.innerHTML = res.ok
-          ? `<span class="ok">Carro avançou para ${Math.round(fraction * 100)}% da rota (visível ao vivo na tela do passageiro)!</span>`
+          ? `<span class="ok">Carro avançou para ${Math.round(fraction * 100)}% da rota (Demo)!</span>`
           : `<span class="err">Falha ao atualizar posição na rota.</span>`;
         await loadDashboard();
       }
@@ -1006,9 +2236,10 @@
         });
         const data = await res.json();
         msg.innerHTML = res.ok
-          ? `<span class="ok">Corrida ${escapeHtml(bookingId)} marcada como CONCLUÍDA (estorno bloqueado por segurança).</span>`
+          ? `<span class="ok">Corrida ${escapeHtml(bookingId)} CONCLUÍDA e creditada na sua Carteira!</span>`
           : `<span class="err">${escapeHtml(data.error || "Falha ao concluir corrida.")}</span>`;
         await loadDashboard();
+        if (res.ok && walletLoadedOnce) await loadWalletSummary();
       }
 
       async function cancelDriverBooking(bookingId) {
@@ -1071,7 +2302,12 @@
           if (ev.phase === "open_request") {
             loadOpenRequests();
             if (ev.data?.status === "OPEN" && "Notification" in window && Notification.permission === "granted") {
-              new Notification("OpenRide — Novo Pedido Aberto!", { body: ev.summary });
+              new Notification(
+                ev.data?.visibility === "direct_only"
+                  ? "⭐ OpenRide — Proposta Direta Exclusiva!"
+                  : "OpenRide — Novo Pedido Aberto!",
+                { body: ev.summary },
+              );
             }
           }
           if (ev.phase === "booking_confirmed" || ev.phase === "rejected") {
@@ -1086,10 +2322,6 @@
       async function enableBrowserNotifications() {
         if (!("Notification" in window)) return;
         await Notification.requestPermission();
-      }
-
-      async function sendAnonymousRoadPing() {
-        await sendBasePositionOnline();
       }
 
       function initDriverGpsMap(baseLoc, agentActive) {
@@ -1110,13 +2342,13 @@
         const msg = document.getElementById("driverGpsMsg");
         if (!agentActive) {
           onlineBtn.disabled = true;
-          baseBtn.disabled = true;
+          if (baseBtn) baseBtn.disabled = true;
           msg.textContent = "Conclua a verificação CNH + EAR acima para habilitar seu GPS ao vivo no mapa.";
         } else {
           onlineBtn.disabled = false;
-          baseBtn.disabled = false;
+          if (baseBtn) baseBtn.disabled = false;
           if (!driverIsOnline) {
-            msg.textContent = "Pronto! Clique em 'Ficar Online (GPS Ao Vivo)' para aparecer no mapa.";
+            msg.textContent = "Pronto! Clique em 'Ficar Online (GPS Ao Vivo)' para iniciar seu turno e aparecer no mapa.";
           }
         }
       }
@@ -1160,6 +2392,9 @@
           return false;
         }
         driverIsOnline = true;
+        if (financeStorageMode === "local_first" && window.OpenRideLocalWallet && activeDriverId) {
+          window.OpenRideLocalWallet.touchLocalGpsSession(activeDriverId, new Date().toISOString()).catch(() => {});
+        }
         lastDriverCoords = { lat, lng, speedKmh, headingDeg, accuracy };
         if (!driverGpsHeartbeatTimer) {
           driverGpsHeartbeatTimer = setInterval(() => {
@@ -1175,7 +2410,7 @@
           }, 30000);
         }
         const onTrip = data.vehicle?.status === "on_trip";
-        const statusLabel = onTrip ? "Online · Em Corrida" : "Online · Livre no Mapa";
+        const statusLabel = onTrip ? "Online · Em Corrida" : "Online · Turno Ativo";
         pill.className = "pill";
         pill.textContent = statusLabel;
         renderDriverGpsMarker(lat, lng, accuracy, statusLabel);
@@ -1202,6 +2437,9 @@
         if (authMode === "cookie") {
           await fetch("/api/me/gps/offline", { method: "POST", credentials: "same-origin" }).catch(() => {});
         }
+        if (financeStorageMode === "local_first" && window.OpenRideLocalWallet && activeDriverId) {
+          await window.OpenRideLocalWallet.closeLocalGpsSession(activeDriverId, new Date().toISOString()).catch(() => {});
+        }
         if (driverGpsLayer) driverGpsLayer.clearLayers();
         const btn = document.getElementById("driverLiveGpsBtn");
         const pill = document.getElementById("driverGpsStatusPill");
@@ -1210,7 +2448,7 @@
         btn.className = "green small";
         pill.className = "pill demo";
         pill.textContent = "Offline";
-        msg.textContent = "Você ficou offline — seu carro foi removido do mapa imediatamente.";
+        msg.textContent = "Você ficou offline — turno salvo na Carteira e carro removido do mapa.";
       }
 
       async function toggleDriverLiveGps() {
@@ -1223,7 +2461,7 @@
         }
 
         if (!("geolocation" in navigator)) {
-          msg.innerHTML = `<span class="err">Navegador sem suporte a GPS. Use 'Usar Posição Base (Teste sem GPS)'.</span>`;
+          msg.innerHTML = `<span class="err">Navegador sem suporte a GPS.</span>`;
           return;
         }
 
@@ -1272,7 +2510,7 @@
               location.protocol !== "https:" && location.hostname !== "127.0.0.1" && location.hostname !== "localhost"
                 ? " No celular fora de localhost, o navegador exige HTTPS."
                 : "";
-            msg.innerHTML = `<span class="err">Permissão de GPS indisponível (${escapeHtml(err.message || "negada")}).${httpsHint} Você pode testar usando 'Usar Posição Base'.</span>`;
+            msg.innerHTML = `<span class="err">Permissão de GPS indisponível (${escapeHtml(err.message || "negada")}).${httpsHint}</span>`;
           },
           { enableHighAccuracy: true, maximumAge: 3000, timeout: 10000 },
         );
@@ -1286,13 +2524,6 @@
           const btn = document.getElementById("driverLiveGpsBtn");
           btn.textContent = "⏹ Ficar Offline";
           btn.className = "danger small";
-          const list = document.getElementById("liveAlertsList");
-          const item = document.createElement("div");
-          item.className = "slot";
-          const city = currentPolicy?.serviceArea?.city || "sua região";
-          item.innerHTML = `<div><span class="tag-ok">[gps]</span> Posição online publicada no mapa em ${escapeHtml(city)} (H3 res-9).</div>`;
-          if (list.textContent === "Aguardando eventos...") list.textContent = "";
-          list.prepend(item);
         }
       }
 
@@ -1402,7 +2633,7 @@
         if (res.ok) {
           document.getElementById("pixKeyInput").value = "";
           document.getElementById("pixApiTokenInput").value = "";
-          msg.innerHTML = `<span class="ok">${data.hasPixKeyConfigured ? "Chave Pix salva com segurança no banco privado!" : "Chave Pix removida."}</span>`;
+          msg.innerHTML = `<span class="ok">${data.hasPixKeyConfigured ? "Chave Pix salva e cifrada com segurança!" : "Chave Pix removida."}</span>`;
           if (window.openrideToast) window.openrideToast("Chave Pix atualizada!", "success");
           await loadDashboard();
         } else {
@@ -1439,7 +2670,7 @@
         });
         const data = await res.json();
         document.getElementById("policyMsg").innerHTML = res.ok
-          ? `<span class="ok">Política econômica e de cancelamento salva em disco e aplicada ao agente A2A!</span>`
+          ? `<span class="ok">Política econômica e de cancelamento salva e aplicada ao agente A2A!</span>`
           : `<span class="err">${escapeHtml(data.error || "Erro ao salvar política.")}</span>`;
         if (res.ok && window.openrideToast) window.openrideToast("Política do agente salva!", "success");
       }
@@ -1498,15 +2729,9 @@
         if (enabledCheck) enabledCheck.checked = Boolean(prefs.whatsappAlertsEnabled);
         if (fromBaseCheck) fromBaseCheck.checked = prefs.alertFromBaseWhenOffline !== false;
         if (emailPill) {
-          if (emailProvider === "resend") {
+          if (emailProvider === "resend" || emailProvider === "brevo" || emailProvider === "smtp") {
             emailPill.className = "pill";
-            emailPill.textContent = "E-mail Ativo (Resend)";
-          } else if (emailProvider === "brevo") {
-            emailPill.className = "pill";
-            emailPill.textContent = "E-mail Ativo (Brevo)";
-          } else if (emailProvider === "smtp") {
-            emailPill.className = "pill";
-            emailPill.textContent = "E-mail Ativo (SMTP)";
+            emailPill.textContent = `E-mail Ativo (${emailProvider.toUpperCase()})`;
           } else {
             emailPill.className = "pill demo";
             emailPill.textContent = "E-mail aguardando .env no servidor";
@@ -1546,11 +2771,7 @@
         const data = await res.json();
         if (res.ok && data.prefs) {
           renderWhatsAppAlertPrefs(data.prefs, data.whatsappProvider, data.emailProvider);
-          const channels = [];
-          if (data.prefs.emailAlertsEnabled) channels.push(`E-mail (${data.prefs.alertEmailMasked || "ativo"})`);
-          if (data.prefs.whatsappAlertsEnabled) channels.push(`WhatsApp (${data.prefs.whatsappMasked || "ativo"})`);
-          const summary = channels.length > 0 ? ` · ativos: ${channels.join(" + ")}` : " · alertas pausados";
-          msg.innerHTML = `<span class="ok">Preferências salvas! Raio de ${escapeHtml(data.prefs.alertRadiusKm)} km${escapeHtml(summary)}.</span>`;
+          msg.innerHTML = `<span class="ok">Preferências salvas! Raio de ${escapeHtml(data.prefs.alertRadiusKm)} km.</span>`;
           if (window.openrideToast) window.openrideToast("Preferências de alerta salvas!", "success");
           await loadOpenRequests();
         } else {
@@ -1570,7 +2791,7 @@
         });
         const data = await res.json();
         msg.innerHTML = res.ok
-          ? `<span class="ok">E-mail de teste enviado via ${escapeHtml(data.provider)}! Confira sua caixa de entrada (e spam).</span>`
+          ? `<span class="ok">E-mail de teste enviado via ${escapeHtml(data.provider)}!</span>`
           : `<span class="err">${escapeHtml(data.error || "Não foi possível enviar e-mail de teste.")}</span>`;
       }
 
@@ -1586,7 +2807,7 @@
         });
         const data = await res.json();
         msg.innerHTML = res.ok
-          ? `<span class="ok">Mensagem de teste enviada via ${escapeHtml(data.provider)}! Confira seu WhatsApp.</span>`
+          ? `<span class="ok">Mensagem de teste enviada via ${escapeHtml(data.provider)}!</span>`
           : `<span class="err">${escapeHtml(data.error || "Não foi possível enviar teste.")}</span>`;
       }
 
@@ -1602,8 +2823,8 @@
           const items = data.openRequests || [];
           if (items.length === 0) {
             list.innerHTML = highlightedReqId
-              ? "Nenhum pedido aberto no momento (o pedido do link pode já ter sido aceito por outro motorista)."
-              : "Nenhum pedido aberto no momento.";
+              ? "Nenhum pedido aberto no momento (o pedido do link pode já ter sido fechado)."
+              : "Nenhum pedido aberto ou proposta direta no momento.";
             return;
           }
           const anchorSourceLabels = {
@@ -1613,10 +2834,14 @@
           };
           list.innerHTML = items
             .map((r) => {
+              const isDirect = r.visibility === "direct_only";
               const minBrl = (r.minPriceCents / 100).toFixed(2);
               const maxBrl = (r.maxPriceCents / 100).toFixed(2);
               const floorBrl = (r.driverMinFloorCents / 100).toFixed(2).replace(".", ",");
               const anchorDesc = anchorSourceLabels[r.anchorSource] || "sua posição";
+              const directPill = isDirect
+                ? `<span class="or-direct-badge">⭐ Proposta Direta Exclusiva</span>`
+                : "";
               const radiusPill = r.withinAlertRadius
                 ? `<span class="pill" style="font-size:0.72rem;">✓ No seu raio (${r.deadheadKm.toFixed(1).replace(".", ",")} km de ${escapeHtml(anchorDesc)})</span>`
                 : `<span class="pill demo" style="font-size:0.72rem;">${r.deadheadKm.toFixed(1).replace(".", ",")} km de ${escapeHtml(anchorDesc)}</span>`;
@@ -1630,6 +2855,11 @@
               const isHighlighted = highlightedReqId && r.requestId === highlightedReqId;
               const highlightStyle = isHighlighted
                 ? "border:2px solid var(--green);box-shadow:0 0 0 3px rgba(52,211,153,0.22);"
+                : isDirect
+                  ? "border:1.5px solid rgba(245,158,11,0.6);"
+                  : "";
+              const declineBtn = isDirect
+                ? `<button type="button" class="danger small" onclick="declineDirectRequest('${reqIdEsc}')">Recusar Proposta</button>`
                 : "";
               return `
                 <div class="slot" id="openReq-${reqIdEsc}" style="flex-direction:column;align-items:stretch;gap:8px;${highlightStyle}">
@@ -1637,12 +2867,13 @@
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                       <strong>${escapeHtml(r.pickup.zoneLabel)} → ${escapeHtml(r.dropoff.zoneLabel)}</strong>
                       <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                        ${directPill}
                         ${radiusPill}
                         <span class="pill">R$ ${escapeHtml(minBrl.replace(".", ","))} – R$ ${escapeHtml(maxBrl.replace(".", ","))}</span>
                       </div>
                     </div>
                     <div class="muted" style="font-size:0.82rem;margin-top:3px;">
-                      Passageiro: <strong>${escapeHtml(r.passengerName)}</strong> · ${r.estimatedDistanceKm.toFixed(2).replace(".", ",")} km · ~${r.estimatedDurationMin} min · ${escapeHtml(new Date(r.scheduledAtIso).toLocaleString("pt-BR"))}
+                      Passageiro: <strong>${escapeHtml(r.passengerName)}</strong> · ${r.estimatedDistanceKm.toFixed(2).replace(".", ",")} km · ~${r.estimatedDurationMin} min · ${escapeHtml(formatLocalPtBr(r.scheduledAtIso))}
                     </div>
                     ${r.notes ? `<div class="muted" style="font-size:0.81rem;margin-top:2px;">Obs.: ${escapeHtml(r.notes)}</div>` : ""}
                     ${marginBadge}
@@ -1651,7 +2882,8 @@
                   <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
                     <label for="acceptFare-${reqIdEsc}" style="margin:0;font-size:0.82rem;">Aceitar por (R$):</label>
                     <input id="acceptFare-${reqIdEsc}" type="number" step="0.50" min="${minBrl}" max="${maxBrl}" value="${maxBrl}" style="width:120px;margin:0;" />
-                    <button type="button" class="green small" onclick="acceptOpenRequest('${reqIdEsc}')">Aceitar Corrida Primeiro</button>
+                    <button type="button" class="green small" onclick="acceptOpenRequest('${reqIdEsc}')">${isDirect ? "Aceitar Proposta Direta" : "Aceitar Corrida Primeiro"}</button>
+                    ${declineBtn}
                   </div>
                 </div>
               `;
@@ -1674,7 +2906,7 @@
           msg.innerHTML = `<span class="err">Informe um valor válido dentro da faixa.</span>`;
           return;
         }
-        msg.textContent = "Confirmando corrida avulsa...";
+        msg.textContent = "Confirmando corrida...";
         const res = await fetch(`/api/me/open-requests/${encodeURIComponent(requestId)}/accept`, {
           method: "POST",
           credentials: "same-origin",
@@ -1697,6 +2929,21 @@
           msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível aceitar este pedido.")}</span>`;
           await loadOpenRequests();
         }
+      }
+
+      async function declineDirectRequest(requestId) {
+        const msg = document.getElementById("openRequestsMsg");
+        const res = await fetch(`/api/me/open-requests/${encodeURIComponent(requestId)}/decline`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reason: "Indisponível para este horário/valor no momento." }),
+        });
+        const data = await res.json();
+        msg.innerHTML = res.ok
+          ? `<span class="ok">Proposta direta recusada. O passageiro foi avisado e pode abrir o pedido para outros motoristas da região.</span>`
+          : `<span class="err">${escapeHtml(data.error || "Erro ao recusar proposta.")}</span>`;
+        await loadOpenRequests();
       }
 
       async function unblockWindow(slotId) {
@@ -1777,6 +3024,10 @@
       }
 
       async function bootstrap() {
+        const tabParam = new URLSearchParams(location.search).get("tab") || location.hash.replace("#", "");
+        if (["operacao", "carteira", "rede", "conta"].includes(tabParam)) {
+          activeTab = tabParam;
+        }
         const meRes = await fetch("/api/auth/me", { credentials: "same-origin" });
         const me = await meRes.json();
         if (meRes.ok && me.authenticated) {

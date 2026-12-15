@@ -1,7 +1,9 @@
 import { z } from "zod";
 
 export const OPENRIDE_PROTOCOL_VERSION = "0.1.0" as const;
+export const OPENRIDE_APP_VERSION = "0.9.0" as const;
 export const OPENRIDE_EXTENSION_URI = "https://openride.dev/ext/mobility/v1" as const;
+export const OPENRIDE_FINANCE_EXTENSION_URI = "https://openride.dev/ext/driver-finance/v1" as const;
 
 export const GeoPointSchema = z.object({
   lat: z.number().min(-90).max(90),
@@ -194,12 +196,80 @@ export const RideCancelCommandSchema = z.object({
 });
 export type RideCancelCommand = z.infer<typeof RideCancelCommandSchema>;
 
+export const FinancePeriodKindSchema = z.enum([
+  "day",
+  "week",
+  "month",
+  "year",
+  "by_year",
+  "all",
+  "custom",
+]);
+export type FinancePeriodKind = z.infer<typeof FinancePeriodKindSchema>;
+
+export const DriverFinanceSummaryQuerySchema = z.object({
+  kind: z.literal("openride.finance.summary"),
+  requestId: z.string().min(2).max(128).default("fin_req"),
+  period: FinancePeriodKindSchema.default("month"),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  timezone: z.string().min(2).max(64).optional(),
+});
+export type DriverFinanceSummaryQuery = z.infer<typeof DriverFinanceSummaryQuerySchema>;
+
+export const DriverFinanceAnalystContextQuerySchema = z.object({
+  kind: z.literal("openride.finance.analyst_context"),
+  requestId: z.string().min(2).max(128).default("fin_analyst"),
+  period: FinancePeriodKindSchema.default("month"),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  timezone: z.string().min(2).max(64).optional(),
+});
+export type DriverFinanceAnalystContextQuery = z.infer<
+  typeof DriverFinanceAnalystContextQuerySchema
+>;
+
+export const DriverFinanceRecordEntryActionSchema = z.object({
+  kind: z.literal("openride.finance.record_entry"),
+  requestId: z.string().min(2).max(128).default("fin_record"),
+  entryType: z.enum([
+    "revenue",
+    "expense",
+    "deposit",
+    "waiver",
+    "partner_in",
+    "partner_out",
+  ]),
+  category: z.string().min(2).max(64),
+  amountCents: z.number().int().min(0),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  description: z.string().max(240).optional(),
+  odometerKm: z.number().min(0).max(5_000_000).optional(),
+  liters: z.number().min(0).max(1000).optional(),
+  periodStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  periodEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  sourceRef: z.string().max(128).optional(),
+});
+export type DriverFinanceRecordEntryAction = z.infer<typeof DriverFinanceRecordEntryActionSchema>;
+
+export const DriverFinanceCpkCheckQuerySchema = z.object({
+  kind: z.literal("openride.finance.cpk_check"),
+  requestId: z.string().min(2).max(128).default("fin_cpk"),
+});
+export type DriverFinanceCpkCheckQuery = z.infer<typeof DriverFinanceCpkCheckQuerySchema>;
+
 export const OpenRideActionSchema = z.discriminatedUnion("kind", [
   RideQuoteRequestSchema,
   RideHandoffRequestSchema,
   RideCounterOfferSchema,
   RideConfirmCommandSchema,
   RideCancelCommandSchema,
+  DriverFinanceSummaryQuerySchema,
+  DriverFinanceAnalystContextQuerySchema,
+  DriverFinanceRecordEntryActionSchema,
+  DriverFinanceCpkCheckQuerySchema,
 ]);
 export type OpenRideAction = z.infer<typeof OpenRideActionSchema>;
 
@@ -261,6 +331,7 @@ export const RejectionCodeSchema = z.enum([
   "RIDE_ALREADY_ENDED",
   "DRIVER_NOT_VERIFIED",
   "DRIVER_CNH_EXPIRED",
+  "UNAUTHORIZED_FINANCE_ACCESS",
   "INVALID_ACTION",
 ]);
 export type RejectionCode = z.infer<typeof RejectionCodeSchema>;
@@ -353,10 +424,27 @@ export const RideCancellationReceiptSchema = z.object({
 });
 export type RideCancellationReceipt = z.infer<typeof RideCancellationReceiptSchema>;
 
+export const DriverFinanceResponseSchema = z.object({
+  kind: z.literal("openride.finance.response"),
+  requestId: z.string().min(1).max(128),
+  driverId: z.string().min(2).max(64),
+  action: z.enum([
+    "openride.finance.summary",
+    "openride.finance.analyst_context",
+    "openride.finance.record_entry",
+    "openride.finance.cpk_check",
+  ]),
+  generatedAtIso: z.string().datetime({ offset: true }),
+  llmTokensUsed: z.literal(0),
+  payload: z.record(z.string(), z.unknown()),
+});
+export type DriverFinanceResponse = z.infer<typeof DriverFinanceResponseSchema>;
+
 export const OpenRideResponseSchema = z.discriminatedUnion("kind", [
   RideQuoteOfferSchema,
   RideRejectionSchema,
   RideBookingReceiptSchema,
   RideCancellationReceiptSchema,
+  DriverFinanceResponseSchema,
 ]);
 export type OpenRideResponse = z.infer<typeof OpenRideResponseSchema>;

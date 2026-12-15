@@ -13,6 +13,11 @@ import {
   evaluatePolicyForRequest,
   validateProposedOffer,
   verifyPaymentMandate,
+  type DriverFinanceAnalystContextQuery,
+  type DriverFinanceCpkCheckQuery,
+  type DriverFinanceRecordEntryAction,
+  type DriverFinanceResponse,
+  type DriverFinanceSummaryQuery,
   type DriverPolicy,
   type LlmNegotiationPort,
   type MandateVerificationSummary,
@@ -48,6 +53,17 @@ interface StoredQuote {
   referralCreditCents: number;
 }
 
+export type DriverFinanceAction =
+  | DriverFinanceSummaryQuery
+  | DriverFinanceAnalystContextQuery
+  | DriverFinanceRecordEntryAction
+  | DriverFinanceCpkCheckQuery;
+
+export type DriverFinanceActionHandler = (
+  action: DriverFinanceAction,
+  actor: { agentId: string; scopes: string[] },
+) => Promise<Record<string, unknown>> | Record<string, unknown>;
+
 export interface DriverAgentExecutorOptions {
   policy: DriverPolicy;
   getPublicUrl: () => string;
@@ -57,6 +73,8 @@ export interface DriverAgentExecutorOptions {
   llmNegotiationPort: LlmNegotiationPort;
   handoffCoordinator: HandoffCoordinator;
   requirePeerAuthForHandoff: boolean;
+  /** Private authenticated A2A finance handler (never exposed on public AgentCard) */
+  financeActionHandler?: DriverFinanceActionHandler;
   onTrace?: (event: AgentTraceEvent) => void;
 }
 
@@ -239,7 +257,139 @@ export class DriverAgentExecutor implements AgentExecutor {
       case "openride.cancel_booking":
         await this.handleCancelBooking(action, ctx, eventBus);
         return;
+      case "openride.finance.summary":
+      case "openride.finance.analyst_context":
+      case "openride.finance.record_entry":
+      case "openride.finance.cpk_check":
+        await this.handleFinanceAction(action, ctx, eventBus);
+        return;
     }
+  }
+
+  private async handleFinanceAction(
+    action: DriverFinanceAction,
+    ctx: RequestContext,
+    eventBus: ExecutionEventBus,
+  ): Promise<void> {
+    const user = ctx.context.user as
+      | { isAuthenticated?: boolean; userName?: string; scopes?: string[] }
+      | undefined;
+
+    if (!user?.isAuthenticated) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: action.requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "UNAUTHORIZED_FINANCE_ACCESS",
+        reason: "Acesso financeiro A2A exige Bearer JWT autenticado do motorista.",
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
+    const scopes = Array.isArray(user.scopes) ? user.scopes : [];
+    const requiredScope =
+      action.kind === "openride.finance.record_entry"
+        ? "openride:finance:write"
+        : "openride:finance:read";
+    const hasScope =
+      scopes.includes(requiredScope) ||
+      scopes.includes("openride:finance:*") ||
+      (requiredScope === "openride:finance:read" && scopes.includes("openride:finance:write"));
+
+    const isOwner = user.userName === this.opts.policy.driverId || scopes.includes("openride:finance:delegate");
+    if (!hasScope || !isOwner) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: action.requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "UNAUTHORIZED_FINANCE_ACCESS",
+        reason: `Escopo '${requiredScope}' ou propriedade da conta do motorista não autorizada.`,
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
+    if (!this.opts.financeActionHandler) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: action.requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "INVALID_ACTION",
+        reason: "Módulo financeiro A2A não habilitado neste agente.",
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
+    let payload: Record<string, unknown>;
+    try {
+      payload = await this.opts.financeActionHandler(action, {
+        agentId: user.userName ?? this.opts.policy.driverId,
+        scopes,
+      });
+    } catch (err) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: action.requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "UNAUTHORIZED_FINANCE_ACCESS",
+        reason:
+          err instanceof Error
+            ? err.message
+            : "Acesso financeiro A2A indisponível no modo atual.",
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
+    const response: DriverFinanceResponse = {
+      kind: "openride.finance.response",
+      requestId: action.requestId,
+      driverId: this.opts.policy.driverId,
+      action: action.kind,
+      generatedAtIso: new Date().toISOString(),
+      llmTokensUsed: 0,
+      payload,
+    };
+
+    eventBus.publish(
+      AgentEvent.artifactUpdate({
+        taskId: ctx.taskId,
+        contextId: ctx.contextId,
+        artifact: createOpenRideArtifact(
+          "openride-finance-response",
+          `Finance ${action.kind} (${this.opts.policy.driverId})`,
+          response,
+        ),
+        append: false,
+        lastChunk: true,
+        metadata: undefined,
+      }),
+    );
+
+    eventBus.publish(
+      AgentEvent.statusUpdate({
+        taskId: ctx.taskId,
+        contextId: ctx.contextId,
+        status: {
+          state: TaskState.TASK_STATE_COMPLETED,
+          message: createOpenRideMessage({
+            role: Role.ROLE_AGENT,
+            data: response,
+            textSummary: `Finance ${action.kind} completed for ${this.opts.policy.driverId} (0 LLM tokens).`,
+            contextId: ctx.contextId,
+            taskId: ctx.taskId,
+          }),
+          timestamp: new Date().toISOString(),
+        },
+        metadata: undefined,
+      }),
+    );
   }
 
   async cancelTask(taskId: string, eventBus: ExecutionEventBus): Promise<void> {
@@ -813,6 +963,43 @@ export class DriverAgentExecutor implements AgentExecutor {
       method: cmd.paymentMethod,
     });
 
+    const confirmedAtIso = new Date().toISOString();
+    const totalKmForCost = stored.route.tripKm + stored.route.deadheadKm;
+    const operatingCostCents = Math.round(
+      totalKmForCost * this.opts.policy.operatingCostPerKmCents,
+    );
+
+    // BUG-02 fix: ALWAYS persist booking_settlements and initial live tracking on A2A confirmation
+    this.opts.ledger.upsertBookingSettlement({
+      bookingId: finalBookingId,
+      driverId: this.opts.policy.driverId,
+      passengerId: cmd.passengerId,
+      paymentMethod: settlement.method,
+      paymentStatus: settlement.status,
+      referenceCode: settlement.referenceCode,
+      grossFareCents: stored.offer.fareCents,
+      bookedAtIso: confirmedAtIso,
+      tripKm: Number(stored.route.tripKm.toFixed(2)),
+      deadheadKm: Number(stored.route.deadheadKm.toFixed(2)),
+      estimatedDurationMin: stored.offer.estimatedDurationMin,
+      operatingCostCents,
+      referralCreditCents: stored.referralCreditCents,
+      viaHandoffFromDriverId: stored.offer.viaHandoffFromDriverId,
+    });
+
+    this.opts.ledger.upsertBookingTracking({
+      bookingId: finalBookingId,
+      driverId: this.opts.policy.driverId,
+      liveStatus: "CONFIRMED",
+      pickupLat: stored.request.pickup.lat,
+      pickupLng: stored.request.pickup.lng,
+      pickupLabel: stored.request.pickup.zoneLabel,
+      dropoffLat: stored.request.dropoff.lat,
+      dropoffLng: stored.request.dropoff.lng,
+      dropoffLabel: stored.request.dropoff.zoneLabel,
+      updatedAtIso: confirmedAtIso,
+    });
+
     const receipt: RideBookingReceipt = {
       kind: "openride.booking_receipt",
       bookingId: finalBookingId,
@@ -830,7 +1017,7 @@ export class DriverAgentExecutor implements AgentExecutor {
       fareBrl: stored.offer.fareBrl,
       paymentSettlement: settlement,
       mandateVerification,
-      confirmedAtIso: new Date().toISOString(),
+      confirmedAtIso,
     };
 
     this.receiptsByIdempotency.set(cmd.idempotencyKey, receipt);

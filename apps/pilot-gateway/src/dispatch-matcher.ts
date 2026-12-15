@@ -158,23 +158,32 @@ export function resolveDriverDispatchAnchor(input: DriverAnchorInput): DispatchA
 }
 
 export function matchDriversForOpenRide(
-  request: Pick<OpenRideRequestPublic, "pickup" | "scheduledAtIso">,
+  request: Pick<OpenRideRequestPublic, "pickup" | "scheduledAtIso"> & {
+    visibility?: "open" | "direct_only";
+    targetDriverId?: string;
+  },
   candidates: DriverDispatchCandidate[],
   options: { nowMs?: number; maxRecipients?: number } = {},
 ): MatchedDriverAlert[] {
   const nowMs = options.nowMs ?? Date.now();
   const maxRecipients = options.maxRecipients ?? 15;
   const reqScheduledMs = Date.parse(request.scheduledAtIso);
+  const isDirectOnly = request.visibility === "direct_only" && Boolean(request.targetDriverId);
 
   const matched: MatchedDriverAlert[] = [];
 
   for (const c of candidates) {
+    if (isDirectOnly && c.driverId !== request.targetDriverId) {
+      continue;
+    }
+
     const hasWhatsApp = Boolean(c.whatsappE164 && c.whatsappAlertsEnabled !== false);
     const hasEmail = Boolean(c.alertEmail && c.emailAlertsEnabled);
     if (!hasWhatsApp && !hasEmail) continue;
 
-    // Anti-spam cooldown per driver
+    // Anti-spam cooldown per driver (skip cooldown check for direct personal proposals so client isn't ignored)
     if (
+      !isDirectOnly &&
       c.lastAlertSentMs !== null &&
       c.minAlertCooldownSec > 0 &&
       nowMs - c.lastAlertSentMs < c.minAlertCooldownSec * 1000
@@ -182,11 +191,21 @@ export function matchDriversForOpenRide(
       continue;
     }
 
-    const anchor = resolveDriverDispatchAnchor({ ...c.anchorInput, nowMs });
+    const anchor =
+      resolveDriverDispatchAnchor({ ...c.anchorInput, nowMs }) ??
+      (isDirectOnly
+        ? {
+            lat: c.anchorInput.baseLocation.lat,
+            lng: c.anchorInput.baseLocation.lng,
+            source: "base_location" as const,
+            label: c.anchorInput.baseLocation.zoneLabel || "sua região base",
+          }
+        : null);
     if (!anchor) continue;
 
     // If chaining after an active ride with known end time, skip rides starting >20 min before current ride ends
     if (
+      !isDirectOnly &&
       anchor.source === "active_ride_dropoff" &&
       c.anchorInput.activeRide?.estimatedEndAtIso &&
       Number.isFinite(reqScheduledMs)
@@ -198,7 +217,7 @@ export function matchDriversForOpenRide(
     }
 
     const distanceKm = Number(haversineDistanceKm(anchor, request.pickup).toFixed(2));
-    if (distanceKm > c.alertRadiusKm) continue;
+    if (!isDirectOnly && distanceKm > c.alertRadiusKm) continue;
 
     matched.push({
       driverId: c.driverId,
@@ -291,8 +310,13 @@ export function formatOpenRideAlertMessage(
     minute: "2-digit",
   });
 
+  const headerLine =
+    request.visibility === "direct_only"
+      ? "⭐ *Proposta Direta Exclusiva para você no OpenRide (0% taxa)*"
+      : "🚗 *Nova viagem avulsa no OpenRide (0% taxa)*";
+
   return [
-    "🚗 *Nova viagem avulsa no OpenRide (0% taxa)*",
+    headerLine,
     `📍 *Distância até o embarque:* ${anchorLine}`,
     `🟢 *Origem:* ${request.pickup.zoneLabel}`,
     `🏁 *Destino:* ${request.dropoff.zoneLabel}`,

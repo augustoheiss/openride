@@ -14,6 +14,7 @@ export class SlidingWindowRateLimiter {
   constructor(
     private readonly maxFailures: number = 5,
     private readonly windowMs: number = 15 * 60_000,
+    private readonly maxKeys: number = 10_000,
   ) {}
 
   private prune(key: string, nowMs: number): number[] {
@@ -22,9 +23,33 @@ export class SlidingWindowRateLimiter {
     if (list.length === 0) {
       this.attempts.delete(key);
     } else {
+      // Refresh LRU insertion order
+      this.attempts.delete(key);
       this.attempts.set(key, list);
     }
     return list;
+  }
+
+  private enforceCapacity(nowMs: number): void {
+    if (this.attempts.size < this.maxKeys) return;
+    const cutoff = nowMs - this.windowMs;
+    for (const [k, timestamps] of this.attempts.entries()) {
+      const fresh = timestamps.filter((ts) => ts > cutoff);
+      if (fresh.length === 0) {
+        this.attempts.delete(k);
+      } else {
+        this.attempts.set(k, fresh);
+      }
+    }
+    while (this.attempts.size >= this.maxKeys) {
+      const oldestKey = this.attempts.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.attempts.delete(oldestKey);
+    }
+  }
+
+  get trackedKeysCount(): number {
+    return this.attempts.size;
   }
 
   check(key: string, nowMs: number = Date.now()): RateLimitCheckResult {
@@ -42,6 +67,9 @@ export class SlidingWindowRateLimiter {
   }
 
   recordFailure(key: string, nowMs: number = Date.now()): RateLimitCheckResult {
+    if (!this.attempts.has(key)) {
+      this.enforceCapacity(nowMs);
+    }
     const list = this.prune(key, nowMs);
     list.push(nowMs);
     this.attempts.set(key, list);

@@ -3,7 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-export type OpenRideRequestStatus = "OPEN" | "CLAIMED" | "CANCELLED" | "EXPIRED";
+export type OpenRideRequestStatus = "OPEN" | "CLAIMED" | "DECLINED" | "CANCELLED" | "EXPIRED";
+
+export type OpenRideVisibility = "open" | "direct_only";
 
 export type AlertDeliveryChannel = "whatsapp" | "email";
 
@@ -40,6 +42,10 @@ export interface OpenRideRequestPublic {
   minPriceCents: number;
   maxPriceCents: number;
   notes?: string;
+  visibility?: OpenRideVisibility;
+  targetDriverId?: string;
+  targetDriverDisplayName?: string;
+  declinedReason?: string;
   status: OpenRideRequestStatus;
   claimedByDriverId?: string;
   claimedByDisplayName?: string;
@@ -63,6 +69,9 @@ export interface CreateOpenRideRequestInput {
   minPriceCents: number;
   maxPriceCents: number;
   notes?: string;
+  visibility?: OpenRideVisibility;
+  targetDriverId?: string;
+  targetDriverDisplayName?: string;
 }
 
 export type CreateOpenRideRequestResult =
@@ -73,7 +82,23 @@ export type BeginOpenClaimResult =
   | { ok: true; request: OpenRideRequestPublic; passengerContact?: string }
   | {
       ok: false;
-      code: "NOT_FOUND" | "ALREADY_CLOSED" | "PRICE_OUT_OF_RANGE";
+      code: "NOT_FOUND" | "ALREADY_CLOSED" | "PRICE_OUT_OF_RANGE" | "FORBIDDEN_DIRECT_TARGET";
+      reason: string;
+    };
+
+export type DeclineDirectRequestResult =
+  | { ok: true; request: OpenRideRequestPublic }
+  | {
+      ok: false;
+      code: "NOT_FOUND" | "FORBIDDEN_DIRECT_TARGET" | "ALREADY_CLOSED";
+      reason: string;
+    };
+
+export type PromoteOpenRequestResult =
+  | { ok: true; request: OpenRideRequestPublic }
+  | {
+      ok: false;
+      code: "NOT_FOUND" | "UNAUTHORIZED" | "ALREADY_OPEN" | "ALREADY_CLOSED";
       reason: string;
     };
 
@@ -104,6 +129,10 @@ interface OpenRequestRow {
   min_price_cents: number;
   max_price_cents: number;
   notes: string | null;
+  visibility: OpenRideVisibility | null;
+  target_driver_id: string | null;
+  target_driver_display_name: string | null;
+  declined_reason: string | null;
   status: OpenRideRequestStatus;
   claimed_by_driver_id: string | null;
   claimed_by_display_name: string | null;
@@ -184,6 +213,10 @@ function rowToPublic(row: OpenRequestRow): OpenRideRequestPublic {
     minPriceCents: row.min_price_cents,
     maxPriceCents: row.max_price_cents,
     notes: row.notes ?? undefined,
+    visibility: row.visibility === "direct_only" ? "direct_only" : "open",
+    targetDriverId: row.target_driver_id ?? undefined,
+    targetDriverDisplayName: row.target_driver_display_name ?? undefined,
+    declinedReason: row.declined_reason ?? undefined,
     status: row.status,
     claimedByDriverId: row.claimed_by_driver_id ?? undefined,
     claimedByDisplayName: row.claimed_by_display_name ?? undefined,
@@ -228,7 +261,11 @@ export class OpenRideBoardService {
         min_price_cents INTEGER NOT NULL,
         max_price_cents INTEGER NOT NULL,
         notes TEXT,
-        status TEXT NOT NULL CHECK(status IN ('OPEN', 'CLAIMED', 'CANCELLED', 'EXPIRED')),
+        visibility TEXT NOT NULL DEFAULT 'open' CHECK(visibility IN ('open', 'direct_only')),
+        target_driver_id TEXT,
+        target_driver_display_name TEXT,
+        declined_reason TEXT,
+        status TEXT NOT NULL CHECK(status IN ('OPEN', 'CLAIMED', 'DECLINED', 'CANCELLED', 'EXPIRED')),
         claimed_by_driver_id TEXT,
         claimed_by_display_name TEXT,
         claimed_fare_cents INTEGER,
@@ -245,6 +282,8 @@ export class OpenRideBoardService {
         ON open_ride_requests (passenger_id, status);
       CREATE INDEX IF NOT EXISTS idx_open_requests_driver_booking
         ON open_ride_requests (claimed_by_driver_id, booking_id);
+      CREATE INDEX IF NOT EXISTS idx_open_requests_target_driver
+        ON open_ride_requests (target_driver_id, status);
 
       CREATE TABLE IF NOT EXISTS open_request_alert_log (
         request_id TEXT NOT NULL,
@@ -263,6 +302,77 @@ export class OpenRideBoardService {
       CREATE INDEX IF NOT EXISTS idx_open_alert_log_driver_sent
         ON open_request_alert_log (driver_id, sent_at_iso);
     `);
+
+    // Wave 9.2 idempotent migration: upgrade pre-Wave-9 open_ride_requests to support direct_only + DECLINED
+    const reqTableSql = this.db
+      .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'open_ride_requests'`)
+      .get() as { sql?: string } | undefined;
+    if (reqTableSql?.sql && !reqTableSql.sql.includes("'DECLINED'")) {
+      this.withImmediateTx(() => {
+        this.db.exec(`
+          CREATE TABLE open_ride_requests_v9 (
+            request_id TEXT PRIMARY KEY,
+            passenger_id TEXT NOT NULL,
+            passenger_name TEXT NOT NULL,
+            passenger_contact_enc TEXT,
+            passenger_token_hash TEXT NOT NULL,
+            pickup_lat REAL NOT NULL,
+            pickup_lng REAL NOT NULL,
+            pickup_label TEXT NOT NULL,
+            dropoff_lat REAL NOT NULL,
+            dropoff_lng REAL NOT NULL,
+            dropoff_label TEXT NOT NULL,
+            estimated_distance_km REAL NOT NULL,
+            estimated_duration_min INTEGER NOT NULL,
+            scheduled_at_iso TEXT NOT NULL,
+            estimated_end_at_iso TEXT NOT NULL,
+            min_price_cents INTEGER NOT NULL,
+            max_price_cents INTEGER NOT NULL,
+            notes TEXT,
+            visibility TEXT NOT NULL DEFAULT 'open' CHECK(visibility IN ('open', 'direct_only')),
+            target_driver_id TEXT,
+            target_driver_display_name TEXT,
+            declined_reason TEXT,
+            status TEXT NOT NULL CHECK(status IN ('OPEN', 'CLAIMED', 'DECLINED', 'CANCELLED', 'EXPIRED')),
+            claimed_by_driver_id TEXT,
+            claimed_by_display_name TEXT,
+            claimed_fare_cents INTEGER,
+            booking_id TEXT,
+            claimed_payload_json TEXT,
+            created_at_iso TEXT NOT NULL,
+            expires_at_iso TEXT NOT NULL,
+            updated_at_iso TEXT NOT NULL
+          );
+          INSERT INTO open_ride_requests_v9 (
+            request_id, passenger_id, passenger_name, passenger_contact_enc, passenger_token_hash,
+            pickup_lat, pickup_lng, pickup_label, dropoff_lat, dropoff_lng, dropoff_label,
+            estimated_distance_km, estimated_duration_min, scheduled_at_iso, estimated_end_at_iso,
+            min_price_cents, max_price_cents, notes, visibility, target_driver_id,
+            target_driver_display_name, declined_reason, status,
+            claimed_by_driver_id, claimed_by_display_name, claimed_fare_cents, booking_id,
+            claimed_payload_json, created_at_iso, expires_at_iso, updated_at_iso
+          )
+          SELECT
+            request_id, passenger_id, passenger_name, passenger_contact_enc, passenger_token_hash,
+            pickup_lat, pickup_lng, pickup_label, dropoff_lat, dropoff_lng, dropoff_label,
+            estimated_distance_km, estimated_duration_min, scheduled_at_iso, estimated_end_at_iso,
+            min_price_cents, max_price_cents, notes, 'open', NULL, NULL, NULL, status,
+            claimed_by_driver_id, claimed_by_display_name, claimed_fare_cents, booking_id,
+            claimed_payload_json, created_at_iso, expires_at_iso, updated_at_iso
+          FROM open_ride_requests;
+          DROP TABLE open_ride_requests;
+          ALTER TABLE open_ride_requests_v9 RENAME TO open_ride_requests;
+          CREATE INDEX IF NOT EXISTS idx_open_requests_status_exp
+            ON open_ride_requests (status, expires_at_iso);
+          CREATE INDEX IF NOT EXISTS idx_open_requests_passenger
+            ON open_ride_requests (passenger_id, status);
+          CREATE INDEX IF NOT EXISTS idx_open_requests_driver_booking
+            ON open_ride_requests (claimed_by_driver_id, booking_id);
+          CREATE INDEX IF NOT EXISTS idx_open_requests_target_driver
+            ON open_ride_requests (target_driver_id, status);
+        `);
+      });
+    }
 
     const alertLogCols = this.db
       .prepare(`PRAGMA table_info(open_request_alert_log)`)
@@ -377,16 +487,26 @@ export class OpenRideBoardService {
         };
       }
 
+      const visibility: OpenRideVisibility =
+        input.visibility === "direct_only" && input.targetDriverId?.trim()
+          ? "direct_only"
+          : "open";
+      const targetDriverId =
+        visibility === "direct_only" ? input.targetDriverId!.trim() : null;
+      const targetDriverDisplayName =
+        visibility === "direct_only" ? input.targetDriverDisplayName?.trim() || null : null;
+
       this.db
         .prepare(
           `INSERT INTO open_ride_requests (
             request_id, passenger_id, passenger_name, passenger_contact_enc, passenger_token_hash,
             pickup_lat, pickup_lng, pickup_label, dropoff_lat, dropoff_lng, dropoff_label,
             estimated_distance_km, estimated_duration_min, scheduled_at_iso, estimated_end_at_iso,
-            min_price_cents, max_price_cents, notes, status,
+            min_price_cents, max_price_cents, notes, visibility, target_driver_id,
+            target_driver_display_name, declined_reason, status,
             claimed_by_driver_id, claimed_by_display_name, claimed_fare_cents, booking_id, claimed_payload_json,
             created_at_iso, expires_at_iso, updated_at_iso
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', NULL, NULL, NULL, NULL, NULL, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'OPEN', NULL, NULL, NULL, NULL, NULL, ?, ?, ?)`,
         )
         .run(
           requestId,
@@ -407,6 +527,9 @@ export class OpenRideBoardService {
           input.minPriceCents,
           input.maxPriceCents,
           cleanNotes,
+          visibility,
+          targetDriverId,
+          targetDriverDisplayName,
           now,
           expiresAtIso,
           now,
@@ -431,11 +554,35 @@ export class OpenRideBoardService {
       const rows = this.db
         .prepare(
           `SELECT * FROM open_ride_requests
-           WHERE status = 'OPEN'
+           WHERE status = 'OPEN' AND visibility = 'open'
            ORDER BY created_at_iso DESC
            LIMIT 100`,
         )
         .all() as unknown as OpenRequestRow[];
+      return rows.map(rowToPublic);
+    });
+  }
+
+  /**
+   * Lists open board requests PLUS exclusive direct proposals targeted specifically to `driverId`.
+   * Direct proposals are sorted first and NEVER exposed to any other driver.
+   */
+  listOpenRequestsForDriver(
+    driverId: string,
+    nowIso: string = new Date().toISOString(),
+  ): OpenRideRequestPublic[] {
+    const now = new Date(nowIso).toISOString();
+    return this.withImmediateTx(() => {
+      this.expireStale(now);
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM open_ride_requests
+           WHERE status = 'OPEN'
+             AND (visibility = 'open' OR (visibility = 'direct_only' AND target_driver_id = ?))
+           ORDER BY CASE WHEN visibility = 'direct_only' THEN 0 ELSE 1 END ASC, created_at_iso DESC
+           LIMIT 100`,
+        )
+        .all(driverId) as unknown as OpenRequestRow[];
       return rows.map(rowToPublic);
     });
   }
@@ -491,7 +638,7 @@ export class OpenRideBoardService {
       if (!tokenMatchesHash(passengerToken, row.passenger_token_hash)) {
         return { ok: false, code: "UNAUTHORIZED", reason: "Token de acompanhamento inválido." };
       }
-      if (row.status !== "OPEN") {
+      if (row.status !== "OPEN" && row.status !== "DECLINED") {
         return {
           ok: false,
           code: "ALREADY_CLOSED",
@@ -506,7 +653,7 @@ export class OpenRideBoardService {
         .prepare(
           `UPDATE open_ride_requests
            SET status = 'CANCELLED', updated_at_iso = ?
-           WHERE request_id = ? AND status = 'OPEN'`,
+           WHERE request_id = ? AND status IN ('OPEN', 'DECLINED')`,
         )
         .run(now, requestId);
 
@@ -531,6 +678,13 @@ export class OpenRideBoardService {
         .get(requestId) as OpenRequestRow | undefined;
       if (!row) {
         return { ok: false, code: "NOT_FOUND", reason: "Pedido aberto não encontrado." };
+      }
+      if (row.visibility === "direct_only" && row.target_driver_id && row.target_driver_id !== driverId) {
+        return {
+          ok: false,
+          code: "FORBIDDEN_DIRECT_TARGET",
+          reason: "Esta proposta é exclusiva para outro motorista escolhido pelo passageiro.",
+        };
       }
       if (row.status !== "OPEN") {
         return {
@@ -582,6 +736,111 @@ export class OpenRideBoardService {
         request: rowToPublic(claimed),
         passengerContact: decryptContact(claimed.passenger_contact_enc, this.contactKey),
       };
+    });
+  }
+
+  declineDirectRequest(
+    requestId: string,
+    driverId: string,
+    reason?: string,
+    nowIso: string = new Date().toISOString(),
+  ): DeclineDirectRequestResult {
+    const now = new Date(nowIso).toISOString();
+    const cleanReason = reason?.trim().slice(0, 200) || "Motorista indisponível para esta proposta no momento.";
+    return this.withImmediateTx<DeclineDirectRequestResult>(() => {
+      this.expireStale(now);
+      const row = this.db
+        .prepare(`SELECT * FROM open_ride_requests WHERE request_id = ?`)
+        .get(requestId) as OpenRequestRow | undefined;
+      if (!row) {
+        return { ok: false, code: "NOT_FOUND", reason: "Proposta direta não encontrada." };
+      }
+      if (row.visibility !== "direct_only" || row.target_driver_id !== driverId) {
+        return {
+          ok: false,
+          code: "FORBIDDEN_DIRECT_TARGET",
+          reason: "Apenas o motorista destinatário pode recusar uma proposta direta exclusiva.",
+        };
+      }
+      if (row.status !== "OPEN") {
+        return {
+          ok: false,
+          code: "ALREADY_CLOSED",
+          reason: `Esta proposta não está mais aberta (${row.status}).`,
+        };
+      }
+
+      this.db
+        .prepare(
+          `UPDATE open_ride_requests
+           SET status = 'DECLINED',
+               declined_reason = ?,
+               updated_at_iso = ?
+           WHERE request_id = ? AND status = 'OPEN' AND target_driver_id = ?`,
+        )
+        .run(cleanReason, now, requestId, driverId);
+
+      const updated = this.db
+        .prepare(`SELECT * FROM open_ride_requests WHERE request_id = ?`)
+        .get(requestId) as unknown as OpenRequestRow;
+      return { ok: true, request: rowToPublic(updated) };
+    });
+  }
+
+  promoteToOpenBoard(
+    requestId: string,
+    passengerToken: string,
+    nowIso: string = new Date().toISOString(),
+  ): PromoteOpenRequestResult {
+    const now = new Date(nowIso).toISOString();
+    const nowMs = Date.parse(now);
+    return this.withImmediateTx<PromoteOpenRequestResult>(() => {
+      this.expireStale(now);
+      const row = this.db
+        .prepare(`SELECT * FROM open_ride_requests WHERE request_id = ?`)
+        .get(requestId) as OpenRequestRow | undefined;
+      if (!row) {
+        return { ok: false, code: "NOT_FOUND", reason: "Proposta não encontrada." };
+      }
+      if (!tokenMatchesHash(passengerToken, row.passenger_token_hash)) {
+        return { ok: false, code: "UNAUTHORIZED", reason: "Token de acompanhamento inválido." };
+      }
+      if (row.visibility === "open" && row.status === "OPEN") {
+        return {
+          ok: false,
+          code: "ALREADY_OPEN",
+          reason: "Este pedido já está aberto para motoristas verificados da região.",
+        };
+      }
+      if (row.status !== "OPEN" && row.status !== "DECLINED") {
+        return {
+          ok: false,
+          code: "ALREADY_CLOSED",
+          reason: `Este pedido não pode ser reaberto (${row.status}).`,
+        };
+      }
+
+      const currentExpMs = Date.parse(row.expires_at_iso);
+      const nextExpIso = new Date(Math.max(currentExpMs, nowMs + 30 * 60_000)).toISOString();
+
+      this.db
+        .prepare(
+          `UPDATE open_ride_requests
+           SET visibility = 'open',
+               target_driver_id = NULL,
+               target_driver_display_name = NULL,
+               declined_reason = NULL,
+               status = 'OPEN',
+               expires_at_iso = ?,
+               updated_at_iso = ?
+           WHERE request_id = ?`,
+        )
+        .run(nextExpIso, now, requestId);
+
+      const updated = this.db
+        .prepare(`SELECT * FROM open_ride_requests WHERE request_id = ?`)
+        .get(requestId) as unknown as OpenRequestRow;
+      return { ok: true, request: rowToPublic(updated) };
     });
   }
 

@@ -30,7 +30,7 @@ interface SlotRow {
   passenger_id: string;
   quote_id: string;
   request_id: string;
-  status: "HELD" | "CONFIRMED" | "CANCELLED" | "EXPIRED";
+  status: "HELD" | "CONFIRMED" | "COMPLETED" | "CANCELLED" | "EXPIRED";
   start_at_iso: string;
   end_at_iso: string;
   fare_cents: number;
@@ -55,7 +55,15 @@ interface SettlementRow {
   cancelled_by: CancellationActor | null;
   cancel_reason: string | null;
   cancelled_at_iso: string | null;
+  started_at_iso: string | null;
   completed_at_iso: string | null;
+  trip_km: number | null;
+  deadhead_km: number | null;
+  estimated_duration_min: number | null;
+  actual_duration_min: number | null;
+  operating_cost_cents: number | null;
+  referral_credit_cents: number | null;
+  via_handoff_from_driver_id: string | null;
   cancel_token_hash: string | null;
   booked_at_iso: string;
   updated_at_iso: string;
@@ -78,7 +86,15 @@ function rowToSettlement(row: SettlementRow): BookingSettlementRecord {
     cancelledBy: row.cancelled_by ?? undefined,
     cancelReason: row.cancel_reason ?? undefined,
     cancelledAtIso: row.cancelled_at_iso ?? undefined,
+    startedAtIso: row.started_at_iso ?? undefined,
     completedAtIso: row.completed_at_iso ?? undefined,
+    tripKm: row.trip_km ?? undefined,
+    deadheadKm: row.deadhead_km ?? undefined,
+    estimatedDurationMin: row.estimated_duration_min ?? undefined,
+    actualDurationMin: row.actual_duration_min ?? undefined,
+    operatingCostCents: row.operating_cost_cents ?? undefined,
+    referralCreditCents: row.referral_credit_cents ?? undefined,
+    viaHandoffFromDriverId: row.via_handoff_from_driver_id ?? undefined,
     cancelTokenHash: row.cancel_token_hash ?? undefined,
     bookedAtIso: row.booked_at_iso,
     updatedAtIso: row.updated_at_iso,
@@ -146,8 +162,10 @@ function rowToSlot(row: SlotRow): ScheduledSlot {
 
 export class SqliteScheduleLedger implements ScheduleLedgerPort {
   private readonly db: DatabaseSync;
+  readonly dbPath: string;
 
   constructor(dbPath = ":memory:") {
+    this.dbPath = dbPath;
     if (dbPath !== ":memory:") {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
@@ -159,6 +177,10 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
     this.initSchema();
   }
 
+  getDatabase(): DatabaseSync {
+    return this.db;
+  }
+
   private initSchema(): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS schedule_slots (
@@ -167,7 +189,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         passenger_id TEXT NOT NULL,
         quote_id TEXT NOT NULL UNIQUE,
         request_id TEXT NOT NULL,
-        status TEXT NOT NULL CHECK (status IN ('HELD', 'CONFIRMED', 'CANCELLED', 'EXPIRED')),
+        status TEXT NOT NULL CHECK (status IN ('HELD', 'CONFIRMED', 'COMPLETED', 'CANCELLED', 'EXPIRED')),
         start_at_iso TEXT NOT NULL,
         end_at_iso TEXT NOT NULL,
         fare_cents INTEGER NOT NULL CHECK (fare_cents > 0),
@@ -211,7 +233,15 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         cancelled_by TEXT,
         cancel_reason TEXT,
         cancelled_at_iso TEXT,
+        started_at_iso TEXT,
         completed_at_iso TEXT,
+        trip_km REAL,
+        deadhead_km REAL,
+        estimated_duration_min INTEGER,
+        actual_duration_min INTEGER,
+        operating_cost_cents INTEGER,
+        referral_credit_cents INTEGER,
+        via_handoff_from_driver_id TEXT,
         cancel_token_hash TEXT,
         booked_at_iso TEXT NOT NULL,
         updated_at_iso TEXT NOT NULL
@@ -239,6 +269,65 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
       CREATE INDEX IF NOT EXISTS idx_tracking_driver
         ON booking_live_tracking (driver_id, updated_at_iso);
     `);
+
+    // BUG-01 idempotent migration: upgrade pre-Wave-9 schedule_slots tables to allow 'COMPLETED' status
+    const slotTableSql = this.db
+      .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'schedule_slots'`)
+      .get() as { sql?: string } | undefined;
+    if (slotTableSql?.sql && !slotTableSql.sql.includes("'COMPLETED'")) {
+      this.withImmediateTx(() => {
+        this.db.exec(`
+          CREATE TABLE schedule_slots_v9 (
+            slot_id TEXT PRIMARY KEY,
+            driver_id TEXT NOT NULL,
+            passenger_id TEXT NOT NULL,
+            quote_id TEXT NOT NULL UNIQUE,
+            request_id TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('HELD', 'CONFIRMED', 'COMPLETED', 'CANCELLED', 'EXPIRED')),
+            start_at_iso TEXT NOT NULL,
+            end_at_iso TEXT NOT NULL,
+            fare_cents INTEGER NOT NULL CHECK (fare_cents > 0),
+            hold_expires_at_iso TEXT,
+            idempotency_key TEXT UNIQUE,
+            booking_id TEXT UNIQUE,
+            created_at_iso TEXT NOT NULL,
+            updated_at_iso TEXT NOT NULL
+          );
+          INSERT INTO schedule_slots_v9
+            SELECT slot_id, driver_id, passenger_id, quote_id, request_id, status,
+                   start_at_iso, end_at_iso, fare_cents, hold_expires_at_iso,
+                   idempotency_key, booking_id, created_at_iso, updated_at_iso
+            FROM schedule_slots;
+          DROP TABLE schedule_slots;
+          ALTER TABLE schedule_slots_v9 RENAME TO schedule_slots;
+          CREATE INDEX IF NOT EXISTS idx_schedule_driver_window
+            ON schedule_slots (driver_id, status, start_at_iso, end_at_iso);
+          CREATE INDEX IF NOT EXISTS idx_schedule_hold_expiry
+            ON schedule_slots (status, hold_expires_at_iso);
+        `);
+      });
+    }
+
+    // Additive columns for Wave 9 economics & R$/h metrics on existing booking_settlements tables
+    const settlementCols = this.db
+      .prepare(`PRAGMA table_info(booking_settlements)`)
+      .all() as Array<{ name: string }>;
+    const existingSettlementCols = new Set(settlementCols.map((c) => c.name));
+    const additiveCols: Array<[string, string]> = [
+      ["started_at_iso", "TEXT"],
+      ["trip_km", "REAL"],
+      ["deadhead_km", "REAL"],
+      ["estimated_duration_min", "INTEGER"],
+      ["actual_duration_min", "INTEGER"],
+      ["operating_cost_cents", "INTEGER"],
+      ["referral_credit_cents", "INTEGER"],
+      ["via_handoff_from_driver_id", "TEXT"],
+    ];
+    for (const [colName, colType] of additiveCols) {
+      if (!existingSettlementCols.has(colName)) {
+        this.db.exec(`ALTER TABLE booking_settlements ADD COLUMN ${colName} ${colType};`);
+      }
+    }
   }
 
   private withImmediateTx<T>(fn: () => T): T {
@@ -493,7 +582,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
             reason: `Hold for quote '${cmd.quoteId}' is no longer active (${existingByQuote.status})`,
           };
         }
-        if (existingByQuote.status === "CONFIRMED") {
+        if (existingByQuote.status === "CONFIRMED" || existingByQuote.status === "COMPLETED") {
           return {
             ok: false,
             code: "SLOT_CONFLICT",
@@ -731,7 +820,36 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         .prepare(`SELECT * FROM booking_settlements WHERE booking_id = ? AND driver_id = ?`)
         .get(input.bookingId, input.driverId) as SettlementRow | undefined;
       if (existing) {
-        return rowToSettlement(existing);
+        // Merge cancelTokenHash and ride economics fields if they were not yet recorded
+        this.db
+          .prepare(
+            `UPDATE booking_settlements
+             SET cancel_token_hash = COALESCE(cancel_token_hash, ?),
+                 trip_km = COALESCE(trip_km, ?),
+                 deadhead_km = COALESCE(deadhead_km, ?),
+                 estimated_duration_min = COALESCE(estimated_duration_min, ?),
+                 operating_cost_cents = COALESCE(operating_cost_cents, ?),
+                 referral_credit_cents = COALESCE(referral_credit_cents, ?),
+                 via_handoff_from_driver_id = COALESCE(via_handoff_from_driver_id, ?),
+                 updated_at_iso = ?
+             WHERE booking_id = ? AND driver_id = ?`,
+          )
+          .run(
+            input.cancelTokenHash ?? null,
+            input.tripKm ?? null,
+            input.deadheadKm ?? null,
+            input.estimatedDurationMin ?? null,
+            input.operatingCostCents ?? null,
+            input.referralCreditCents ?? null,
+            input.viaHandoffFromDriverId ?? null,
+            now,
+            input.bookingId,
+            input.driverId,
+          );
+        const merged = this.db
+          .prepare(`SELECT * FROM booking_settlements WHERE booking_id = ?`)
+          .get(input.bookingId) as unknown as SettlementRow;
+        return rowToSettlement(merged);
       }
 
       this.db
@@ -739,9 +857,11 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
           `INSERT INTO booking_settlements (
             booking_id, driver_id, passenger_id, ride_status, payment_method, payment_status,
             reference_code, gross_fare_cents, e2eid, refund_id, refunded_cents, refund_note,
-            cancelled_by, cancel_reason, cancelled_at_iso, completed_at_iso,
+            cancelled_by, cancel_reason, cancelled_at_iso, started_at_iso, completed_at_iso,
+            trip_km, deadhead_km, estimated_duration_min, actual_duration_min,
+            operating_cost_cents, referral_credit_cents, via_handoff_from_driver_id,
             cancel_token_hash, booked_at_iso, updated_at_iso
-          ) VALUES (?, ?, ?, 'CONFIRMED', ?, ?, ?, ?, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, 'CONFIRMED', ?, ?, ?, ?, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           input.bookingId,
@@ -751,6 +871,12 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
           input.paymentStatus,
           input.referenceCode,
           input.grossFareCents,
+          input.tripKm ?? null,
+          input.deadheadKm ?? null,
+          input.estimatedDurationMin ?? null,
+          input.operatingCostCents ?? null,
+          input.referralCreditCents ?? null,
+          input.viaHandoffFromDriverId ?? null,
           input.cancelTokenHash ?? null,
           now,
           now,
@@ -780,6 +906,43 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
       )
       .all(driverId) as unknown as SettlementRow[];
     return rows.map(rowToSettlement);
+  }
+
+  listAllBookingSettlements(driverId: string): BookingSettlementRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM booking_settlements
+         WHERE driver_id = ?
+         ORDER BY COALESCE(completed_at_iso, booked_at_iso) DESC`,
+      )
+      .all(driverId) as unknown as SettlementRow[];
+    return rows.map(rowToSettlement);
+  }
+
+  markBookingStarted(
+    driverId: string,
+    bookingId: string,
+    startedAtIso: string = new Date().toISOString(),
+  ): BookingSettlementRecord | null {
+    const now = normalizeIso(startedAtIso);
+    return this.withImmediateTx(() => {
+      const existing = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+        .get(driverId, bookingId) as SettlementRow | undefined;
+      if (!existing) return null;
+      this.db
+        .prepare(
+          `UPDATE booking_settlements
+           SET started_at_iso = COALESCE(started_at_iso, ?),
+               updated_at_iso = ?
+           WHERE driver_id = ? AND booking_id = ?`,
+        )
+        .run(now, now, driverId, bookingId);
+      const updated = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE booking_id = ?`)
+        .get(bookingId) as unknown as SettlementRow;
+      return rowToSettlement(updated);
+    });
   }
 
   recordPixPaymentPaid(input: {
@@ -855,7 +1018,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
           reason: "Esta reserva já foi cancelada e não pode ser marcada como concluída.",
         };
       }
-      if (existing?.ride_status === "COMPLETED") {
+      if (slot.status === "COMPLETED" || existing?.ride_status === "COMPLETED") {
         return {
           ok: false,
           code: "ALREADY_COMPLETED",
@@ -863,15 +1026,41 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         };
       }
 
+      // Compute actual ride duration in minutes for R$/h metrics
+      const slotDurationMin = Math.max(
+        1,
+        Math.round((Date.parse(slot.end_at_iso) - Date.parse(slot.start_at_iso)) / 60_000),
+      );
+      let actualDurationMin = existing?.estimated_duration_min ?? slotDurationMin;
+      if (existing?.started_at_iso) {
+        const elapsedMin = Math.round(
+          (Date.parse(now) - Date.parse(existing.started_at_iso)) / 60_000,
+        );
+        if (Number.isFinite(elapsedMin) && elapsedMin >= 1 && elapsedMin <= 1440) {
+          actualDurationMin = elapsedMin;
+        }
+      }
+
+      // BUG-01 fix: mark schedule_slots.status = 'COMPLETED' so slot leaves activeSlots & frees remaining agenda
+      this.db
+        .prepare(
+          `UPDATE schedule_slots
+           SET status = 'COMPLETED', updated_at_iso = ?
+           WHERE driver_id = ? AND booking_id = ?`,
+        )
+        .run(now, driverId, bookingId);
+
       if (!existing) {
         this.db
           .prepare(
             `INSERT INTO booking_settlements (
               booking_id, driver_id, passenger_id, ride_status, payment_method, payment_status,
               reference_code, gross_fare_cents, e2eid, refund_id, refunded_cents, refund_note,
-              cancelled_by, cancel_reason, cancelled_at_iso, completed_at_iso,
+              cancelled_by, cancel_reason, cancelled_at_iso, started_at_iso, completed_at_iso,
+              trip_km, deadhead_km, estimated_duration_min, actual_duration_min,
+              operating_cost_cents, referral_credit_cents, via_handoff_from_driver_id,
               cancel_token_hash, booked_at_iso, updated_at_iso
-            ) VALUES (?, ?, ?, 'COMPLETED', 'pix_on_pickup', 'confirmed_direct_pix', ?, ?, NULL, NULL, 0, NULL, NULL, NULL, NULL, ?, NULL, ?, ?)`,
+            ) VALUES (?, ?, ?, 'COMPLETED', 'pix_on_pickup', 'confirmed_direct_pix', ?, ?, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, ?, NULL, NULL, ?, ?, NULL, NULL, NULL, NULL, ?, ?)`,
           )
           .run(
             bookingId,
@@ -880,6 +1069,8 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
             bookingId,
             slot.fare_cents,
             now,
+            slotDurationMin,
+            actualDurationMin,
             now,
             now,
           );
@@ -892,10 +1083,11 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
              SET ride_status = 'COMPLETED',
                  payment_status = ?,
                  completed_at_iso = ?,
+                 actual_duration_min = COALESCE(actual_duration_min, ?),
                  updated_at_iso = ?
              WHERE booking_id = ?`,
           )
-          .run(nextPaymentStatus, now, now, bookingId);
+          .run(nextPaymentStatus, now, actualDurationMin, now, bookingId);
       }
 
       const updated = this.db
@@ -1073,7 +1265,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
       }
 
       const effectiveRideStatus =
-        settlement.ride_status === "COMPLETED"
+        slot.status === "COMPLETED" || settlement.ride_status === "COMPLETED"
           ? "COMPLETED"
           : slot.status === "CANCELLED" || settlement.ride_status === "CANCELLED"
             ? "CANCELLED"

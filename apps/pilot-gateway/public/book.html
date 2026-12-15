@@ -189,6 +189,28 @@
           <select id="driverSelect"></select>
         </div>
 
+        <div id="driverUnavailableBanner" class="or-direct-banner hidden">
+          <strong id="driverUnavailableTitle">Link permanente deste motorista</strong>
+          <div id="driverUnavailableMsg" style="margin-top:4px;"></div>
+          <button type="button" class="secondary small" style="margin-top:8px;width:auto;" onclick="switchToOpenBoardFromUnavailable()">
+            🌐 Publicar para outros motoristas verificados da região →
+          </button>
+        </div>
+
+        <div id="directActionModeWrap" class="hidden">
+          <div class="muted" style="font-size:0.8rem;margin-top:12px;font-weight:700;">Como deseja solicitar com este motorista?</div>
+          <div class="or-mode-switch" role="tablist" aria-label="Tipo de solicitação direta">
+            <button type="button" id="modeDirectQuoteBtn" class="or-mode-opt active" onclick="setDirectSubMode('direct')">
+              ⚡ Cotação Instantânea
+              <span>Preço imediato pela política A2A</span>
+            </button>
+            <button type="button" id="modeDirectProposalBtn" class="or-mode-opt" onclick="setDirectSubMode('direct_proposal')">
+              ⭐ Proposta Exclusiva
+              <span>Envie sua faixa R$ só para este motorista</span>
+            </button>
+          </div>
+        </div>
+
         <div class="notice-box" style="margin-top:14px;">
           <strong style="color:var(--text);">Aviso Transparente de Agendamento Direto:</strong>
           O OpenRide é um software aberto de agendamento direto (taxa de plataforma <strong>R$ 0,00</strong>). O transporte, o valor combinado e o pagamento Pix acontecem diretamente entre passageiro e motorista particular.
@@ -269,8 +291,8 @@
 
         <div id="openPriceFields" style="margin-top:14px;padding:14px;border:1px solid var(--border);border-radius:12px;background:var(--bg-subtle);">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-            <strong style="font-size:0.94rem;">Sua faixa de preço (Pedido Aberto)</strong>
-            <span class="pill" style="font-size:0.72rem;">1º motorista verificado fecha</span>
+            <strong id="openPriceTitle" style="font-size:0.94rem;">Sua faixa de preço (Pedido Aberto)</strong>
+            <span id="openPricePill" class="pill" style="font-size:0.72rem;">1º motorista verificado fecha</span>
           </div>
           <div class="grid-2">
             <div>
@@ -300,12 +322,13 @@
 
       <section class="card card--elevated hidden" id="openRequestCard">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <h2 style="margin:0;">Pedido Aberto — Procurando Motorista</h2>
-          <span class="pill"><span class="live-dot" aria-hidden="true"></span> Aguardando Aceite Ao Vivo</span>
+          <h2 id="openRequestHeading" style="margin:0;">Pedido Aberto — Procurando Motorista</h2>
+          <span id="openRequestStatusPill" class="pill"><span class="live-dot" aria-hidden="true"></span> Aguardando Aceite Ao Vivo</span>
         </div>
         <div id="openRequestDetails" style="margin-top:10px;"></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
-          <button type="button" class="danger" id="cancelOpenReqBtn" onclick="cancelOpenRequest()">Cancelar Pedido Aberto</button>
+          <button type="button" class="green hidden" id="promoteOpenReqBtn" onclick="promoteDirectProposalToOpen()">🌐 Abrir para Outros Motoristas Verificados</button>
+          <button type="button" class="danger" id="cancelOpenReqBtn" onclick="cancelOpenRequest()">Cancelar Pedido</button>
           <button type="button" class="secondary" onclick="startNewBooking()">Novo Pedido</button>
         </div>
         <div id="openRequestMsg" class="muted" style="margin-top:8px;"></div>
@@ -1110,9 +1133,53 @@
         }
       }
 
+      let activeDriverObj = null;
+
+      function switchToOpenBoardFromUnavailable() {
+        document.getElementById("driverUnavailableBanner").classList.add("hidden");
+        const sel = document.getElementById("driverSelect");
+        if (sel && sel.options.length > 0) sel.value = "__open__";
+        renderOpenModeHeader();
+        document.getElementById("bookingCard").scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+
+      function setDirectSubMode(subMode) {
+        if (!activeDriverObj) return;
+        const quoteOpt = document.getElementById("modeDirectQuoteBtn");
+        const propOpt = document.getElementById("modeDirectProposalBtn");
+        const priceFields = document.getElementById("openPriceFields");
+        const priceTitle = document.getElementById("openPriceTitle");
+        const pricePill = document.getElementById("openPricePill");
+        const priceHint = document.getElementById("priceHintMsg");
+        const btn = document.getElementById("quoteBtn");
+
+        if (subMode === "direct_proposal") {
+          bookingMode = "direct_proposal";
+          quoteOpt.classList.remove("active");
+          propOpt.classList.add("active");
+          priceFields.classList.remove("hidden");
+          priceTitle.textContent = `Sua proposta exclusiva para ${activeDriverObj.displayName}`;
+          pricePill.textContent = "⭐ Exclusiva · invisível para outros motoristas";
+          if (priceHint) {
+            priceHint.textContent = `Apenas ${activeDriverObj.displayName} verá e receberá alerta desta proposta. Se ele recusar ou não puder atender, você poderá abrir o pedido para outros motoristas verificados com 1 toque.`;
+          }
+          btn.disabled = false;
+          btn.textContent = `Enviar Proposta Só Para ${activeDriverObj.displayName} (0% Taxa) →`;
+        } else {
+          bookingMode = "direct";
+          quoteOpt.classList.add("active");
+          propOpt.classList.remove("active");
+          priceFields.classList.add("hidden");
+          btn.disabled = false;
+          btn.textContent = "Cotar Corrida via A2A →";
+        }
+      }
+
       function renderOpenModeHeader() {
         bookingMode = "open";
         activeDriverId = null;
+        activeDriverObj = null;
+        document.getElementById("directActionModeWrap").classList.add("hidden");
         document.getElementById("driverTitle").textContent = "Viagem Avulsa · Pedido Aberto";
         document.getElementById("driverMeta").textContent =
           "Defina sua faixa de preço (mínimo e máximo). O primeiro motorista verificado que aceitar confirma na hora.";
@@ -1129,6 +1196,8 @@
             .map((t) => `<span class="trust-badge">${escapeHtml(t)}</span>`)
             .join("");
         }
+        document.getElementById("openPriceTitle").textContent = "Sua faixa de preço (Pedido Aberto)";
+        document.getElementById("openPricePill").textContent = "1º motorista verificado fecha";
         document.getElementById("openPriceFields").classList.remove("hidden");
         const btn = document.getElementById("quoteBtn");
         btn.disabled = false;
@@ -1136,16 +1205,15 @@
       }
 
       function renderDirectModeHeader(drv) {
-        bookingMode = "direct";
+        activeDriverObj = drv;
+        document.getElementById("driverUnavailableBanner").classList.add("hidden");
         renderActiveDriver(drv);
-        document.getElementById("openPriceFields").classList.add("hidden");
-        const btn = document.getElementById("quoteBtn");
-        btn.disabled = false;
-        btn.textContent = "Cotar Corrida via A2A →";
+        document.getElementById("directActionModeWrap").classList.remove("hidden");
+        setDirectSubMode("direct");
       }
 
       function handlePrimaryBookingAction() {
-        if (bookingMode === "open") {
+        if (bookingMode === "open" || bookingMode === "direct_proposal") {
           submitOpenRequest();
         } else {
           requestQuote();
@@ -1156,22 +1224,51 @@
         currentOpenRequest = req;
         if (pickup) selectedPickup = pickup;
         if (dropoff) selectedDropoff = dropoff;
+        const isDirect = req.visibility === "direct_only";
+        const isDeclined = req.status === "DECLINED";
+        const headingEl = document.getElementById("openRequestHeading");
+        const pillEl = document.getElementById("openRequestStatusPill");
+        const promoteBtn = document.getElementById("promoteOpenReqBtn");
+
+        if (headingEl) {
+          headingEl.textContent = isDeclined
+            ? "Proposta Direta Recusada — Você Pode Abrir para a Região"
+            : isDirect
+              ? `⭐ Proposta Exclusiva para ${req.targetDriverDisplayName || "Motorista Selecionado"}`
+              : "Pedido Aberto — Procurando Motorista";
+        }
+        if (pillEl) {
+          pillEl.innerHTML = isDeclined
+            ? "Recusada pelo motorista escolhido"
+            : isDirect
+              ? `<span class="live-dot" aria-hidden="true"></span> Exclusiva · Aguardando Resposta`
+              : `<span class="live-dot" aria-hidden="true"></span> Aguardando Aceite Ao Vivo`;
+        }
+        if (promoteBtn) {
+          promoteBtn.classList.toggle("hidden", !isDirect);
+          promoteBtn.disabled = false;
+        }
+
         const details = document.getElementById("openRequestDetails");
         details.innerHTML = `
           <div style="display:grid;gap:6px;">
-            <div><strong>Pedido:</strong> <code>${escapeHtml(req.requestId)}</code></div>
+            <div><strong>Pedido:</strong> <code>${escapeHtml(req.requestId)}</code> ${isDirect ? `<span class="or-direct-badge">⭐ Exclusiva para ${escapeHtml(req.targetDriverDisplayName || req.targetDriverId || "motorista")}</span>` : ""}</div>
             <div><strong>Rota:</strong> ${escapeHtml(req.pickup.zoneLabel)} → ${escapeHtml(req.dropoff.zoneLabel)} (${formatBrl(req.estimatedDistanceKm)} km · ~${req.estimatedDurationMin} min)</div>
             <div><strong>Horário:</strong> ${escapeHtml(new Date(req.scheduledAtIso).toLocaleString("pt-BR"))}</div>
             <div><strong>Faixa ofertada:</strong> <span class="tabular" style="font-weight:800;color:var(--green);">R$ ${formatBrl(req.minPriceCents / 100)} – R$ ${formatBrl(req.maxPriceCents / 100)}</span></div>
             ${req.notes ? `<div class="muted" style="font-size:0.84rem;">Obs.: ${escapeHtml(req.notes)}</div>` : ""}
-            <div class="muted" style="font-size:0.82rem;">Mantenha ou reabra esta página quando quiser — assim que um motorista aceitar, o Escudo de Viagem abre automaticamente aqui.</div>
+            ${isDeclined ? `<div class="or-direct-banner" style="margin-top:6px;"><strong>Motivo informado:</strong> ${escapeHtml(req.declinedReason || "Indisponível no momento.")}<div style="margin-top:4px;">Clique em <strong>"Abrir para Outros Motoristas Verificados"</strong> abaixo para enviar esta mesma viagem à rede verificada sem redigitar nada.</div></div>` : `<div class="muted" style="font-size:0.82rem;">Mantenha ou reabra esta página quando quiser — assim que ${isDirect ? "o motorista escolhido" : "um motorista"} aceitar, o Escudo de Viagem abre automaticamente aqui.</div>`}
           </div>
         `;
         document.getElementById("quoteCard").classList.add("hidden");
         document.getElementById("receiptCard").classList.add("hidden");
         document.getElementById("openRequestCard").classList.remove("hidden");
         document.getElementById("cancelOpenReqBtn").disabled = false;
-        document.getElementById("openRequestMsg").textContent = "Aguardando um motorista verificado aceitar...";
+        document.getElementById("openRequestMsg").textContent = isDeclined
+          ? "Proposta recusada pelo motorista escolhido. Você pode abrir para outros motoristas verificados da região ou cancelar."
+          : isDirect
+            ? `Aguardando resposta exclusiva de ${req.targetDriverDisplayName || "seu motorista"}...`
+            : "Aguardando um motorista verificado aceitar...";
       }
 
       function connectOpenRequestStream(requestId, token) {
@@ -1201,6 +1298,12 @@
             await renderConfirmedReceipt(ev.confirmedBooking, pickup, dropoff);
             document.getElementById("statusMsg").textContent = "Um motorista aceitou sua corrida!";
             if (window.openrideToast) window.openrideToast("Corrida aceita! Escudo de viagem ativo.", "success");
+          } else if (ev.type === "declined" && ev.request) {
+            renderOpenRequestCard(ev.request, ev.request.pickup || selectedPickup, ev.request.dropoff || selectedDropoff);
+            if (window.openrideToast) window.openrideToast("Motorista recusou a proposta. Você pode abrir para a região.", "error");
+          } else if (ev.type === "promoted" && ev.request) {
+            renderOpenRequestCard(ev.request, ev.request.pickup || selectedPickup, ev.request.dropoff || selectedDropoff);
+            if (window.openrideToast) window.openrideToast("Viagem aberta para todos os motoristas verificados da região!", "success");
           } else if (ev.type === "cancelled" || (ev.request && (ev.request.status === "CANCELLED" || ev.request.status === "EXPIRED"))) {
             openRequestEvt?.close();
             openRequestEvt = null;
@@ -1256,7 +1359,7 @@
             );
             return true;
           }
-          if (data.request?.status === "OPEN") {
+          if (data.request?.status === "OPEN" || data.request?.status === "DECLINED") {
             currentOpenRequestToken = saved.passengerToken;
             renderOpenRequestCard(data.request, data.request.pickup || saved.pickup, data.request.dropoff || saved.dropoff);
             connectOpenRequestStream(data.request.requestId, saved.passengerToken);
@@ -1296,6 +1399,7 @@
           const passengerContact = document.getElementById("passengerContact").value.trim() || undefined;
           const notes = document.getElementById("openNotes").value.trim() || undefined;
 
+          const isDirectProposal = bookingMode === "direct_proposal" && Boolean(activeDriverId);
           const res = await fetch("/api/public/open-requests", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -1317,11 +1421,13 @@
               minPriceCents: minCents,
               maxPriceCents: maxCents,
               notes,
+              visibility: isDirectProposal ? "direct_only" : "open",
+              targetDriverId: isDirectProposal ? activeDriverId : undefined,
             }),
           });
           const data = await res.json();
           if (!res.ok || !data.ok) {
-            msg.innerHTML = `<span class="error">${escapeHtml(data.error || "Não foi possível publicar o pedido aberto.")}</span>`;
+            msg.innerHTML = `<span class="error">${escapeHtml(data.error || "Não foi possível publicar a solicitação.")}</span>`;
             return;
           }
 
@@ -1334,13 +1440,42 @@
           });
           renderOpenRequestCard(data.request, pickup, dropoff);
           connectOpenRequestStream(data.request.requestId, data.passengerToken);
-          msg.textContent = "Pedido aberto publicado! Aguardando o primeiro motorista verificado aceitar.";
-          if (window.openrideToast) window.openrideToast("Pedido aberto publicado!", "success");
+          msg.textContent = isDirectProposal
+            ? `Proposta exclusiva enviada apenas para ${activeDriverObj?.displayName || "seu motorista"}!`
+            : "Pedido aberto publicado! Aguardando o primeiro motorista verificado aceitar.";
+          if (window.openrideToast) {
+            window.openrideToast(
+              isDirectProposal ? "Proposta exclusiva enviada!" : "Pedido aberto publicado!",
+              "success",
+            );
+          }
           document.getElementById("openRequestCard").scrollIntoView({ behavior: "smooth", block: "start" });
         } catch (err) {
           msg.innerHTML = `<span class="error">${escapeHtml(err instanceof Error ? err.message : "Erro ao publicar pedido.")}</span>`;
         } finally {
           btn.disabled = false;
+        }
+      }
+
+      async function promoteDirectProposalToOpen() {
+        if (!currentOpenRequest || !currentOpenRequestToken) return;
+        const btn = document.getElementById("promoteOpenReqBtn");
+        const msgEl = document.getElementById("openRequestMsg");
+        btn.disabled = true;
+        msgEl.textContent = "Abrindo sua proposta para motoristas verificados da região...";
+        const res = await fetch(`/api/public/open-requests/${encodeURIComponent(currentOpenRequest.requestId)}/promote-open`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: currentOpenRequestToken }),
+        });
+        const data = await res.json();
+        if (res.ok && data.ok && data.request) {
+          renderOpenRequestCard(data.request, data.request.pickup || selectedPickup, data.request.dropoff || selectedDropoff);
+          connectOpenRequestStream(data.request.requestId, currentOpenRequestToken);
+          if (window.openrideToast) window.openrideToast("Proposta aberta para motoristas verificados!", "success");
+        } else {
+          btn.disabled = false;
+          msgEl.innerHTML = `<span class="error">${escapeHtml(data.error || "Não foi possível abrir para a região.")}</span>`;
         }
       }
 
@@ -1496,7 +1631,7 @@
         }
       }
 
-      async function restoreActiveBookingIfPresent() {
+      async function restoreActiveBookingIfPresent(requestedDriverId) {
         let saved = null;
         try {
           const raw = localStorage.getItem(ACTIVE_BOOKING_STORAGE_KEY);
@@ -1523,6 +1658,19 @@
             return;
           }
           const snap = await statusRes.json();
+          // Wave 9.2 fix: never resurrect completed or cancelled bookings from localStorage!
+          if (snap.liveStatus === "COMPLETED" || snap.liveStatus === "CANCELLED") {
+            clearActiveBookingFromStorage();
+            return;
+          }
+          // If passenger deliberately opened a different driver's permanent /book/:driverId link while only CONFIRMED (not riding), do not hijack!
+          if (
+            requestedDriverId &&
+            r.providerDriverId !== requestedDriverId &&
+            snap.liveStatus === "CONFIRMED"
+          ) {
+            return;
+          }
           await renderConfirmedReceipt(
             {
               response: r,
@@ -1592,10 +1740,15 @@
           modePill.textContent = "MODO DEMO · Motoristas Sintéticos · Taxa R$ 0,00";
         }
 
-        const requestedDriverId = pathParts[0] === "book" && pathParts[1] ? pathParts[1] : null;
-        const matchedDirect = requestedDriverId
-          ? availableDrivers.find((d) => d.driverId === requestedDriverId)
+        const rawBookSegment = pathParts[0] === "book" && pathParts[1] ? decodeURIComponent(pathParts[1]).trim() : null;
+        const matchedDirect = rawBookSegment
+          ? availableDrivers.find(
+              (d) =>
+                d.driverId === rawBookSegment ||
+                (d.publicSlug && d.publicSlug.toLowerCase() === rawBookSegment.toLowerCase()),
+            )
           : null;
+        const requestedDriverId = matchedDirect ? matchedDirect.driverId : rawBookSegment;
 
         if (availableDrivers.length > 0) {
           const sel = document.getElementById("driverSelect");
@@ -1625,11 +1778,36 @@
           renderOpenModeHeader();
         }
 
+        // Wave 9.2: If passenger visited a permanent /book/:driverId link whose driver is pending/suspended/not found, show honest status!
+        if (requestedDriverId && !matchedDirect) {
+          try {
+            const stRes = await fetch(`/api/public/drivers/${encodeURIComponent(requestedDriverId)}/status`);
+            const st = await stRes.json();
+            const banner = document.getElementById("driverUnavailableBanner");
+            const titleEl = document.getElementById("driverUnavailableTitle");
+            const msgEl = document.getElementById("driverUnavailableMsg");
+            if (banner && titleEl && msgEl) {
+              titleEl.textContent =
+                st.status === "pending_verification"
+                  ? `Link permanente de ${st.displayName || requestedDriverId} (em verificação CNH + EAR)`
+                  : st.status === "suspended"
+                    ? `${st.displayName || requestedDriverId} temporariamente indisponível`
+                    : `Link de motorista não encontrado (${requestedDriverId})`;
+              msgEl.textContent =
+                st.message ||
+                "Este motorista não está ativo para agendamento direto agora. Você pode publicar um Pedido Aberto para motoristas verificados da região.";
+              banner.classList.remove("hidden");
+            }
+          } catch {
+            // ignore network hiccup
+          }
+        }
+
         if (qPickup) searchPlace("pickup");
         if (qDropoff) searchPlace("dropoff");
         const restoredOpen = await restoreActiveOpenRequestIfPresent();
         if (!restoredOpen) {
-          await restoreActiveBookingIfPresent();
+          await restoreActiveBookingIfPresent(requestedDriverId);
         }
       }
 
@@ -1831,6 +2009,7 @@
         });
         const data = await res.json();
         if (res.ok && data.response) {
+          clearActiveBookingFromStorage();
           const c = data.response;
           const refundLine = c.refundRequired
             ? `<div><strong>Estorno Pix:</strong> R$ ${formatBrl(c.refundAmountCents / 100)} (${escapeHtml(c.paymentStatus)} · <code>${escapeHtml(c.refundId || "")}</code>)</div>`

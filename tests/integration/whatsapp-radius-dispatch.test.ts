@@ -139,6 +139,7 @@ describe("Onda 8 — Alerta Automático WhatsApp por Raio, Destino Encadeado & L
           pixKey: "00000000-0000-4000-8000-000000000088",
           hasEarDeclaration: true,
           hasAppInsuranceDeclaration: true,
+          termsAccepted: true,
         }),
       });
       expect(res.status).toBe(201);

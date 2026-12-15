@@ -66,6 +66,7 @@ async function registerAndOptionallyApproveDriver(
       pixKey: input.email,
       hasEarDeclaration: true,
       hasAppInsuranceDeclaration: true,
+      termsAccepted: true,
     }),
   });
   expect(regRes.status).toBe(201);

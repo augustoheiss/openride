@@ -84,6 +84,7 @@ describe("Onda 5 — Gate CNH + EAR, Cofre AES-256-GCM, Expurgo LGPD, Convite Fe
         state: "SP",
         baseLocation: { lat: -23.5614, lng: -46.6559 },
         pixKey: "pix-alpha-kyc@example.com",
+        termsAccepted: true,
       }),
     });
     expect(regOk.status).toBe(201);

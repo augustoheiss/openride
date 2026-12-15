@@ -9,6 +9,7 @@
   "dependencies": {
     "@openride/agents": "0.1.0",
     "@openride/directory": "0.1.0",
+    "@openride/finance-engine": "0.1.0",
     "@openride/mcp-driver-tools": "0.1.0",
     "@openride/protocol": "0.1.0",
     "@openride/telemetry": "0.1.0",

@@ -145,6 +145,7 @@ describe("Onda 8.3 — Digest Unificado por Raio & Aviso Retroativo de Viagens A
         hasEarDeclaration: true,
         hasAppInsuranceDeclaration: true,
         emailAlertsEnabled: true,
+        termsAccepted: true,
       }),
     });
     expect(reg1.status).toBe(201);
@@ -268,6 +269,7 @@ describe("Onda 8.3 — Digest Unificado por Raio & Aviso Retroativo de Viagens A
         hasEarDeclaration: true,
         hasAppInsuranceDeclaration: true,
         emailAlertsEnabled: true,
+        termsAccepted: true,
       }),
     });
     expect(reg2.status).toBe(201);

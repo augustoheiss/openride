@@ -5,6 +5,7 @@
     "baseUrl": ".",
     "paths": {
       "@openride/protocol": ["./packages/protocol/src/index.ts"],
+      "@openride/finance-engine": ["./packages/finance-engine/src/index.ts"],
       "@openride/mcp-driver-tools": ["./packages/mcp-driver-tools/src/index.ts"],
       "@openride/telemetry": ["./packages/telemetry/src/index.ts"],
       "@openride/directory": ["./packages/directory/src/index.ts"],

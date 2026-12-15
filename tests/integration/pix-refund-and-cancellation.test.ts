@@ -49,6 +49,7 @@ async function registerDriverAndBook(
       vehicleClass: "sedan",
       baseLocation: { lat: -23.5614, lng: -46.6559 },
       pixKey: "pix-synthetic-sp@example.com",
+      termsAccepted: true,
     }),
   });
   expect(reg.status).toBe(201);

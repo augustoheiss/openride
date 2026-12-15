@@ -32,8 +32,12 @@ import {
 } from "@openride/mcp-driver-tools";
 import { buildDriverAgentCard, type AgentTraceEvent } from "../a2a-helpers.js";
 import { DeterministicNegotiationAdapter } from "../llm/deterministic-fallback-adapter.js";
-import { DriverAgentExecutor } from "./driver-executor.js";
+import { DriverAgentExecutor, type DriverFinanceActionHandler } from "./driver-executor.js";
 import { HandoffCoordinator } from "./handoff-coordinator.js";
+
+export interface AuthenticatedPeerUser extends User {
+  scopes?: string[];
+}
 
 export interface StartDriverAgentServerOptions {
   policy: DriverPolicy;
@@ -46,6 +50,7 @@ export interface StartDriverAgentServerOptions {
   llmNegotiationPort?: LlmNegotiationPort;
   peerAuth?: PeerAuthPort;
   requirePeerAuthForHandoff?: boolean;
+  financeActionHandler?: DriverFinanceActionHandler;
   onTrace?: (event: AgentTraceEvent) => void;
 }
 
@@ -97,6 +102,7 @@ export async function startDriverAgentServer(
     handoffCoordinator,
     requirePeerAuthForHandoff:
       options.requirePeerAuthForHandoff ?? Boolean(options.peerAuth),
+    financeActionHandler: options.financeActionHandler,
     onTrace: options.onTrace,
   });
 
@@ -104,7 +110,7 @@ export async function startDriverAgentServer(
   const requestHandler = new DefaultRequestHandler(agentCard, taskStore, executor);
 
   const userBuilder: UserBuilder = options.peerAuth
-    ? async (req): Promise<User> => {
+    ? async (req): Promise<AuthenticatedPeerUser> => {
         const token = extractBearerToken(req.headers.authorization);
         if (!token) {
           return new UnauthenticatedUser();
@@ -114,6 +120,7 @@ export async function startDriverAgentServer(
           return {
             isAuthenticated: true,
             userName: verified.agentId,
+            scopes: verified.scopes,
           };
         } catch {
           return new UnauthenticatedUser();

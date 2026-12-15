@@ -34,7 +34,7 @@ export interface ScheduledSlot {
   passengerId: string;
   quoteId: string;
   requestId: string;
-  status: "HELD" | "CONFIRMED" | "CANCELLED" | "EXPIRED";
+  status: "HELD" | "CONFIRMED" | "COMPLETED" | "CANCELLED" | "EXPIRED";
   startAtIso: string;
   endAtIso: string;
   fareCents: number;
@@ -102,7 +102,15 @@ export interface BookingSettlementRecord {
   cancelledBy?: CancellationActor;
   cancelReason?: string;
   cancelledAtIso?: string;
+  startedAtIso?: string;
   completedAtIso?: string;
+  tripKm?: number;
+  deadheadKm?: number;
+  estimatedDurationMin?: number;
+  actualDurationMin?: number;
+  operatingCostCents?: number;
+  referralCreditCents?: number;
+  viaHandoffFromDriverId?: string;
   cancelTokenHash?: string;
   bookedAtIso: string;
   updatedAtIso: string;
@@ -141,6 +149,12 @@ export interface UpsertBookingSettlementInput {
   grossFareCents: number;
   cancelTokenHash?: string;
   bookedAtIso?: string;
+  tripKm?: number;
+  deadheadKm?: number;
+  estimatedDurationMin?: number;
+  operatingCostCents?: number;
+  referralCreditCents?: number;
+  viaHandoffFromDriverId?: string;
 }
 
 export type BeginCancellationResult =
@@ -178,6 +192,12 @@ export interface ScheduleLedgerPort {
   upsertBookingSettlement(input: UpsertBookingSettlementInput): BookingSettlementRecord;
   getBookingSettlement(driverId: string, bookingId: string): BookingSettlementRecord | undefined;
   listBookingSettlements(driverId: string): BookingSettlementRecord[];
+  listAllBookingSettlements?(driverId: string): BookingSettlementRecord[];
+  markBookingStarted?(
+    driverId: string,
+    bookingId: string,
+    startedAtIso?: string,
+  ): BookingSettlementRecord | null;
   recordPixPaymentPaid(input: {
     driverId: string;
     bookingId?: string;

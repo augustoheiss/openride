@@ -1,6 +1,6 @@
 {
   "name": "openride",
-  "version": "0.1.0",
+  "version": "0.9.0",
   "private": true,
   "description": "OpenRide — Protocolo aberto nativo A2A + MCP para redes fechadas de motoristas particulares e corridas agendadas com handoff federado.",
   "license": "Apache-2.0",
@@ -14,7 +14,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "npm run build -w @openride/protocol && npm run build -w @openride/mcp-driver-tools && npm run build -w @openride/telemetry && npm run build -w @openride/directory && npm run build -w @openride/agents && npm run build -w @openride/simulator && npm run build -w @openride/pilot-gateway",
+    "build": "npm run build -w @openride/protocol && npm run build -w @openride/finance-engine && npm run build -w @openride/mcp-driver-tools && npm run build -w @openride/telemetry && npm run build -w @openride/directory && npm run build -w @openride/agents && npm run build -w @openride/simulator && npm run build -w @openride/pilot-gateway",
     "test": "vitest run",
     "test:watch": "vitest",
     "sim:cli": "tsx apps/simulator/src/cli-demo.ts",

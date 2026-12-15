@@ -34,7 +34,7 @@ export const DriverRegisterInputSchema = z.object({
   minFareCents: z.number().int().positive().default(3000),
   operatingCostPerKmCents: z.number().int().min(0).default(110),
   minNetPerKmCents: z.number().int().positive().default(190),
-  pixKey: z.string().max(120).optional(),
+  pixKey: z.string().max(77, "Chave Pix deve ter no máximo 77 caracteres (padrão EMV BCB)").optional(),
   hasEarDeclaration: z.boolean().default(true),
   hasAppInsuranceDeclaration: z.boolean().default(true),
   emailAlertsEnabled: z.boolean().optional(),
@@ -57,6 +57,7 @@ export interface StoredDriverAccount {
   displayName: string;
   city: string;
   pixKey?: string;
+  publicSlug?: string;
 }
 
 export interface DriverAlertPreferences {
@@ -141,6 +142,78 @@ function decryptSecretToken(stored: string, key: Buffer): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+const RESERVED_PUBLIC_SLUGS = new Set([
+  "admin",
+  "api",
+  "book",
+  "map",
+  "mapa",
+  "cadastro",
+  "login",
+  "logout",
+  "meu-painel",
+  "painel",
+  "termos",
+  "privacidade",
+  "apoiar",
+  "webhooks",
+  "a2a",
+  "status",
+  "public",
+  "openride",
+  "suporte",
+  "ajuda",
+  "verificacao",
+  "assets",
+  "static",
+  "well-known",
+  "health",
+  "healthz",
+  "null",
+  "undefined",
+  "new",
+  "edit",
+  "driver",
+  "motorista",
+]);
+
+/**
+ * Validates and normalizes a driver-chosen public link slug (e.g. "carlos-sp" -> /book/carlos-sp).
+ */
+export function validateAndNormalizePublicSlug(
+  raw: string,
+): { ok: true; slug: string } | { ok: false; error: string } {
+  const normalized = raw
+    .trim()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[\s_]+/g, "-")
+    .replace(/[^a-z0-9-]/g, "")
+    .replace(/-{2,}/g, "-")
+    .replace(/^-+|-+$/g, "");
+
+  if (normalized.length < 3 || normalized.length > 40) {
+    return {
+      ok: false,
+      error: "O link personalizado deve ter entre 3 e 40 caracteres (letras, números e hífen).",
+    };
+  }
+  if (!/^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/.test(normalized)) {
+    return {
+      ok: false,
+      error: "Use apenas letras sem acento, números e hífen (sem começar ou terminar com hífen).",
+    };
+  }
+  if (RESERVED_PUBLIC_SLUGS.has(normalized)) {
+    return {
+      ok: false,
+      error: `O nome '${normalized}' é reservado pelo sistema. Escolha outro apelido para o seu link.`,
+    };
+  }
+  return { ok: true, slug: normalized };
 }
 
 /**
@@ -314,7 +387,9 @@ export class DriverAuthService {
         pix_key TEXT,
         created_at_iso TEXT NOT NULL,
         terms_version TEXT,
-        terms_accepted_at_iso TEXT
+        terms_accepted_at_iso TEXT,
+        public_slug TEXT,
+        finance_cloud_sync_enabled INTEGER NOT NULL DEFAULT 0
       );
 
       CREATE TABLE IF NOT EXISTS driver_sessions (
@@ -383,6 +458,7 @@ export class DriverAuthService {
 
       CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON driver_sessions (expires_at_iso);
       CREATE INDEX IF NOT EXISTS idx_kyc_docs_driver ON driver_verification_docs (driver_id, purged_at_iso);
+      CREATE INDEX IF NOT EXISTS idx_verifications_status_expiry ON driver_verifications (status, cnh_expires_at_iso);
     `);
 
     const alertCols = this.db
@@ -408,6 +484,19 @@ export class DriverAuthService {
     if (!accountColNames.has("terms_accepted_at_iso")) {
       this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN terms_accepted_at_iso TEXT;`);
     }
+    if (!accountColNames.has("public_slug")) {
+      this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN public_slug TEXT;`);
+    }
+    if (!accountColNames.has("finance_cloud_sync_enabled")) {
+      this.db.exec(
+        `ALTER TABLE driver_accounts ADD COLUMN finance_cloud_sync_enabled INTEGER NOT NULL DEFAULT 0;`,
+      );
+    }
+    this.db.exec(
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_driver_accounts_public_slug
+       ON driver_accounts (public_slug)
+       WHERE public_slug IS NOT NULL;`,
+    );
   }
 
   createAccount(input: {
@@ -433,6 +522,10 @@ export class DriverAuthService {
     const { salt, hash } = hashPassword(input.password);
     const now = new Date().toISOString();
     const cleanPix = input.pixKey?.trim() || null;
+    const storedPix =
+      cleanPix && this.tokenEncryptionKey
+        ? encryptSecretToken(cleanPix, this.tokenEncryptionKey)
+        : cleanPix;
 
     this.db
       .prepare(
@@ -448,7 +541,7 @@ export class DriverAuthService {
         hash,
         input.displayName.trim(),
         input.city.trim(),
-        cleanPix,
+        storedPix,
         now,
         input.termsVersion?.trim() || null,
         input.termsAcceptedAtIso?.trim() || null,
@@ -554,11 +647,46 @@ export class DriverAuthService {
     };
   }
 
+  private decodeStoredPixKey(stored: string | null): string | undefined {
+    if (!stored) return undefined;
+    if (this.tokenEncryptionKey) {
+      return decryptSecretToken(stored, this.tokenEncryptionKey);
+    }
+    return stored.startsWith(ENC_TOKEN_PREFIX) ? undefined : stored;
+  }
+
+  updateAccountProfile(driverId: string, input: { displayName?: string; city?: string }): void {
+    const nextName = input.displayName?.trim() || null;
+    const nextCity = input.city?.trim() || null;
+    if (!nextName && !nextCity) return;
+    this.db
+      .prepare(
+        `UPDATE driver_accounts
+         SET display_name = COALESCE(?, display_name),
+             city = COALESCE(?, city)
+         WHERE driver_id = ?`,
+      )
+      .run(nextName, nextCity, driverId);
+  }
+
+  purgeExpiredSessions(nowMs: number = Date.now()): number {
+    const nowIso = new Date(nowMs).toISOString();
+    const d1 = Number(
+      this.db.prepare(`DELETE FROM driver_sessions WHERE expires_at_iso <= ?`).run(nowIso).changes,
+    );
+    const d2 = Number(
+      this.db.prepare(`DELETE FROM reviewer_sessions WHERE expires_at_iso <= ?`).run(nowIso)
+        .changes,
+    );
+    return d1 + d2;
+  }
+
   createSession(
     driverId: string,
     rememberMe = true,
     nowMs: number = Date.now(),
   ): { rawToken: string; maxAgeSeconds: number } {
+    this.purgeExpiredSessions(nowMs);
     const rawToken = crypto.randomBytes(32).toString("hex");
     const tokenHash = hashSessionToken(rawToken);
     const maxAgeSeconds = rememberMe ? 30 * 24 * 3600 : 12 * 3600;
@@ -584,8 +712,6 @@ export class DriverAuthService {
     if (!rawToken) return null;
 
     const nowIso = new Date(nowMs).toISOString();
-    this.db.prepare(`DELETE FROM driver_sessions WHERE expires_at_iso <= ?`).run(nowIso);
-
     const tokenHash = hashSessionToken(rawToken);
     const row = this.db
       .prepare(
@@ -617,13 +743,17 @@ export class DriverAuthService {
 
   listAccounts(): StoredDriverAccount[] {
     const rows = this.db
-      .prepare(`SELECT driver_id, email, display_name, city, pix_key FROM driver_accounts ORDER BY created_at_iso ASC`)
+      .prepare(
+        `SELECT driver_id, email, display_name, city, pix_key, public_slug
+         FROM driver_accounts ORDER BY created_at_iso ASC`,
+      )
       .all() as Array<{
       driver_id: string;
       email: string;
       display_name: string;
       city: string;
       pix_key: string | null;
+      public_slug: string | null;
     }>;
 
     return rows.map((r) => ({
@@ -631,8 +761,91 @@ export class DriverAuthService {
       email: r.email,
       displayName: r.display_name,
       city: r.city,
-      pixKey: r.pix_key ?? undefined,
+      pixKey: this.decodeStoredPixKey(r.pix_key),
+      publicSlug: r.public_slug ?? undefined,
     }));
+  }
+
+  getPublicSlug(driverId: string): string | null {
+    const row = this.db
+      .prepare(`SELECT public_slug FROM driver_accounts WHERE driver_id = ?`)
+      .get(driverId) as { public_slug: string | null } | undefined;
+    return row?.public_slug ?? null;
+  }
+
+  getFinanceCloudSyncEnabled(driverId: string): boolean {
+    const row = this.db
+      .prepare(`SELECT finance_cloud_sync_enabled FROM driver_accounts WHERE driver_id = ?`)
+      .get(driverId) as { finance_cloud_sync_enabled: number | null } | undefined;
+    return Number(row?.finance_cloud_sync_enabled ?? 0) === 1;
+  }
+
+  setFinanceCloudSyncEnabled(driverId: string, enabled: boolean): void {
+    this.db
+      .prepare(`UPDATE driver_accounts SET finance_cloud_sync_enabled = ? WHERE driver_id = ?`)
+      .run(enabled ? 1 : 0, driverId);
+  }
+
+  resolveDriverIdBySlugOrId(identifier: string): string | null {
+    const clean = identifier.trim();
+    if (!clean) return null;
+    const byId = this.db
+      .prepare(`SELECT driver_id FROM driver_accounts WHERE driver_id = ?`)
+      .get(clean) as { driver_id: string } | undefined;
+    if (byId) return byId.driver_id;
+    const bySlug = this.db
+      .prepare(`SELECT driver_id FROM driver_accounts WHERE public_slug = ?`)
+      .get(clean.toLowerCase()) as { driver_id: string } | undefined;
+    return bySlug?.driver_id ?? null;
+  }
+
+  updatePublicSlug(
+    driverId: string,
+    rawSlug: string | null | undefined,
+  ):
+    | { ok: true; publicSlug: string | null }
+    | { ok: false; status: number; error: string } {
+    const trimmed = typeof rawSlug === "string" ? rawSlug.trim() : "";
+    if (!trimmed) {
+      this.db
+        .prepare(`UPDATE driver_accounts SET public_slug = NULL WHERE driver_id = ?`)
+        .run(driverId);
+      return { ok: true, publicSlug: null };
+    }
+
+    const validated = validateAndNormalizePublicSlug(trimmed);
+    if (!validated.ok) {
+      return { ok: false, status: 400, error: validated.error };
+    }
+    const slug = validated.slug;
+
+    // Prevent claiming another driver's permanent driverId or existing custom slug
+    const conflict = this.db
+      .prepare(
+        `SELECT driver_id FROM driver_accounts
+         WHERE (public_slug = ? OR driver_id = ?) AND driver_id <> ?`,
+      )
+      .get(slug, slug, driverId) as { driver_id: string } | undefined;
+    if (conflict) {
+      return {
+        ok: false,
+        status: 409,
+        error: `O link '/book/${slug}' já está em uso por outro motorista. Tente outro apelido.`,
+      };
+    }
+
+    try {
+      this.db
+        .prepare(`UPDATE driver_accounts SET public_slug = ? WHERE driver_id = ?`)
+        .run(slug, driverId);
+      return { ok: true, publicSlug: slug };
+    } catch {
+      return {
+        ok: false,
+        status: 409,
+        error: `O link '/book/${slug}' já está em uso por outro motorista.`,
+      };
+    }
   }
 
   getPixConfig(driverId: string): DriverPixAccountConfig | undefined {
@@ -640,9 +853,10 @@ export class DriverAuthService {
       .prepare(`SELECT display_name, city, pix_key FROM driver_accounts WHERE driver_id = ?`)
       .get(driverId) as { display_name: string; city: string; pix_key: string | null } | undefined;
 
-    if (!row?.pix_key) return undefined;
+    const plainPix = this.decodeStoredPixKey(row?.pix_key ?? null);
+    if (!row || !plainPix) return undefined;
     return {
-      pixKey: row.pix_key,
+      pixKey: plainPix,
       merchantName: row.display_name,
       merchantCity: row.city,
     };
@@ -650,9 +864,13 @@ export class DriverAuthService {
 
   updatePixKey(driverId: string, pixKey: string): void {
     const cleaned = pixKey.trim() || null;
+    const stored =
+      cleaned && this.tokenEncryptionKey
+        ? encryptSecretToken(cleaned, this.tokenEncryptionKey)
+        : cleaned;
     this.db
       .prepare(`UPDATE driver_accounts SET pix_key = ? WHERE driver_id = ?`)
-      .run(cleaned, driverId);
+      .run(stored, driverId);
   }
 
   getPixApiConfig(driverId: string): DriverPixApiConfig | undefined {
@@ -893,6 +1111,19 @@ export class DriverAuthService {
     return rowToVerification(row);
   }
 
+  listExpiredApprovedDriverIds(nowMs: number = Date.now()): string[] {
+    const nowIso = new Date(nowMs).toISOString();
+    const rows = this.db
+      .prepare(
+        `SELECT driver_id FROM driver_verifications
+         WHERE status = 'APPROVED'
+           AND cnh_expires_at_iso IS NOT NULL
+           AND cnh_expires_at_iso <= ?`,
+      )
+      .all(nowIso) as Array<{ driver_id: string }>;
+    return rows.map((r) => r.driver_id);
+  }
+
   suspendIfCnhExpired(driverId: string, nowMs: number = Date.now()): boolean {
     const rec = this.getVerificationRecord(driverId);
     if (!rec || rec.status !== "APPROVED" || !rec.cnhExpiresAtIso) {
@@ -938,6 +1169,7 @@ export class DriverAuthService {
     maxAgeSeconds = 8 * 3600,
     nowMs: number = Date.now(),
   ): { rawToken: string; maxAgeSeconds: number } {
+    this.purgeExpiredSessions(nowMs);
     const rawToken = crypto.randomBytes(32).toString("hex");
     const tokenHash = hashSessionToken(rawToken);
     const createdAtIso = new Date(nowMs).toISOString();
@@ -959,7 +1191,6 @@ export class DriverAuthService {
     const rawToken = cookies[REVIEWER_SESSION_COOKIE_NAME];
     if (!rawToken) return false;
     const nowIso = new Date(nowMs).toISOString();
-    this.db.prepare(`DELETE FROM reviewer_sessions WHERE expires_at_iso <= ?`).run(nowIso);
     const tokenHash = hashSessionToken(rawToken);
     const row = this.db
       .prepare(`SELECT token_hash FROM reviewer_sessions WHERE token_hash = ? AND expires_at_iso > ?`)

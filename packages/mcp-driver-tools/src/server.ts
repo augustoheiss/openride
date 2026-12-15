@@ -3,23 +3,37 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
+  FinancePeriodKindSchema,
   GeoPointSchema,
   OPENRIDE_PROTOCOL_VERSION,
   calculateProfitability,
   type ConfirmSlotResult,
   type DriverPolicy,
+  type FinancePeriodKind,
   type HoldSlotResult,
   type ProfitabilityResult,
   type RouteEstimate,
   type RoutingPort,
   type ScheduleLedgerPort,
 } from "@openride/protocol";
+import {
+  SqliteDriverFinanceStore,
+  compileFinanceAnalystContext,
+  exportFinanceCsv,
+  type CreateFinanceEntryInput,
+  type DynamicCpkReport,
+  type FinanceEntry,
+  type MoedaCsvFormat,
+  type WalletSummary,
+} from "@openride/finance-engine";
 import { z } from "zod";
+import { SqliteScheduleLedger } from "./ledger/sqlite-schedule-ledger.js";
 
 export interface DriverMcpServerDeps {
   policy: DriverPolicy;
   routing: RoutingPort;
   ledger: ScheduleLedgerPort;
+  financeStore?: SqliteDriverFinanceStore;
 }
 
 function jsonToolResponse(payload: unknown, isError = false) {
@@ -36,6 +50,11 @@ function jsonToolResponse(payload: unknown, isError = false) {
 
 export function createDriverMcpServer(deps: DriverMcpServerDeps): McpServer {
   const { policy, routing, ledger } = deps;
+  const financeStore =
+    deps.financeStore ??
+    (ledger instanceof SqliteScheduleLedger
+      ? new SqliteDriverFinanceStore(ledger.getDatabase())
+      : undefined);
 
   const server = new McpServer({
     name: `openride-driver-tools-${policy.driverId}`,
@@ -189,6 +208,148 @@ export function createDriverMcpServer(deps: DriverMcpServerDeps): McpServer {
     },
   );
 
+  if (financeStore) {
+    const syncBookingsIntoWallet = () => {
+      const settlements = ledger.listAllBookingSettlements
+        ? ledger.listAllBookingSettlements(policy.driverId)
+        : ledger.listBookingSettlements(policy.driverId);
+      const goals = financeStore.getGoals(policy.driverId);
+      financeStore.syncFromBookingSettlements(policy.driverId, settlements, goals.timezone);
+    };
+
+    server.registerTool(
+      "get_driver_wallet_summary",
+      {
+        title: "Get Driver Wallet Summary (Day/Week/Month/Year/ByYear/All + R$/h)",
+        description:
+          "Deterministically computes revenue, expenses, net profit, R$/h online and in-ride, CPK, and 0-100 health score in integer cents (0 LLM tokens).",
+        inputSchema: {
+          period: FinancePeriodKindSchema.default("month"),
+          date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+          from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+          to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+          timezone: z.string().min(2).max(64).optional(),
+        },
+      },
+      async (args) => {
+        syncBookingsIntoWallet();
+        const summary = financeStore.computeWalletSummary(policy.driverId, {
+          period: args.period,
+          anchorDate: args.date,
+          from: args.from,
+          to: args.to,
+          timezone: args.timezone,
+          policyOperatingCostPerKmCents: policy.operatingCostPerKmCents,
+        });
+        return jsonToolResponse(summary);
+      },
+    );
+
+    server.registerTool(
+      "record_driver_finance_entry",
+      {
+        title: "Record Driver Revenue, Cost, Prorated Expense or Deposit",
+        description:
+          "Records a sovereign integer-cent financial ledger entry (supports Assistente Moeda periodStart..periodEnd proration for annual insurance/IPVA).",
+        inputSchema: {
+          entryType: z.enum([
+            "revenue",
+            "expense",
+            "deposit",
+            "waiver",
+            "partner_in",
+            "partner_out",
+          ]),
+          category: z.string().min(2).max(64),
+          amountCents: z.number().int().min(0),
+          date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          description: z.string().max(240).optional(),
+          odometerKm: z.number().min(0).optional(),
+          liters: z.number().min(0).optional(),
+          periodStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+          periodEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+          sourceRef: z.string().max(128).optional(),
+        },
+      },
+      async (args) => {
+        const entry = financeStore.recordEntry(policy.driverId, {
+          ...args,
+          source: "a2a_agent",
+        });
+        return jsonToolResponse(entry);
+      },
+    );
+
+    server.registerTool(
+      "compute_driver_cpk",
+      {
+        title: "Compute Dynamic Vehicle CPK & PolicyGuard Drift",
+        description:
+          "Calculates dynamic cost-per-km (fuel, wear, depreciation, insurance/IPVA), Weibull maintenance risk, and compares against PolicyGuard floor.",
+        inputSchema: {},
+      },
+      async () => {
+        syncBookingsIntoWallet();
+        const summary = financeStore.computeWalletSummary(policy.driverId, {
+          period: "month",
+          policyOperatingCostPerKmCents: policy.operatingCostPerKmCents,
+        });
+        return jsonToolResponse(summary.cpk);
+      },
+    );
+
+    server.registerTool(
+      "get_driver_financial_analyst_context",
+      {
+        title: "Get Deterministic Financial Analyst Context (Assistente Moeda Protocol)",
+        description:
+          "Compiles a zero-LLM-token Markdown + JSON DRE, hourly economics, CPK, and health report ready for any personal AI agent.",
+        inputSchema: {
+          period: FinancePeriodKindSchema.default("month"),
+          date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+          from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+          to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+          timezone: z.string().min(2).max(64).optional(),
+        },
+      },
+      async (args) => {
+        syncBookingsIntoWallet();
+        const summary = financeStore.computeWalletSummary(policy.driverId, {
+          period: args.period,
+          anchorDate: args.date,
+          from: args.from,
+          to: args.to,
+          timezone: args.timezone,
+          policyOperatingCostPerKmCents: policy.operatingCostPerKmCents,
+        });
+        return jsonToolResponse(compileFinanceAnalystContext(summary));
+      },
+    );
+
+    server.registerTool(
+      "export_moeda_csv",
+      {
+        title: "Export Lossless CSV (Assistente Moeda v3 / Sekundo Omni-CSV / Excel)",
+        description:
+          "Exports the driver's complete sovereign ledger in lossless Assistente Moeda v3, Sekundo Omni-CSV, or PT-BR Excel format.",
+        inputSchema: {
+          format: z.enum(["moeda_v3", "sekundo_omni", "excel_tabular"]).default("moeda_v3"),
+        },
+      },
+      async ({ format }) => {
+        syncBookingsIntoWallet();
+        const exported = exportFinanceCsv({
+          format,
+          driverId: policy.driverId,
+          entries: financeStore.listEntries(policy.driverId),
+          goals: financeStore.getGoals(policy.driverId),
+          vehicle: financeStore.getVehicleProfile(policy.driverId),
+        });
+        return jsonToolResponse(exported);
+      },
+    );
+  }
+
   return server;
 }
 
@@ -239,6 +400,20 @@ export interface EmbeddedMcpDriverToolkit {
     nowIso?: string;
   }): Promise<ConfirmSlotResult>;
   releaseHold(quoteId: string): Promise<{ released: boolean; quoteId: string }>;
+  getDriverWalletSummary?(args?: {
+    period?: FinancePeriodKind;
+    date?: string;
+    from?: string;
+    to?: string;
+    timezone?: string;
+  }): Promise<WalletSummary>;
+  recordDriverFinanceEntry?(args: CreateFinanceEntryInput): Promise<FinanceEntry>;
+  computeDriverCpk?(): Promise<DynamicCpkReport>;
+  exportMoedaCsv?(format?: MoedaCsvFormat): Promise<{
+    filename: string;
+    contentType: string;
+    content: string;
+  }>;
   listTools(): Promise<string[]>;
   close(): Promise<void>;
 }
@@ -293,6 +468,28 @@ export async function createEmbeddedMcpDriverToolkit(
     async releaseHold(quoteId) {
       const res = await client.callTool({ name: "release_hold", arguments: { quoteId } });
       return parseToolJson<{ released: boolean; quoteId: string }>(res);
+    },
+    async getDriverWalletSummary(args = {}) {
+      const res = await client.callTool({
+        name: "get_driver_wallet_summary",
+        arguments: { period: "month", ...args },
+      });
+      return parseToolJson<WalletSummary>(res);
+    },
+    async recordDriverFinanceEntry(args) {
+      const res = await client.callTool({
+        name: "record_driver_finance_entry",
+        arguments: args,
+      });
+      return parseToolJson<FinanceEntry>(res);
+    },
+    async computeDriverCpk() {
+      const res = await client.callTool({ name: "compute_driver_cpk", arguments: {} });
+      return parseToolJson<DynamicCpkReport>(res);
+    },
+    async exportMoedaCsv(format = "moeda_v3") {
+      const res = await client.callTool({ name: "export_moeda_csv", arguments: { format } });
+      return parseToolJson<{ filename: string; contentType: string; content: string }>(res);
     },
     async listTools() {
       const list = await client.listTools();

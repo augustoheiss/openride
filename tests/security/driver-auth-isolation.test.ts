@@ -144,6 +144,7 @@ describe("Onda 3.5 — Modo Real, Auth Individual (Cookie HttpOnly), Isolamento 
         hasEarDeclaration: true,
         hasAppInsuranceDeclaration: true,
         rememberMe: true,
+        termsAccepted: true,
       }),
     });
     expect(regA.status).toBe(201);
@@ -168,6 +169,7 @@ describe("Onda 3.5 — Modo Real, Auth Individual (Cookie HttpOnly), Isolamento 
         vehicleClass: "suv",
         baseLocation: { lat: -23.6261, lng: -46.6564 },
         pixKey: "pix-synthetic-beta-002@example.com",
+        termsAccepted: true,
       }),
     });
     expect(regB.status).toBe(201);

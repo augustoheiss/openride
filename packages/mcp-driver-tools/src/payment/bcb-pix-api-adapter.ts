@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import dns from "node:dns/promises";
+import { isIP } from "node:net";
 import {
   type PaymentMethod,
   type PaymentPort,
@@ -10,6 +12,108 @@ import {
   BrCodePixPaymentAdapter,
   type DriverPixAccountConfig,
 } from "./brcode-pix-adapter.js";
+
+const BLOCKED_PIX_HOSTS = new Set([
+  "0.0.0.0",
+  "169.254.169.254",
+  "metadata.google.internal",
+  "metadata.goog",
+  "::",
+  "::0",
+]);
+
+function isPrivateOrBlockedIp(ip: string, allowLoopback: boolean): boolean {
+  const lower = ip.toLowerCase().replace(/^\[|\]$/g, "");
+  const ver = isIP(lower);
+  if (ver === 4) {
+    if (lower.startsWith("0.") || lower.startsWith("169.254.")) return true;
+    if (lower.startsWith("127.")) return !allowLoopback;
+    if (
+      lower.startsWith("10.") ||
+      lower.startsWith("192.168.") ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(lower) ||
+      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(lower)
+    ) {
+      return true;
+    }
+    return false;
+  }
+  if (ver === 6) {
+    if (lower === "::1" || lower === "0:0:0:0:0:0:0:1") return !allowLoopback;
+    if (
+      lower === "::" ||
+      lower === "::0" ||
+      lower.startsWith("fe80:") ||
+      /^fe[89ab][0-9a-f]:/.test(lower) ||
+      /^f[cd][0-9a-f]{2}:/.test(lower)
+    ) {
+      return true;
+    }
+    const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(lower)?.[1];
+    if (mapped) return isPrivateOrBlockedIp(mapped, allowLoopback);
+  }
+  return false;
+}
+
+export async function assertSafePixApiBaseUrl(
+  rawUrl: string,
+  options: { requireHttps?: boolean; allowLoopback?: boolean; allowUnresolvedHostname?: boolean } = {},
+): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error("URL da API Pix inválida.");
+  }
+  const allowLoopback = options.allowLoopback ?? false;
+  const requireHttps = options.requireHttps ?? !allowLoopback;
+
+  if (requireHttps) {
+    if (parsed.protocol !== "https:") {
+      throw new Error("URL da API Pix em produção deve usar HTTPS.");
+    }
+  } else if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("Protocolo não permitido na URL da API Pix (somente HTTPS/HTTP).");
+  }
+
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (BLOCKED_PIX_HOSTS.has(host)) {
+    throw new Error("Host bloqueado por proteção anti-SSRF na API Pix.");
+  }
+  if (host === "localhost" || host.endsWith(".localhost")) {
+    if (!allowLoopback) {
+      throw new Error("Host loopback bloqueado em modo de produção na API Pix.");
+    }
+    return parsed;
+  }
+
+  if (isIP(host) !== 0) {
+    if (isPrivateOrBlockedIp(host, allowLoopback)) {
+      throw new Error("Endereço IP interno/privado bloqueado por proteção anti-SSRF na API Pix.");
+    }
+    return parsed;
+  }
+
+  try {
+    const records = await dns.lookup(host, { all: true });
+    for (const rec of records) {
+      if (isPrivateOrBlockedIp(rec.address, allowLoopback)) {
+        throw new Error("DNS da API Pix resolveu para endereço interno/privado bloqueado.");
+      }
+    }
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      err.message.includes("interno/privado bloqueado")
+    ) {
+      throw err;
+    }
+    if (!options.allowUnresolvedHostname) {
+      throw new Error("Não foi possível resolver o DNS público da URL da API Pix.");
+    }
+  }
+  return parsed;
+}
 
 export type PixApiProviderKind = "bcb_simulator" | "efi" | "inter" | "asaas" | "generic_bcb";
 
@@ -141,11 +245,25 @@ export class BcbPixApiPaymentAdapter implements PaymentPort {
 
     // If driver configured an external BCB Pix API endpoint + token, invoke official BCB v2 refund endpoint
     if (apiCfg && apiCfg.provider !== "bcb_simulator" && apiCfg.apiBaseUrl && apiCfg.apiToken) {
+      try {
+        await assertSafePixApiBaseUrl(apiCfg.apiBaseUrl, {
+          allowLoopback: this.allowSimulatorFallback,
+          requireHttps: !this.allowSimulatorFallback,
+        });
+      } catch (err) {
+        return {
+          ok: false,
+          code: "PROVIDER_ERROR",
+          reason: err instanceof Error ? err.message : "URL da API Pix bloqueada por segurança.",
+        };
+      }
+
       const base = apiCfg.apiBaseUrl.replace(/\/+$/, "");
       const url = `${base}/v2/pix/${encodeURIComponent(cmd.endToEndId)}/devolucao/${encodeURIComponent(cmd.refundId)}`;
       try {
         const res = await this.fetchImpl(url, {
           method: "PUT",
+          redirect: "error",
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${apiCfg.apiToken}`,
@@ -170,7 +288,7 @@ export class BcbPixApiPaymentAdapter implements PaymentPort {
           return {
             ok: false,
             code: "PROVIDER_ERROR",
-            reason: `API Pix BCB retornou HTTP ${res.status}: ${text.slice(0, 180)}`,
+            reason: `API Pix BCB retornou HTTP ${res.status} (resposta externa omitida por segurança).`,
           };
         }
 

@@ -54,6 +54,7 @@ describe("Onda 4 — Travinhas de Produção: Rate-Limit 429, Colegas Handoff no
         city: "São Paulo",
         state: "SP",
         baseLocation: { lat: -23.5614, lng: -46.6559 },
+        termsAccepted: true,
       }),
     });
 
@@ -105,6 +106,7 @@ describe("Onda 4 — Travinhas de Produção: Rate-Limit 429, Colegas Handoff no
         city: "São Paulo",
         state: "SP",
         baseLocation: { lat: -23.5614, lng: -46.6559 },
+        termsAccepted: true,
       }),
     });
     const cookieAlpha = cookiePair(regAlpha.headers.get("set-cookie"));
@@ -120,6 +122,7 @@ describe("Onda 4 — Travinhas de Produção: Rate-Limit 429, Colegas Handoff no
         city: "São Paulo",
         state: "SP",
         baseLocation: { lat: -23.5667, lng: -46.7019 },
+        termsAccepted: true,
       }),
     });
     const betaId = ((await regBeta.json()) as { driver: { driverId: string } }).driver.driverId;

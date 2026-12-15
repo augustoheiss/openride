@@ -148,6 +148,8 @@ export class TelemetryEngine {
   private readonly maxActivePings: number;
   private readonly activePings = new Map<string, ActivePingRecord>();
 
+  private lastPrunedDayKey = "";
+
   constructor(options: TelemetryEngineOptions = {}) {
     const dbPath = options.dbPath ?? ":memory:";
     if (dbPath !== ":memory:") {
@@ -168,6 +170,39 @@ export class TelemetryEngine {
     this.maxActivePings = options.maxActivePings ?? 2000;
 
     this.initSchema();
+    this.pruneOldDailyStats(30);
+  }
+
+  /**
+   * Keeps aggregated telemetry SQLite bounded on long-running deployments (default 30 days).
+   */
+  pruneOldDailyStats(retentionDays = 30, nowMs: number = Date.now()): {
+    cutoffDayKey: string;
+    deletedRows: number;
+  } {
+    const days = Math.max(1, Math.min(365, Math.round(retentionDays)));
+    const cutoffDayKey = getBrtDayKey(nowMs - days * 86_400_000);
+    const cutoffHourKey = getUtcHourKey(nowMs - days * 86_400_000);
+    let deletedRows = 0;
+    deletedRows += Number(
+      this.db.prepare(`DELETE FROM corridor_daily_stats WHERE day_key < ?`).run(cutoffDayKey)
+        .changes,
+    );
+    deletedRows += Number(
+      this.db.prepare(`DELETE FROM corridor_passes_dedup WHERE day_key < ?`).run(cutoffDayKey)
+        .changes,
+    );
+    deletedRows += Number(
+      this.db.prepare(`DELETE FROM h3_daily_stats WHERE day_key < ?`).run(cutoffDayKey).changes,
+    );
+    deletedRows += Number(
+      this.db.prepare(`DELETE FROM h3_passes_dedup WHERE day_key < ?`).run(cutoffDayKey).changes,
+    );
+    deletedRows += Number(
+      this.db.prepare(`DELETE FROM h3_hourly_demand WHERE hour_key < ?`).run(cutoffHourKey).changes,
+    );
+    this.lastPrunedDayKey = getBrtDayKey(nowMs);
+    return { cutoffDayKey, deletedRows };
   }
 
   private initSchema(): void {
@@ -228,6 +263,10 @@ export class TelemetryEngine {
   ingestPing(rawPing: unknown, nowMs: number = Date.now()): ActiveVehicleView {
     const ping = VehiclePingSchema.parse(rawPing);
     this.pruneExpired(nowMs);
+    const todayKey = getBrtDayKey(nowMs);
+    if (todayKey !== this.lastPrunedDayKey) {
+      this.pruneOldDailyStats(30, nowMs);
+    }
     if (!this.activePings.has(ping.ephemeralId) && this.activePings.size >= this.maxActivePings) {
       throw new Error(`Telemetry active ping capacity exceeded (${this.maxActivePings})`);
     }

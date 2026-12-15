@@ -230,8 +230,8 @@
         </div>
 
         <h2 style="margin-top:22px;">4. Recebimento Pix Direto (Privado · Opcional)</h2>
-        <label for="pixKey">Chave Pix (opcional — NUNCA exibida no diretório nem no AgentCard)</label>
-        <input id="pixKey" maxlength="120" placeholder="Chave aleatória EVP, e-mail ou telefone (pode configurar depois)" />
+        <label for="pixKey">Chave Pix (opcional, máx. 77 caracteres — NUNCA exibida no diretório nem no AgentCard)</label>
+        <input id="pixKey" maxlength="77" placeholder="Chave aleatória EVP, e-mail ou telefone (pode configurar depois)" />
         <div class="muted" style="margin-top:4px;font-size:0.82rem;">
           Usada somente para gerar o código <strong>Pix Copia e Cola</strong> oficial do Banco Central quando uma corrida for confirmada.
         </div>
@@ -281,6 +281,7 @@
 
       let basePlace = null;
       let searchTimer = null;
+      let resolvedTermsVersion = "2026-12-15-v1";
 
       function updateMarginPreview() {
         const price = Number(document.getElementById("pricePerKm").value || 0);
@@ -295,7 +296,11 @@
 
       function setResolvedPlace(place) {
         basePlace = place;
-        document.getElementById("city").value = place.city || place.label.split(",")[0].trim();
+        const cityEl = document.getElementById("city");
+        const candidateCity = place.city || (!String(place.label || "").startsWith("Ponto GPS") ? place.label.split(",")[0].trim() : "");
+        if (candidateCity) {
+          cityEl.value = candidateCity;
+        }
         if (place.state && place.state.length === 2) {
           document.getElementById("state").value = place.state.toUpperCase();
         }
@@ -443,7 +448,7 @@
             hasAppInsuranceDeclaration: document.getElementById("hasAppInsurance").checked,
             emailAlertsEnabled: document.getElementById("emailAlertsEnabled").checked,
             termsAccepted: document.getElementById("acceptTerms").checked,
-            termsVersion: "2026-12-15-v1",
+            termsVersion: resolvedTermsVersion,
             rememberMe: document.getElementById("rememberMe").checked,
           };
 
@@ -474,9 +479,13 @@
         }
       });
 
-      fetch("/api/public/config")
-        .then((r) => r.json())
+      const configPromise = window.openrideGetPublicConfig
+        ? window.openrideGetPublicConfig()
+        : fetch("/api/public/config").then((r) => r.json());
+      configPromise
         .then((cfg) => {
+          if (!cfg) return;
+          if (cfg.termsVersion) resolvedTermsVersion = cfg.termsVersion;
           if (cfg.requireKyc) {
             document.getElementById("kycInfoBanner").classList.remove("hidden");
           }

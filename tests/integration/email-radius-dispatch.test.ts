@@ -214,6 +214,7 @@ describe("Onda 8.1 — Alertas Automáticos por E-mail, Dual-Channel & Migraçã
           hasEarDeclaration: true,
           hasAppInsuranceDeclaration: true,
           emailAlertsEnabled: input.emailAlertsEnabled,
+          termsAccepted: true,
         }),
       });
       expect(res.status).toBe(201);

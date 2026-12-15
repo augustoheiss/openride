@@ -65,6 +65,7 @@ describe("Onda 6 — GPS Ao Vivo Autenticado, Sincronização de Corrida Ativa &
         minNetPerKmCents: 180,
         hasEarDeclaration: true,
         hasAppInsuranceDeclaration: true,
+        termsAccepted: true,
       }),
     });
     expect(regRes.status).toBe(201);
