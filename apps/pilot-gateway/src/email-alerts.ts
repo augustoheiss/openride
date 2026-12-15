@@ -571,6 +571,103 @@ export function formatPasswordResetEmail(input: {
   };
 }
 
+export function formatTwoFactorOtpEmail(input: {
+  displayName: string;
+  code: string;
+  expiresMinutes: number;
+}): { subject: string; text: string; html: string } {
+  const subject = stripCrlf(`🔐 Código de verificação (2FA): ${input.code} — OpenRide`);
+  const text = [
+    `Olá, ${input.displayName}!`,
+    `Seu código de verificação em duas etapas (2FA) no OpenRide é: ${input.code}`,
+    `Este código expira em ${input.expiresMinutes} minutos e só pode ser usado uma vez.`,
+    "",
+    "Se você não tentou entrar na sua conta agora, recomendamos trocar sua senha.",
+  ].join("\n");
+  const bodyHtml = [
+    `<p style="margin:0 0 10px;">Olá, <strong>${escapeHtml(input.displayName)}</strong>!</p>`,
+    `<p style="margin:0 0 12px;">Use o código abaixo para concluir seu login no OpenRide (válido por <strong>${input.expiresMinutes} min</strong>):</p>`,
+    `<div style="text-align:center;margin:16px 0;"><span style="display:inline-block;padding:12px 24px;border-radius:10px;background:#0f172a;border:1px solid #334155;font-size:26px;font-weight:800;letter-spacing:6px;color:#34d399;font-family:monospace;">${escapeHtml(input.code)}</span></div>`,
+    `<p style="margin:0;font-size:12px;color:#94a3b8;">Nunca compartilhe este código com terceiros.</p>`,
+  ].join("");
+  return {
+    subject,
+    text,
+    html: renderEmailShell(
+      "Código de verificação em duas etapas",
+      "OpenRide · 2FA",
+      bodyHtml,
+      "Se você não tentou fazer login agora, ignore este e-mail e altere sua senha.",
+    ),
+  };
+}
+
+export function formatPassengerEmailVerificationEmail(input: {
+  displayName: string;
+  verifyUrl: string;
+}): { subject: string; text: string; html: string } {
+  const subject = "✉️ Confirme seu e-mail para usar o OpenRide";
+  const text = [
+    `Olá, ${input.displayName}!`,
+    `Obrigado por criar sua conta de passageiro no OpenRide (0% taxa de intermediação).`,
+    `Clique no link abaixo para confirmar seu endereço de e-mail (válido por 24 horas):`,
+    input.verifyUrl,
+  ].join("\n");
+  const bodyHtml = [
+    `<p style="margin:0 0 10px;">Olá, <strong>${escapeHtml(input.displayName)}</strong>!</p>`,
+    `<p style="margin:0 0 14px;">Para ativar sua conta de passageiro no OpenRide e exibir seu histórico verificado de viagens, confirme seu e-mail clicando abaixo:</p>`,
+    `<div style="text-align:center;margin:16px 0;"><a href="${escapeHtml(input.verifyUrl)}" style="display:inline-block;padding:12px 22px;border-radius:8px;background:#10b981;color:#052e16;font-weight:800;text-decoration:none;">Confirmar Meu E-mail →</a></div>`,
+    `<p style="margin:0;font-size:12px;color:#94a3b8;word-break:break-all;">Link direto: ${escapeHtml(input.verifyUrl)}</p>`,
+  ].join("");
+  return {
+    subject,
+    text,
+    html: renderEmailShell(
+      "Confirme seu e-mail no OpenRide",
+      "OpenRide · Conta de Passageiro",
+      bodyHtml,
+      "Se você não criou uma conta no OpenRide, basta ignorar esta mensagem.",
+    ),
+  };
+}
+
+export function formatNewRecommendationAdminEmail(input: {
+  authorRole: "passenger" | "driver";
+  targetId: string;
+  rating: number;
+  comment: string;
+  publicBaseUrl: string;
+}): { subject: string; text: string; html: string } {
+  const base = input.publicBaseUrl.replace(/\/+$/, "");
+  const reviewUrl = `${base}/admin/verificacao`;
+  const roleLabel = input.authorRole === "passenger" ? "Passageiro → Motorista" : "Motorista → Passageiro";
+  const stars = "★".repeat(Math.max(1, Math.min(5, input.rating)));
+  const subject = stripCrlf(`💬 Nova recomendação anônima aguardando aprovação (${stars}) — OpenRide`);
+  const text = [
+    `Nova recomendação anônima aguardando moderação (${roleLabel}):`,
+    `Alvo: ${input.targetId}`,
+    `Nota: ${input.rating}/5`,
+    `Comentário: "${input.comment}"`,
+    "",
+    `Aprovar ou recusar em: ${reviewUrl}`,
+  ].join("\n");
+  const bodyHtml = [
+    `<p style="margin:0 0 10px;"><strong>${escapeHtml(roleLabel)}</strong> · Alvo: <code>${escapeHtml(input.targetId)}</code> · Nota: <strong style="color:#fbbf24;">${escapeHtml(stars)} (${input.rating}/5)</strong></p>`,
+    `<blockquote style="margin:0 0 14px;padding:10px 12px;border-left:3px solid #10b981;background:#0f172a;color:#e2e8f0;">${escapeHtml(input.comment)}</blockquote>`,
+    `<div style="text-align:center;"><a href="${escapeHtml(reviewUrl)}" style="display:inline-block;padding:10px 20px;border-radius:8px;background:#10b981;color:#052e16;font-weight:800;text-decoration:none;">Moderar em /admin/verificacao →</a></div>`,
+  ].join("");
+  return {
+    subject,
+    text,
+    html: renderEmailShell(
+      "Recomendação anônima pendente de aprovação",
+      "OpenRide · Moderação",
+      bodyHtml,
+      "Recomendações nunca são publicadas antes da aprovação de um administrador.",
+    ),
+  };
+}
+
 export function formatTestAlertEmail(
   radiusKm: number,
   publicBaseUrl: string,

@@ -136,6 +136,11 @@ export interface BookingLiveTrackingRecord {
   driverLat?: number;
   driverLng?: number;
   driverSpeedKmh?: number;
+  passengerBoardingConfirmedAtIso?: string;
+  driverBoardingConfirmedAtIso?: string;
+  terminatedEarlyReason?: string;
+  terminatedAtLat?: number;
+  terminatedAtLng?: number;
   updatedAtIso: string;
 }
 
@@ -245,6 +250,20 @@ export interface ScheduleLedgerPort {
   }): BookingLiveTrackingRecord;
   getBookingTracking(driverId: string, bookingId: string): BookingLiveTrackingRecord | undefined;
   listBookingTrackings(driverId: string): BookingLiveTrackingRecord[];
+  confirmPassengerBoarding?(
+    driverId: string,
+    bookingId: string,
+    nowIso?: string,
+  ): BookingLiveTrackingRecord | null;
+  recordEarlyTerminationAudit?(input: {
+    driverId: string;
+    bookingId: string;
+    reason: string;
+    lat?: number;
+    lng?: number;
+    nowIso?: string;
+  }): BookingLiveTrackingRecord | null;
+  countCompletedRides?(driverId: string): number;
   tryMarkWebhookProcessed(messageId: string, nowIso?: string): boolean;
   isMandateReplayed(mandateId: string, idempotencyKey: string): boolean;
   tryConsumeMandate(mandateId: string, idempotencyKey: string, nowIso?: string): ConsumeMandateResult;

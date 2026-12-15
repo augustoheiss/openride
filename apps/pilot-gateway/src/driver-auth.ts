@@ -13,9 +13,21 @@ import type {
 } from "@openride/protocol";
 import type { DriverPixAccountConfig, DriverPixApiConfig, PixApiProviderKind } from "@openride/mcp-driver-tools";
 import { maskEmailAddress } from "./email-alerts.js";
+import {
+  buildTotpOtpAuthUri,
+  generateNumericEmailOtp,
+  generateRecoveryCodes,
+  generateTotpSecret,
+  hashTwoFactorCode,
+  verifyTotpCode,
+} from "./totp.js";
+import { sanitizeVehicleFeatures, type VehicleFeatureCode } from "./vehicle-catalog.js";
 
 export const SESSION_COOKIE_NAME = "openride_session" as const;
 export const REVIEWER_SESSION_COOKIE_NAME = "openride_reviewer_session" as const;
+export const TRUSTED_DEVICE_COOKIE_NAME = "openride_trusted_device" as const;
+export const PASSENGER_SESSION_COOKIE_NAME = "openride_pax_session" as const;
+export const OAUTH_STATE_COOKIE_NAME = "openride_oauth_state" as const;
 export const CURRENT_TERMS_VERSION = "2026-12-15-v1" as const;
 
 export const DriverRegisterInputSchema = z.object({
@@ -38,6 +50,8 @@ export const DriverRegisterInputSchema = z.object({
   vehicleModel: z.string().trim().min(2).max(60).optional(),
   vehicleColor: z.string().trim().min(2).max(30).optional(),
   vehiclePlate: z.string().trim().min(7).max(10).optional(),
+  vehicleYear: z.number().int().min(1980).max(2035).optional(),
+  vehicleFeatures: z.array(z.string().max(40)).max(12).optional(),
   hasEarDeclaration: z.boolean().default(true),
   hasAppInsuranceDeclaration: z.boolean().default(true),
   emailAlertsEnabled: z.boolean().optional(),
@@ -51,7 +65,40 @@ export interface DriverVehicleInfo {
   model?: string;
   color?: string;
   plate?: string;
+  year?: number;
+  features?: VehicleFeatureCode[];
 }
+
+export interface DriverProfilePrivacy {
+  publicProfileDiscreet: boolean;
+  showAvatarPublicly: boolean;
+}
+
+export type TwoFactorMethod = "none" | "totp" | "email";
+
+export interface TwoFactorStatus {
+  method: TwoFactorMethod;
+  enabled: boolean;
+  remainingBackupCodes: number;
+  trustedDevicesCount: number;
+}
+
+export interface TrustedDeviceSummary {
+  deviceId: string;
+  label: string;
+  createdAtIso: string;
+  expiresAtIso: string;
+}
+
+export interface AuthenticatedPassenger {
+  passengerId: string;
+  email: string;
+  displayName: string;
+  emailVerified: boolean;
+  authProvider: "password" | "google";
+}
+
+export type ModelMatchAlertScope = "off" | "state" | "anywhere";
 
 export function normalizeBrazilLicensePlate(raw?: string): string | undefined {
   if (!raw) return undefined;
@@ -92,6 +139,7 @@ export interface DriverAlertPreferences {
   alertRadiusKm: number;
   alertFromBaseWhenOffline: boolean;
   minAlertCooldownSec: number;
+  alertOnModelMatchScope: ModelMatchAlertScope;
   updatedAtIso?: string;
 }
 
@@ -103,6 +151,7 @@ export interface UpsertDriverAlertPrefsInput {
   alertRadiusKm: number;
   alertFromBaseWhenOffline?: boolean;
   minAlertCooldownSec?: number;
+  alertOnModelMatchScope?: ModelMatchAlertScope;
 }
 
 function maskPhoneE164(e164?: string): string | undefined {
@@ -310,6 +359,66 @@ export function buildClearReviewerSessionCookieHeader(): string {
   return `${REVIEWER_SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`;
 }
 
+export function buildTrustedDeviceCookieHeader(
+  rawToken: string,
+  maxAgeSeconds: number,
+  secure: boolean,
+): string {
+  const parts = [
+    `${TRUSTED_DEVICE_COOKIE_NAME}=${encodeURIComponent(rawToken)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Strict",
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (secure) parts.push("Secure");
+  return parts.join("; ");
+}
+
+export function buildClearTrustedDeviceCookieHeader(): string {
+  return `${TRUSTED_DEVICE_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`;
+}
+
+export function buildPassengerSessionCookieHeader(
+  rawToken: string,
+  maxAgeSeconds: number,
+  secure: boolean,
+): string {
+  const parts = [
+    `${PASSENGER_SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (secure) parts.push("Secure");
+  return parts.join("; ");
+}
+
+export function buildClearPassengerSessionCookieHeader(): string {
+  return `${PASSENGER_SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+}
+
+export function buildOAuthStateCookieHeader(
+  rawValue: string,
+  maxAgeSeconds: number,
+  secure: boolean,
+): string {
+  const parts = [
+    `${OAUTH_STATE_COOKIE_NAME}=${encodeURIComponent(rawValue)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (secure) parts.push("Secure");
+  return parts.join("; ");
+}
+
+export function buildClearOAuthStateCookieHeader(): string {
+  return `${OAUTH_STATE_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+}
+
 export interface VerificationQueueItem {
   driverId: string;
   displayName: string;
@@ -500,6 +609,55 @@ export class DriverAuthService {
       CREATE INDEX IF NOT EXISTS idx_kyc_docs_driver ON driver_verification_docs (driver_id, purged_at_iso);
       CREATE INDEX IF NOT EXISTS idx_verifications_status_expiry ON driver_verifications (status, cnh_expires_at_iso);
       CREATE INDEX IF NOT EXISTS idx_password_resets_expiry ON driver_password_resets (expires_at_iso);
+
+      CREATE TABLE IF NOT EXISTS driver_trusted_devices (
+        token_hash TEXT PRIMARY KEY,
+        device_id TEXT NOT NULL,
+        driver_id TEXT NOT NULL,
+        label TEXT NOT NULL,
+        created_at_iso TEXT NOT NULL,
+        expires_at_iso TEXT NOT NULL,
+        FOREIGN KEY (driver_id) REFERENCES driver_accounts(driver_id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS driver_twofa_challenges (
+        challenge_id TEXT PRIMARY KEY,
+        driver_id TEXT NOT NULL,
+        method TEXT NOT NULL CHECK (method IN ('totp', 'email')),
+        code_hash TEXT,
+        remember_me INTEGER NOT NULL DEFAULT 1,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        created_at_iso TEXT NOT NULL,
+        expires_at_iso TEXT NOT NULL,
+        FOREIGN KEY (driver_id) REFERENCES driver_accounts(driver_id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS passenger_accounts (
+        passenger_id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        password_salt TEXT,
+        password_hash TEXT,
+        google_sub TEXT UNIQUE,
+        display_name TEXT NOT NULL,
+        email_verified INTEGER NOT NULL DEFAULT 0,
+        email_verify_token_hash TEXT,
+        email_verify_expires_at_iso TEXT,
+        created_at_iso TEXT NOT NULL,
+        terms_version TEXT,
+        terms_accepted_at_iso TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS passenger_sessions (
+        token_hash TEXT PRIMARY KEY,
+        passenger_id TEXT NOT NULL,
+        created_at_iso TEXT NOT NULL,
+        expires_at_iso TEXT NOT NULL,
+        FOREIGN KEY (passenger_id) REFERENCES passenger_accounts(passenger_id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_trusted_devices_driver ON driver_trusted_devices (driver_id, expires_at_iso);
+      CREATE INDEX IF NOT EXISTS idx_twofa_challenges_expiry ON driver_twofa_challenges (expires_at_iso);
+      CREATE INDEX IF NOT EXISTS idx_passenger_sessions_expiry ON passenger_sessions (expires_at_iso);
     `);
 
     const alertCols = this.db
@@ -512,6 +670,11 @@ export class DriverAuthService {
     if (!alertColNames.has("email_alerts_enabled")) {
       this.db.exec(
         `ALTER TABLE driver_alert_prefs ADD COLUMN email_alerts_enabled INTEGER NOT NULL DEFAULT 0;`,
+      );
+    }
+    if (!alertColNames.has("alert_on_model_match_scope")) {
+      this.db.exec(
+        `ALTER TABLE driver_alert_prefs ADD COLUMN alert_on_model_match_scope TEXT NOT NULL DEFAULT 'off';`,
       );
     }
 
@@ -542,6 +705,41 @@ export class DriverAuthService {
     if (!accountColNames.has("vehicle_plate_enc")) {
       this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN vehicle_plate_enc TEXT;`);
     }
+    if (!accountColNames.has("vehicle_year")) {
+      this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN vehicle_year INTEGER;`);
+    }
+    if (!accountColNames.has("vehicle_features_json")) {
+      this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN vehicle_features_json TEXT;`);
+    }
+    if (!accountColNames.has("public_profile_discreet")) {
+      this.db.exec(
+        `ALTER TABLE driver_accounts ADD COLUMN public_profile_discreet INTEGER NOT NULL DEFAULT 1;`,
+      );
+    }
+    if (!accountColNames.has("show_avatar_publicly")) {
+      this.db.exec(
+        `ALTER TABLE driver_accounts ADD COLUMN show_avatar_publicly INTEGER NOT NULL DEFAULT 0;`,
+      );
+    }
+    if (!accountColNames.has("google_sub")) {
+      this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN google_sub TEXT;`);
+    }
+    if (!accountColNames.has("twofa_method")) {
+      this.db.exec(
+        `ALTER TABLE driver_accounts ADD COLUMN twofa_method TEXT NOT NULL DEFAULT 'none';`,
+      );
+    }
+    if (!accountColNames.has("twofa_secret_enc")) {
+      this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN twofa_secret_enc TEXT;`);
+    }
+    if (!accountColNames.has("twofa_backup_codes_json")) {
+      this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN twofa_backup_codes_json TEXT;`);
+    }
+    this.db.exec(
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_driver_accounts_google_sub
+       ON driver_accounts (google_sub)
+       WHERE google_sub IS NOT NULL;`,
+    );
 
     const verCols = this.db
       .prepare(`PRAGMA table_info(driver_verifications)`)
@@ -581,6 +779,9 @@ export class DriverAuthService {
     vehicleModel?: string;
     vehicleColor?: string;
     vehiclePlate?: string;
+    vehicleYear?: number;
+    vehicleFeatures?: VehicleFeatureCode[];
+    googleSub?: string;
     termsVersion?: string;
     termsAcceptedAtIso?: string;
   }): StoredDriverAccount {
@@ -608,14 +809,24 @@ export class DriverAuthService {
       normPlate && this.tokenEncryptionKey
         ? encryptSecretToken(normPlate, this.tokenEncryptionKey)
         : normPlate;
+    const cleanYear =
+      typeof input.vehicleYear === "number" &&
+      Number.isInteger(input.vehicleYear) &&
+      input.vehicleYear >= 1980 &&
+      input.vehicleYear <= 2035
+        ? input.vehicleYear
+        : null;
+    const cleanFeatures = sanitizeVehicleFeatures(input.vehicleFeatures);
+    const featuresJson = cleanFeatures.length > 0 ? JSON.stringify(cleanFeatures) : null;
+    const cleanGoogleSub = input.googleSub?.trim() || null;
 
     this.db
       .prepare(
         `INSERT INTO driver_accounts (
           driver_id, email, password_salt, password_hash, display_name, city, pix_key,
           created_at_iso, terms_version, terms_accepted_at_iso,
-          vehicle_model, vehicle_color, vehicle_plate_enc
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          vehicle_model, vehicle_color, vehicle_plate_enc, vehicle_year, vehicle_features_json, google_sub
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         driverId,
@@ -631,6 +842,9 @@ export class DriverAuthService {
         cleanModel,
         cleanColor,
         storedPlate,
+        cleanYear,
+        featuresJson,
+        cleanGoogleSub,
       );
 
     return {
@@ -645,7 +859,7 @@ export class DriverAuthService {
   getVehicleInfo(driverId: string): DriverVehicleInfo {
     const row = this.db
       .prepare(
-        `SELECT vehicle_model, vehicle_color, vehicle_plate_enc
+        `SELECT vehicle_model, vehicle_color, vehicle_plate_enc, vehicle_year, vehicle_features_json
          FROM driver_accounts WHERE driver_id = ?`,
       )
       .get(driverId) as
@@ -653,20 +867,39 @@ export class DriverAuthService {
           vehicle_model: string | null;
           vehicle_color: string | null;
           vehicle_plate_enc: string | null;
+          vehicle_year: number | null;
+          vehicle_features_json: string | null;
         }
       | undefined;
     if (!row) return {};
     const plate = this.decodeStoredPixKey(row.vehicle_plate_enc);
+    let features: VehicleFeatureCode[] | undefined;
+    if (row.vehicle_features_json) {
+      try {
+        const parsed = sanitizeVehicleFeatures(JSON.parse(row.vehicle_features_json));
+        if (parsed.length > 0) features = parsed;
+      } catch {
+        features = undefined;
+      }
+    }
     return {
       model: row.vehicle_model ?? undefined,
       color: row.vehicle_color ?? undefined,
       plate: plate ?? undefined,
+      year: row.vehicle_year ?? undefined,
+      features,
     };
   }
 
   updateVehicleInfo(
     driverId: string,
-    input: { model?: string | null; color?: string | null; plate?: string | null },
+    input: {
+      model?: string | null;
+      color?: string | null;
+      plate?: string | null;
+      year?: number | null;
+      features?: string[] | null;
+    },
   ): DriverVehicleInfo {
     const existing = this.getVehicleInfo(driverId);
     const nextModel =
@@ -697,6 +930,29 @@ export class DriverAuthService {
       nextPlate = normalized;
     }
 
+    let nextYear: number | null;
+    if (input.year === undefined) {
+      nextYear = existing.year ?? null;
+    } else if (input.year === null || Number.isNaN(Number(input.year))) {
+      nextYear = null;
+    } else {
+      const y = Math.round(Number(input.year));
+      if (y < 1980 || y > 2035) {
+        throw new Error("Ano do veículo inválido (informe entre 1980 e 2035).");
+      }
+      nextYear = y;
+    }
+
+    let nextFeatures: VehicleFeatureCode[];
+    if (input.features === undefined) {
+      nextFeatures = existing.features ?? [];
+    } else if (input.features === null) {
+      nextFeatures = [];
+    } else {
+      nextFeatures = sanitizeVehicleFeatures(input.features);
+    }
+    const nextFeaturesJson = nextFeatures.length > 0 ? JSON.stringify(nextFeatures) : null;
+
     const storedPlate =
       nextPlate && this.tokenEncryptionKey
         ? encryptSecretToken(nextPlate, this.tokenEncryptionKey)
@@ -705,16 +961,50 @@ export class DriverAuthService {
     this.db
       .prepare(
         `UPDATE driver_accounts
-         SET vehicle_model = ?, vehicle_color = ?, vehicle_plate_enc = ?
+         SET vehicle_model = ?, vehicle_color = ?, vehicle_plate_enc = ?, vehicle_year = ?, vehicle_features_json = ?
          WHERE driver_id = ?`,
       )
-      .run(nextModel, nextColor, storedPlate, driverId);
+      .run(nextModel, nextColor, storedPlate, nextYear, nextFeaturesJson, driverId);
 
     return {
       model: nextModel ?? undefined,
       color: nextColor ?? undefined,
       plate: nextPlate ?? undefined,
+      year: nextYear ?? undefined,
+      features: nextFeatures.length > 0 ? nextFeatures : undefined,
     };
+  }
+
+  getDriverProfilePrivacy(driverId: string): DriverProfilePrivacy {
+    const row = this.db
+      .prepare(
+        `SELECT public_profile_discreet, show_avatar_publicly
+         FROM driver_accounts WHERE driver_id = ?`,
+      )
+      .get(driverId) as
+      | { public_profile_discreet: number | null; show_avatar_publicly: number | null }
+      | undefined;
+    return {
+      publicProfileDiscreet: row ? Number(row.public_profile_discreet ?? 1) === 1 : true,
+      showAvatarPublicly: row ? Number(row.show_avatar_publicly ?? 0) === 1 : false,
+    };
+  }
+
+  updateDriverProfilePrivacy(
+    driverId: string,
+    input: Partial<DriverProfilePrivacy>,
+  ): DriverProfilePrivacy {
+    const existing = this.getDriverProfilePrivacy(driverId);
+    const nextDiscreet = input.publicProfileDiscreet ?? existing.publicProfileDiscreet;
+    const nextShowAvatar = input.showAvatarPublicly ?? existing.showAvatarPublicly;
+    this.db
+      .prepare(
+        `UPDATE driver_accounts
+         SET public_profile_discreet = ?, show_avatar_publicly = ?
+         WHERE driver_id = ?`,
+      )
+      .run(nextDiscreet ? 1 : 0, nextShowAvatar ? 1 : 0, driverId);
+    return { publicProfileDiscreet: nextDiscreet, showAvatarPublicly: nextShowAvatar };
   }
 
   findAccountByEmail(email: string): { driverId: string; email: string; displayName: string } | undefined {
@@ -733,6 +1023,7 @@ export class DriverAuthService {
       .run(salt, hash, driverId);
     if (revokeAllSessions) {
       this.db.prepare(`DELETE FROM driver_sessions WHERE driver_id = ?`).run(driverId);
+      this.db.prepare(`DELETE FROM driver_trusted_devices WHERE driver_id = ?`).run(driverId);
     }
   }
 
@@ -911,7 +1202,19 @@ export class DriverAuthService {
       this.db.prepare(`DELETE FROM reviewer_sessions WHERE expires_at_iso <= ?`).run(nowIso)
         .changes,
     );
-    return d1 + d2;
+    const d3 = Number(
+      this.db.prepare(`DELETE FROM passenger_sessions WHERE expires_at_iso <= ?`).run(nowIso)
+        .changes,
+    );
+    const d4 = Number(
+      this.db.prepare(`DELETE FROM driver_trusted_devices WHERE expires_at_iso <= ?`).run(nowIso)
+        .changes,
+    );
+    const d5 = Number(
+      this.db.prepare(`DELETE FROM driver_twofa_challenges WHERE expires_at_iso <= ?`).run(nowIso)
+        .changes,
+    );
+    return d1 + d2 + d3 + d4 + d5;
   }
 
   createSession(
@@ -1519,6 +1822,7 @@ export class DriverAuthService {
     alert_radius_km: number;
     alert_from_base_when_offline: number;
     min_alert_cooldown_sec: number;
+    alert_on_model_match_scope?: string | null;
     updated_at_iso: string;
     account_email?: string | null;
   }): DriverAlertPreferences {
@@ -1534,6 +1838,9 @@ export class DriverAuthService {
       ? row.account_email.trim().toLowerCase()
       : this.getAccountEmail(row.driver_id);
     const effectiveEmail = customAlertEmail || accountEmail || undefined;
+    const scopeRaw = row.alert_on_model_match_scope;
+    const alertOnModelMatchScope: ModelMatchAlertScope =
+      scopeRaw === "anywhere" || scopeRaw === "state" ? scopeRaw : "off";
     return {
       driverId: row.driver_id,
       whatsappE164: plainPhone || undefined,
@@ -1548,6 +1855,7 @@ export class DriverAuthService {
       minAlertCooldownSec: Number.isFinite(Number(row.min_alert_cooldown_sec))
         ? Math.max(0, Number(row.min_alert_cooldown_sec))
         : 60,
+      alertOnModelMatchScope,
       updatedAtIso: row.updated_at_iso,
     };
   }
@@ -1558,7 +1866,8 @@ export class DriverAuthService {
       .prepare(
         `SELECT driver_id, whatsapp_e164_enc, whatsapp_alerts_enabled,
                 alert_email_enc, email_alerts_enabled, alert_radius_km,
-                alert_from_base_when_offline, min_alert_cooldown_sec, updated_at_iso
+                alert_from_base_when_offline, min_alert_cooldown_sec,
+                alert_on_model_match_scope, updated_at_iso
          FROM driver_alert_prefs WHERE driver_id = ?`,
       )
       .get(driverId) as
@@ -1571,6 +1880,7 @@ export class DriverAuthService {
           alert_radius_km: number;
           alert_from_base_when_offline: number;
           min_alert_cooldown_sec: number;
+          alert_on_model_match_scope: string | null;
           updated_at_iso: string;
         }
       | undefined;
@@ -1585,6 +1895,7 @@ export class DriverAuthService {
         alertRadiusKm: 10,
         alertFromBaseWhenOffline: true,
         minAlertCooldownSec: 60,
+        alertOnModelMatchScope: "off",
       };
     }
     return this.decodeAlertPrefRow({ ...row, account_email: accountEmail });
@@ -1636,14 +1947,21 @@ export class DriverAuthService {
       0,
       Math.min(3600, Math.round(input.minAlertCooldownSec ?? existing.minAlertCooldownSec)),
     );
+    const nextModelScope: ModelMatchAlertScope =
+      input.alertOnModelMatchScope === "anywhere" ||
+      input.alertOnModelMatchScope === "state" ||
+      input.alertOnModelMatchScope === "off"
+        ? input.alertOnModelMatchScope
+        : existing.alertOnModelMatchScope;
 
     this.db
       .prepare(
         `INSERT INTO driver_alert_prefs (
            driver_id, whatsapp_e164_enc, whatsapp_alerts_enabled,
            alert_email_enc, email_alerts_enabled, alert_radius_km,
-           alert_from_base_when_offline, min_alert_cooldown_sec, updated_at_iso
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           alert_from_base_when_offline, min_alert_cooldown_sec,
+           alert_on_model_match_scope, updated_at_iso
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(driver_id) DO UPDATE SET
            whatsapp_e164_enc = excluded.whatsapp_e164_enc,
            whatsapp_alerts_enabled = excluded.whatsapp_alerts_enabled,
@@ -1652,6 +1970,7 @@ export class DriverAuthService {
            alert_radius_km = excluded.alert_radius_km,
            alert_from_base_when_offline = excluded.alert_from_base_when_offline,
            min_alert_cooldown_sec = excluded.min_alert_cooldown_sec,
+           alert_on_model_match_scope = excluded.alert_on_model_match_scope,
            updated_at_iso = excluded.updated_at_iso`,
       )
       .run(
@@ -1663,6 +1982,7 @@ export class DriverAuthService {
         clampedRadiusKm,
         fromBase ? 1 : 0,
         cooldownSec,
+        nextModelScope,
         nowIso,
       );
 
@@ -1674,7 +1994,8 @@ export class DriverAuthService {
       .prepare(
         `SELECT p.driver_id, p.whatsapp_e164_enc, p.whatsapp_alerts_enabled,
                 p.alert_email_enc, p.email_alerts_enabled, p.alert_radius_km,
-                p.alert_from_base_when_offline, p.min_alert_cooldown_sec, p.updated_at_iso,
+                p.alert_from_base_when_offline, p.min_alert_cooldown_sec,
+                p.alert_on_model_match_scope, p.updated_at_iso,
                 a.email AS account_email
          FROM driver_alert_prefs p
          JOIN driver_accounts a ON a.driver_id = p.driver_id
@@ -1690,6 +2011,7 @@ export class DriverAuthService {
       alert_radius_km: number;
       alert_from_base_when_offline: number;
       min_alert_cooldown_sec: number;
+      alert_on_model_match_scope: string | null;
       updated_at_iso: string;
       account_email: string | null;
     }>;
@@ -1701,6 +2023,717 @@ export class DriverAuthService {
           Boolean(p.whatsappE164 && p.whatsappAlertsEnabled) ||
           Boolean(p.alertEmail && p.emailAlertsEnabled),
       );
+  }
+
+  // ------------------------------------------------------------------
+  // Optional Driver Two-Factor Authentication (TOTP / Email OTP) + Trusted Devices
+  // ------------------------------------------------------------------
+  private decodeBackupCodeHashes(json: string | null): string[] {
+    if (!json) return [];
+    try {
+      const parsed = JSON.parse(json);
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  getTwoFactorStatus(driverId: string, nowMs: number = Date.now()): TwoFactorStatus {
+    const row = this.db
+      .prepare(
+        `SELECT twofa_method, twofa_backup_codes_json
+         FROM driver_accounts WHERE driver_id = ?`,
+      )
+      .get(driverId) as
+      | { twofa_method: string | null; twofa_backup_codes_json: string | null }
+      | undefined;
+    const method: TwoFactorMethod =
+      row?.twofa_method === "totp" || row?.twofa_method === "email" ? row.twofa_method : "none";
+    const remainingBackupCodes = this.decodeBackupCodeHashes(row?.twofa_backup_codes_json ?? null).length;
+    const nowIso = new Date(nowMs).toISOString();
+    const devCountRow = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM driver_trusted_devices
+         WHERE driver_id = ? AND expires_at_iso > ?`,
+      )
+      .get(driverId, nowIso) as { cnt: number } | undefined;
+    return {
+      method,
+      enabled: method !== "none",
+      remainingBackupCodes,
+      trustedDevicesCount: Number(devCountRow?.cnt ?? 0),
+    };
+  }
+
+  prepareTotpSetup(driverId: string): { secretBase32: string; otpAuthUri: string } {
+    const email = this.getAccountEmail(driverId) ?? driverId;
+    const secretBase32 = generateTotpSecret();
+    const otpAuthUri = buildTotpOtpAuthUri({
+      issuer: "OpenRide",
+      accountLabel: email,
+      secretBase32,
+    });
+    return { secretBase32, otpAuthUri };
+  }
+
+  enableTotpTwoFactor(
+    driverId: string,
+    secretBase32: string,
+    verificationCode: string,
+    nowMs: number = Date.now(),
+  ): { ok: true; recoveryCodes: string[] } | { ok: false; error: string } {
+    const cleanSecret = secretBase32.trim().toUpperCase().replace(/[^A-Z2-7]/g, "");
+    if (cleanSecret.length < 16) {
+      return { ok: false, error: "Chave secreta TOTP inválida." };
+    }
+    if (!verifyTotpCode(cleanSecret, verificationCode, nowMs)) {
+      return {
+        ok: false,
+        error: "Código de 6 dígitos incorreto. Confira o horário do celular e tente novamente.",
+      };
+    }
+    const storedSecret = this.tokenEncryptionKey
+      ? encryptSecretToken(cleanSecret, this.tokenEncryptionKey)
+      : cleanSecret;
+    const recoveryCodes = generateRecoveryCodes(8);
+    const backupHashes = recoveryCodes.map((c) => hashTwoFactorCode(c));
+
+    this.db
+      .prepare(
+        `UPDATE driver_accounts
+         SET twofa_method = 'totp',
+             twofa_secret_enc = ?,
+             twofa_backup_codes_json = ?
+         WHERE driver_id = ?`,
+      )
+      .run(storedSecret, JSON.stringify(backupHashes), driverId);
+    return { ok: true, recoveryCodes };
+  }
+
+  enableEmailTwoFactor(driverId: string): { ok: true; recoveryCodes: string[] } {
+    const recoveryCodes = generateRecoveryCodes(8);
+    const backupHashes = recoveryCodes.map((c) => hashTwoFactorCode(c));
+    this.db
+      .prepare(
+        `UPDATE driver_accounts
+         SET twofa_method = 'email',
+             twofa_secret_enc = NULL,
+             twofa_backup_codes_json = ?
+         WHERE driver_id = ?`,
+      )
+      .run(JSON.stringify(backupHashes), driverId);
+    return { ok: true, recoveryCodes };
+  }
+
+  disableTwoFactor(driverId: string): void {
+    this.db
+      .prepare(
+        `UPDATE driver_accounts
+         SET twofa_method = 'none',
+             twofa_secret_enc = NULL,
+             twofa_backup_codes_json = NULL
+         WHERE driver_id = ?`,
+      )
+      .run(driverId);
+    this.db.prepare(`DELETE FROM driver_twofa_challenges WHERE driver_id = ?`).run(driverId);
+    this.db.prepare(`DELETE FROM driver_trusted_devices WHERE driver_id = ?`).run(driverId);
+  }
+
+  createTwoFactorChallenge(
+    driverId: string,
+    rememberMe: boolean,
+    nowMs: number = Date.now(),
+  ): {
+    challengeId: string;
+    method: "totp" | "email";
+    emailOtpPlain?: string;
+    expiresAtIso: string;
+  } | null {
+    const status = this.getTwoFactorStatus(driverId, nowMs);
+    if (!status.enabled || status.method === "none") return null;
+
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresAtIso = new Date(nowMs + 10 * 60_000).toISOString();
+    this.db
+      .prepare(`DELETE FROM driver_twofa_challenges WHERE driver_id = ? OR expires_at_iso <= ?`)
+      .run(driverId, nowIso);
+
+    const challengeId = `2fa_${crypto.randomBytes(16).toString("hex")}`;
+    let emailOtpPlain: string | undefined;
+    let codeHash: string | null = null;
+    if (status.method === "email") {
+      emailOtpPlain = generateNumericEmailOtp();
+      codeHash = hashTwoFactorCode(emailOtpPlain);
+    }
+
+    this.db
+      .prepare(
+        `INSERT INTO driver_twofa_challenges (
+           challenge_id, driver_id, method, code_hash, remember_me, attempts, created_at_iso, expires_at_iso
+         ) VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+      )
+      .run(
+        challengeId,
+        driverId,
+        status.method,
+        codeHash,
+        rememberMe ? 1 : 0,
+        nowIso,
+        expiresAtIso,
+      );
+
+    return {
+      challengeId,
+      method: status.method,
+      emailOtpPlain,
+      expiresAtIso,
+    };
+  }
+
+  verifyTwoFactorChallenge(
+    challengeId: string,
+    rawCode: string,
+    nowMs: number = Date.now(),
+  ):
+    | { ok: true; driver: AuthenticatedDriver; rememberMe: boolean; usedRecoveryCode: boolean }
+    | { ok: false; error: string } {
+    const cleanId = challengeId.trim();
+    const cleanCode = rawCode.trim();
+    if (!cleanId || !cleanCode) {
+      return { ok: false, error: "Informe o código de verificação." };
+    }
+    const nowIso = new Date(nowMs).toISOString();
+    const ch = this.db
+      .prepare(
+        `SELECT challenge_id, driver_id, method, code_hash, remember_me, attempts, expires_at_iso
+         FROM driver_twofa_challenges WHERE challenge_id = ?`,
+      )
+      .get(cleanId) as
+      | {
+          challenge_id: string;
+          driver_id: string;
+          method: "totp" | "email";
+          code_hash: string | null;
+          remember_me: number;
+          attempts: number;
+          expires_at_iso: string;
+        }
+      | undefined;
+
+    if (!ch || ch.expires_at_iso <= nowIso) {
+      if (ch) {
+        this.db.prepare(`DELETE FROM driver_twofa_challenges WHERE challenge_id = ?`).run(cleanId);
+      }
+      return { ok: false, error: "Desafio de verificação expirado. Faça login novamente." };
+    }
+    if (ch.attempts >= 5) {
+      this.db.prepare(`DELETE FROM driver_twofa_challenges WHERE challenge_id = ?`).run(cleanId);
+      return {
+        ok: false,
+        error: "Muitas tentativas incorretas. Inicie o login novamente.",
+      };
+    }
+
+    const acc = this.db
+      .prepare(
+        `SELECT driver_id, email, display_name, city, twofa_secret_enc, twofa_backup_codes_json
+         FROM driver_accounts WHERE driver_id = ?`,
+      )
+      .get(ch.driver_id) as
+      | {
+          driver_id: string;
+          email: string;
+          display_name: string;
+          city: string;
+          twofa_secret_enc: string | null;
+          twofa_backup_codes_json: string | null;
+        }
+      | undefined;
+    if (!acc) {
+      return { ok: false, error: "Conta não encontrada." };
+    }
+
+    let matched = false;
+    let usedRecoveryCode = false;
+
+    if (ch.method === "totp") {
+      const secret = this.decodeStoredPixKey(acc.twofa_secret_enc);
+      if (secret && verifyTotpCode(secret, cleanCode, nowMs)) {
+        matched = true;
+      }
+    } else if (ch.method === "email" && ch.code_hash) {
+      const candidateHash = Buffer.from(hashTwoFactorCode(cleanCode), "hex");
+      const expectedHash = Buffer.from(ch.code_hash, "hex");
+      if (
+        candidateHash.length === expectedHash.length &&
+        crypto.timingSafeEqual(candidateHash, expectedHash)
+      ) {
+        matched = true;
+      }
+    }
+
+    // Fallback: single-use backup recovery code
+    if (!matched) {
+      const hashes = this.decodeBackupCodeHashes(acc.twofa_backup_codes_json);
+      const providedHashHex = hashTwoFactorCode(cleanCode);
+      const providedBuf = Buffer.from(providedHashHex, "hex");
+      const matchIdx = hashes.findIndex((h) => {
+        const expectedBuf = Buffer.from(h, "hex");
+        return (
+          expectedBuf.length === providedBuf.length &&
+          crypto.timingSafeEqual(expectedBuf, providedBuf)
+        );
+      });
+      if (matchIdx !== -1) {
+        matched = true;
+        usedRecoveryCode = true;
+        const remaining = hashes.filter((_, idx) => idx !== matchIdx);
+        this.db
+          .prepare(`UPDATE driver_accounts SET twofa_backup_codes_json = ? WHERE driver_id = ?`)
+          .run(JSON.stringify(remaining), acc.driver_id);
+      }
+    }
+
+    if (!matched) {
+      this.db
+        .prepare(`UPDATE driver_twofa_challenges SET attempts = attempts + 1 WHERE challenge_id = ?`)
+        .run(cleanId);
+      return { ok: false, error: "Código 2FA inválido." };
+    }
+
+    this.db.prepare(`DELETE FROM driver_twofa_challenges WHERE challenge_id = ?`).run(cleanId);
+    return {
+      ok: true,
+      driver: {
+        driverId: acc.driver_id,
+        email: acc.email,
+        displayName: acc.display_name,
+        city: acc.city,
+      },
+      rememberMe: ch.remember_me === 1,
+      usedRecoveryCode,
+    };
+  }
+
+  createTrustedDevice(
+    driverId: string,
+    label = "Navegador confiável",
+    ttlDays = 30,
+    nowMs: number = Date.now(),
+  ): { rawToken: string; maxAgeSeconds: number; deviceId: string } {
+    this.purgeExpiredSessions(nowMs);
+    const rawToken = crypto.randomBytes(32).toString("hex");
+    const tokenHash = hashSessionToken(rawToken);
+    const deviceId = `dev_${crypto.randomBytes(6).toString("hex")}`;
+    const maxAgeSeconds = Math.max(1, Math.min(90, ttlDays)) * 24 * 3600;
+    const createdAtIso = new Date(nowMs).toISOString();
+    const expiresAtIso = new Date(nowMs + maxAgeSeconds * 1000).toISOString();
+    const cleanLabel = label.trim().slice(0, 80) || "Navegador confiável";
+
+    this.db
+      .prepare(
+        `INSERT INTO driver_trusted_devices (token_hash, device_id, driver_id, label, created_at_iso, expires_at_iso)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(tokenHash, deviceId, driverId, cleanLabel, createdAtIso, expiresAtIso);
+
+    return { rawToken, maxAgeSeconds, deviceId };
+  }
+
+  verifyTrustedDeviceFromCookieHeader(
+    driverId: string,
+    cookieHeader: string | undefined,
+    nowMs: number = Date.now(),
+  ): boolean {
+    const cookies = parseCookieHeader(cookieHeader);
+    const rawToken = cookies[TRUSTED_DEVICE_COOKIE_NAME];
+    if (!rawToken) return false;
+    const tokenHash = hashSessionToken(rawToken);
+    const nowIso = new Date(nowMs).toISOString();
+    const row = this.db
+      .prepare(
+        `SELECT device_id FROM driver_trusted_devices
+         WHERE token_hash = ? AND driver_id = ? AND expires_at_iso > ?`,
+      )
+      .get(tokenHash, driverId, nowIso);
+    return Boolean(row);
+  }
+
+  listTrustedDevices(driverId: string, nowMs: number = Date.now()): TrustedDeviceSummary[] {
+    const nowIso = new Date(nowMs).toISOString();
+    const rows = this.db
+      .prepare(
+        `SELECT device_id, label, created_at_iso, expires_at_iso
+         FROM driver_trusted_devices
+         WHERE driver_id = ? AND expires_at_iso > ?
+         ORDER BY created_at_iso DESC`,
+      )
+      .all(driverId, nowIso) as Array<{
+      device_id: string;
+      label: string;
+      created_at_iso: string;
+      expires_at_iso: string;
+    }>;
+    return rows.map((r) => ({
+      deviceId: r.device_id,
+      label: r.label,
+      createdAtIso: r.created_at_iso,
+      expiresAtIso: r.expires_at_iso,
+    }));
+  }
+
+  revokeTrustedDevices(driverId: string, deviceId?: string): number {
+    if (deviceId) {
+      return Number(
+        this.db
+          .prepare(`DELETE FROM driver_trusted_devices WHERE driver_id = ? AND device_id = ?`)
+          .run(driverId, deviceId).changes,
+      );
+    }
+    return Number(
+      this.db.prepare(`DELETE FROM driver_trusted_devices WHERE driver_id = ?`).run(driverId)
+        .changes,
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // Google OAuth Driver Lookup / Linking
+  // ------------------------------------------------------------------
+  findDriverByGoogleSubOrEmail(sub: string, email: string): AuthenticatedDriver | null {
+    const emailNorm = email.trim().toLowerCase();
+    const bySub = this.db
+      .prepare(
+        `SELECT driver_id, email, display_name, city FROM driver_accounts WHERE google_sub = ?`,
+      )
+      .get(sub) as
+      | { driver_id: string; email: string; display_name: string; city: string }
+      | undefined;
+    if (bySub) {
+      return {
+        driverId: bySub.driver_id,
+        email: bySub.email,
+        displayName: bySub.display_name,
+        city: bySub.city,
+      };
+    }
+    const byEmail = this.db
+      .prepare(`SELECT driver_id, email, display_name, city FROM driver_accounts WHERE email = ?`)
+      .get(emailNorm) as
+      | { driver_id: string; email: string; display_name: string; city: string }
+      | undefined;
+    if (!byEmail) return null;
+    this.db
+      .prepare(`UPDATE driver_accounts SET google_sub = ? WHERE driver_id = ?`)
+      .run(sub, byEmail.driver_id);
+    return {
+      driverId: byEmail.driver_id,
+      email: byEmail.email,
+      displayName: byEmail.display_name,
+      city: byEmail.city,
+    };
+  }
+
+  // ------------------------------------------------------------------
+  // Passenger Accounts, Email Verification & Google OAuth
+  // ------------------------------------------------------------------
+  createPassengerAccount(
+    input: {
+      email: string;
+      password: string;
+      displayName: string;
+      termsVersion?: string;
+      termsAcceptedAtIso?: string;
+      autoVerify?: boolean;
+    },
+    nowMs: number = Date.now(),
+  ):
+    | {
+        ok: true;
+        passenger: AuthenticatedPassenger;
+        verificationToken: string;
+        verificationExpiresAtIso: string;
+      }
+    | { ok: false; status: number; error: string } {
+    const emailNorm = input.email.trim().toLowerCase();
+    const cleanName = input.displayName.trim().slice(0, 80);
+    if (!emailNorm || !emailNorm.includes("@") || emailNorm.length > 120) {
+      return { ok: false, status: 400, error: "Informe um e-mail válido." };
+    }
+    if (cleanName.length < 2) {
+      return { ok: false, status: 400, error: "Informe seu nome (mínimo 2 caracteres)." };
+    }
+    if (!input.password || input.password.length < 8 || input.password.length > 128) {
+      return { ok: false, status: 400, error: "A senha deve ter entre 8 e 128 caracteres." };
+    }
+
+    const existing = this.db
+      .prepare(`SELECT passenger_id FROM passenger_accounts WHERE email = ?`)
+      .get(emailNorm) as { passenger_id: string } | undefined;
+    if (existing) {
+      return { ok: false, status: 409, error: "Este e-mail já possui uma conta de passageiro." };
+    }
+
+    const passengerId = `pax_${crypto.randomBytes(6).toString("hex")}`;
+    const { salt, hash } = hashPassword(input.password);
+    const nowIso = new Date(nowMs).toISOString();
+    const verificationToken = crypto.randomBytes(24).toString("hex");
+    const verificationTokenHash = hashSessionToken(verificationToken);
+    const verificationExpiresAtIso = new Date(nowMs + 24 * 3600 * 1000).toISOString();
+    const verifiedFlag = input.autoVerify ? 1 : 0;
+
+    this.db
+      .prepare(
+        `INSERT INTO passenger_accounts (
+           passenger_id, email, password_salt, password_hash, google_sub, display_name,
+           email_verified, email_verify_token_hash, email_verify_expires_at_iso,
+           created_at_iso, terms_version, terms_accepted_at_iso
+         ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        passengerId,
+        emailNorm,
+        salt,
+        hash,
+        cleanName,
+        verifiedFlag,
+        verifiedFlag ? null : verificationTokenHash,
+        verifiedFlag ? null : verificationExpiresAtIso,
+        nowIso,
+        input.termsVersion ?? CURRENT_TERMS_VERSION,
+        input.termsAcceptedAtIso ?? nowIso,
+      );
+
+    return {
+      ok: true,
+      passenger: {
+        passengerId,
+        email: emailNorm,
+        displayName: cleanName,
+        emailVerified: verifiedFlag === 1,
+        authProvider: "password",
+      },
+      verificationToken,
+      verificationExpiresAtIso,
+    };
+  }
+
+  verifyPassengerEmailToken(
+    rawToken: string,
+    nowMs: number = Date.now(),
+  ): { ok: true; passenger: AuthenticatedPassenger } | { ok: false; error: string } {
+    const clean = rawToken.trim();
+    if (clean.length < 16) {
+      return { ok: false, error: "Link de confirmação inválido." };
+    }
+    const tokenHash = hashSessionToken(clean);
+    const nowIso = new Date(nowMs).toISOString();
+    const row = this.db
+      .prepare(
+        `SELECT passenger_id, email, display_name, google_sub, email_verify_expires_at_iso
+         FROM passenger_accounts
+         WHERE email_verify_token_hash = ?`,
+      )
+      .get(tokenHash) as
+      | {
+          passenger_id: string;
+          email: string;
+          display_name: string;
+          google_sub: string | null;
+          email_verify_expires_at_iso: string | null;
+        }
+      | undefined;
+
+    if (!row || !row.email_verify_expires_at_iso || row.email_verify_expires_at_iso <= nowIso) {
+      return { ok: false, error: "Token de confirmação inválido ou expirado." };
+    }
+
+    this.db
+      .prepare(
+        `UPDATE passenger_accounts
+         SET email_verified = 1,
+             email_verify_token_hash = NULL,
+             email_verify_expires_at_iso = NULL
+         WHERE passenger_id = ?`,
+      )
+      .run(row.passenger_id);
+
+    return {
+      ok: true,
+      passenger: {
+        passengerId: row.passenger_id,
+        email: row.email,
+        displayName: row.display_name,
+        emailVerified: true,
+        authProvider: row.google_sub ? "google" : "password",
+      },
+    };
+  }
+
+  authenticatePassenger(email: string, password: string): AuthenticatedPassenger | null {
+    const emailNorm = email.trim().toLowerCase();
+    const row = this.db
+      .prepare(
+        `SELECT passenger_id, email, password_salt, password_hash, google_sub, display_name, email_verified
+         FROM passenger_accounts WHERE email = ?`,
+      )
+      .get(emailNorm) as
+      | {
+          passenger_id: string;
+          email: string;
+          password_salt: string | null;
+          password_hash: string | null;
+          google_sub: string | null;
+          display_name: string;
+          email_verified: number;
+        }
+      | undefined;
+
+    if (!row || !row.password_salt || !row.password_hash) {
+      crypto.scryptSync(password, "00000000000000000000000000000000", 64);
+      return null;
+    }
+    if (!verifyPassword(password, row.password_salt, row.password_hash)) {
+      return null;
+    }
+    return {
+      passengerId: row.passenger_id,
+      email: row.email,
+      displayName: row.display_name,
+      emailVerified: row.email_verified === 1,
+      authProvider: row.google_sub ? "google" : "password",
+    };
+  }
+
+  findOrCreatePassengerFromGoogle(
+    identity: { sub: string; email: string; name: string },
+    termsVersion: string = CURRENT_TERMS_VERSION,
+    nowMs: number = Date.now(),
+  ): AuthenticatedPassenger {
+    const emailNorm = identity.email.trim().toLowerCase();
+    const bySub = this.db
+      .prepare(
+        `SELECT passenger_id, email, display_name FROM passenger_accounts WHERE google_sub = ?`,
+      )
+      .get(identity.sub) as
+      | { passenger_id: string; email: string; display_name: string }
+      | undefined;
+    if (bySub) {
+      return {
+        passengerId: bySub.passenger_id,
+        email: bySub.email,
+        displayName: bySub.display_name,
+        emailVerified: true,
+        authProvider: "google",
+      };
+    }
+
+    const byEmail = this.db
+      .prepare(
+        `SELECT passenger_id, email, display_name FROM passenger_accounts WHERE email = ?`,
+      )
+      .get(emailNorm) as
+      | { passenger_id: string; email: string; display_name: string }
+      | undefined;
+    if (byEmail) {
+      this.db
+        .prepare(
+          `UPDATE passenger_accounts
+           SET google_sub = ?, email_verified = 1, email_verify_token_hash = NULL, email_verify_expires_at_iso = NULL
+           WHERE passenger_id = ?`,
+        )
+        .run(identity.sub, byEmail.passenger_id);
+      return {
+        passengerId: byEmail.passenger_id,
+        email: byEmail.email,
+        displayName: byEmail.display_name,
+        emailVerified: true,
+        authProvider: "google",
+      };
+    }
+
+    const passengerId = `pax_${crypto.randomBytes(6).toString("hex")}`;
+    const nowIso = new Date(nowMs).toISOString();
+    const cleanName = identity.name.trim().slice(0, 80) || emailNorm.split("@")[0] || "Passageiro";
+    this.db
+      .prepare(
+        `INSERT INTO passenger_accounts (
+           passenger_id, email, password_salt, password_hash, google_sub, display_name,
+           email_verified, email_verify_token_hash, email_verify_expires_at_iso,
+           created_at_iso, terms_version, terms_accepted_at_iso
+         ) VALUES (?, ?, NULL, NULL, ?, ?, 1, NULL, NULL, ?, ?, ?)`,
+      )
+      .run(passengerId, emailNorm, identity.sub, cleanName, nowIso, termsVersion, nowIso);
+
+    return {
+      passengerId,
+      email: emailNorm,
+      displayName: cleanName,
+      emailVerified: true,
+      authProvider: "google",
+    };
+  }
+
+  createPassengerSession(
+    passengerId: string,
+    rememberMe = true,
+    nowMs: number = Date.now(),
+  ): { rawToken: string; maxAgeSeconds: number } {
+    this.purgeExpiredSessions(nowMs);
+    const rawToken = crypto.randomBytes(32).toString("hex");
+    const tokenHash = hashSessionToken(rawToken);
+    const maxAgeSeconds = rememberMe ? 30 * 24 * 3600 : 12 * 3600;
+    const createdAtIso = new Date(nowMs).toISOString();
+    const expiresAtIso = new Date(nowMs + maxAgeSeconds * 1000).toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO passenger_sessions (token_hash, passenger_id, created_at_iso, expires_at_iso)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .run(tokenHash, passengerId, createdAtIso, expiresAtIso);
+    return { rawToken, maxAgeSeconds };
+  }
+
+  verifyPassengerSessionFromCookieHeader(
+    cookieHeader: string | undefined,
+    nowMs: number = Date.now(),
+  ): AuthenticatedPassenger | null {
+    const cookies = parseCookieHeader(cookieHeader);
+    const rawToken = cookies[PASSENGER_SESSION_COOKIE_NAME];
+    if (!rawToken) return null;
+    const nowIso = new Date(nowMs).toISOString();
+    const tokenHash = hashSessionToken(rawToken);
+    const row = this.db
+      .prepare(
+        `SELECT p.passenger_id, p.email, p.display_name, p.email_verified, p.google_sub
+         FROM passenger_sessions s
+         JOIN passenger_accounts p ON p.passenger_id = s.passenger_id
+         WHERE s.token_hash = ? AND s.expires_at_iso > ?`,
+      )
+      .get(tokenHash, nowIso) as
+      | {
+          passenger_id: string;
+          email: string;
+          display_name: string;
+          email_verified: number;
+          google_sub: string | null;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      passengerId: row.passenger_id,
+      email: row.email,
+      displayName: row.display_name,
+      emailVerified: row.email_verified === 1,
+      authProvider: row.google_sub ? "google" : "password",
+    };
+  }
+
+  revokePassengerSessionFromCookieHeader(cookieHeader: string | undefined): void {
+    const cookies = parseCookieHeader(cookieHeader);
+    const rawToken = cookies[PASSENGER_SESSION_COOKIE_NAME];
+    if (!rawToken) return;
+    const tokenHash = hashSessionToken(rawToken);
+    this.db.prepare(`DELETE FROM passenger_sessions WHERE token_hash = ?`).run(tokenHash);
   }
 
   close(): void {

@@ -2,10 +2,12 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { VehicleClass } from "@openride/protocol";
+import { sanitizeVehicleFeatures, type VehicleFeatureCode } from "./vehicle-catalog.js";
 
 export type OpenRideRequestStatus = "OPEN" | "CLAIMED" | "DECLINED" | "CANCELLED" | "EXPIRED";
 
-export type OpenRideVisibility = "open" | "direct_only";
+export type OpenRideVisibility = "open" | "direct_only" | "trusted_network";
 
 export type AlertDeliveryChannel = "whatsapp" | "email";
 
@@ -45,6 +47,14 @@ export interface OpenRideRequestPublic {
   visibility?: OpenRideVisibility;
   targetDriverId?: string;
   targetDriverDisplayName?: string;
+  referenceDriverId?: string;
+  allowedDriverIds?: string[];
+  priorityUntilIso?: string;
+  preferredVehicleClass?: VehicleClass;
+  preferredVehicleModel?: string;
+  preferredFeatures?: VehicleFeatureCode[];
+  allowOtherVehiclesInRadius?: boolean;
+  passengerRequestedRidesCount?: number;
   declinedReason?: string;
   status: OpenRideRequestStatus;
   claimedByDriverId?: string;
@@ -72,6 +82,14 @@ export interface CreateOpenRideRequestInput {
   visibility?: OpenRideVisibility;
   targetDriverId?: string;
   targetDriverDisplayName?: string;
+  referenceDriverId?: string;
+  allowedDriverIds?: string[];
+  priorityWindowSeconds?: number;
+  preferredVehicleClass?: VehicleClass;
+  preferredVehicleModel?: string;
+  preferredFeatures?: VehicleFeatureCode[];
+  allowOtherVehiclesInRadius?: boolean;
+  passengerRequestedRidesCount?: number;
 }
 
 export type CreateOpenRideRequestResult =
@@ -132,6 +150,14 @@ interface OpenRequestRow {
   visibility: OpenRideVisibility | null;
   target_driver_id: string | null;
   target_driver_display_name: string | null;
+  reference_driver_id: string | null;
+  allowed_driver_ids_json: string | null;
+  priority_until_iso: string | null;
+  preferred_vehicle_class: VehicleClass | null;
+  preferred_vehicle_model: string | null;
+  preferred_features_json: string | null;
+  allow_other_vehicles_in_radius: number | null;
+  passenger_requested_rides_count: number | null;
   declined_reason: string | null;
   status: OpenRideRequestStatus;
   claimed_by_driver_id: string | null;
@@ -190,7 +216,35 @@ function decryptContact(stored: string | null, key: Buffer): string | undefined 
   }
 }
 
+function parseAllowedDriverIds(json: string | null | undefined): string[] | undefined {
+  if (!json) return undefined;
+  try {
+    const parsed = JSON.parse(json);
+    if (!Array.isArray(parsed)) return undefined;
+    const clean = parsed.map((x) => String(x ?? "").trim()).filter(Boolean);
+    return clean.length > 0 ? [...new Set(clean)] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function parsePreferredFeatures(json: string | null | undefined): VehicleFeatureCode[] | undefined {
+  if (!json) return undefined;
+  try {
+    const clean = sanitizeVehicleFeatures(JSON.parse(json));
+    return clean.length > 0 ? clean : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function rowToPublic(row: OpenRequestRow): OpenRideRequestPublic {
+  const visibility: OpenRideVisibility =
+    row.visibility === "direct_only" || row.visibility === "trusted_network"
+      ? row.visibility
+      : "open";
+  const allowedDriverIds = parseAllowedDriverIds(row.allowed_driver_ids_json);
+  const preferredFeatures = parsePreferredFeatures(row.preferred_features_json);
   return {
     requestId: row.request_id,
     passengerId: row.passenger_id,
@@ -213,9 +267,20 @@ function rowToPublic(row: OpenRequestRow): OpenRideRequestPublic {
     minPriceCents: row.min_price_cents,
     maxPriceCents: row.max_price_cents,
     notes: row.notes ?? undefined,
-    visibility: row.visibility === "direct_only" ? "direct_only" : "open",
+    visibility,
     targetDriverId: row.target_driver_id ?? undefined,
     targetDriverDisplayName: row.target_driver_display_name ?? undefined,
+    referenceDriverId: row.reference_driver_id ?? undefined,
+    allowedDriverIds,
+    priorityUntilIso: row.priority_until_iso ?? undefined,
+    preferredVehicleClass: row.preferred_vehicle_class ?? undefined,
+    preferredVehicleModel: row.preferred_vehicle_model ?? undefined,
+    preferredFeatures,
+    allowOtherVehiclesInRadius:
+      row.allow_other_vehicles_in_radius === null || row.allow_other_vehicles_in_radius === undefined
+        ? true
+        : row.allow_other_vehicles_in_radius !== 0,
+    passengerRequestedRidesCount: Number(row.passenger_requested_rides_count ?? 0),
     declinedReason: row.declined_reason ?? undefined,
     status: row.status,
     claimedByDriverId: row.claimed_by_driver_id ?? undefined,
@@ -261,9 +326,17 @@ export class OpenRideBoardService {
         min_price_cents INTEGER NOT NULL,
         max_price_cents INTEGER NOT NULL,
         notes TEXT,
-        visibility TEXT NOT NULL DEFAULT 'open' CHECK(visibility IN ('open', 'direct_only')),
+        visibility TEXT NOT NULL DEFAULT 'open' CHECK(visibility IN ('open', 'direct_only', 'trusted_network')),
         target_driver_id TEXT,
         target_driver_display_name TEXT,
+        reference_driver_id TEXT,
+        allowed_driver_ids_json TEXT,
+        priority_until_iso TEXT,
+        preferred_vehicle_class TEXT,
+        preferred_vehicle_model TEXT,
+        preferred_features_json TEXT,
+        allow_other_vehicles_in_radius INTEGER NOT NULL DEFAULT 1,
+        passenger_requested_rides_count INTEGER NOT NULL DEFAULT 0,
         declined_reason TEXT,
         status TEXT NOT NULL CHECK(status IN ('OPEN', 'CLAIMED', 'DECLINED', 'CANCELLED', 'EXPIRED')),
         claimed_by_driver_id TEXT,
@@ -301,7 +374,8 @@ export class OpenRideBoardService {
         ON open_request_alert_log (driver_id, sent_at_iso);
     `);
 
-    // Wave 9.2 idempotent migration: upgrade pre-Wave-9 open_ride_requests to support direct_only + DECLINED
+    // Wave 9.2 + Wave 10 idempotent migration: upgrade pre-Wave-10 open_ride_requests to support
+    // direct_only + trusted_network + DECLINED + referenced quote + vehicle preferences
     const reqTableSql = this.db
       .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'open_ride_requests'`)
       .get() as { sql?: string } | undefined;
@@ -310,12 +384,16 @@ export class OpenRideBoardService {
       .all() as Array<{ name: string }>;
     const reqColNames = new Set(reqCols.map((c) => c.name));
     if (
-      (reqTableSql?.sql && !reqTableSql.sql.includes("'DECLINED'")) ||
-      !reqColNames.has("target_driver_id")
+      (reqTableSql?.sql &&
+        (!reqTableSql.sql.includes("'DECLINED'") || !reqTableSql.sql.includes("'trusted_network'"))) ||
+      !reqColNames.has("target_driver_id") ||
+      !reqColNames.has("allowed_driver_ids_json")
     ) {
+      const hasV9Cols = reqColNames.has("target_driver_id");
+      const hasV10Cols = reqColNames.has("allowed_driver_ids_json");
       this.withImmediateTx(() => {
         this.db.exec(`
-          CREATE TABLE open_ride_requests_v9 (
+          CREATE TABLE open_ride_requests_v10 (
             request_id TEXT PRIMARY KEY,
             passenger_id TEXT NOT NULL,
             passenger_name TEXT NOT NULL,
@@ -334,9 +412,17 @@ export class OpenRideBoardService {
             min_price_cents INTEGER NOT NULL,
             max_price_cents INTEGER NOT NULL,
             notes TEXT,
-            visibility TEXT NOT NULL DEFAULT 'open' CHECK(visibility IN ('open', 'direct_only')),
+            visibility TEXT NOT NULL DEFAULT 'open' CHECK(visibility IN ('open', 'direct_only', 'trusted_network')),
             target_driver_id TEXT,
             target_driver_display_name TEXT,
+            reference_driver_id TEXT,
+            allowed_driver_ids_json TEXT,
+            priority_until_iso TEXT,
+            preferred_vehicle_class TEXT,
+            preferred_vehicle_model TEXT,
+            preferred_features_json TEXT,
+            allow_other_vehicles_in_radius INTEGER NOT NULL DEFAULT 1,
+            passenger_requested_rides_count INTEGER NOT NULL DEFAULT 0,
             declined_reason TEXT,
             status TEXT NOT NULL CHECK(status IN ('OPEN', 'CLAIMED', 'DECLINED', 'CANCELLED', 'EXPIRED')),
             claimed_by_driver_id TEXT,
@@ -348,12 +434,14 @@ export class OpenRideBoardService {
             expires_at_iso TEXT NOT NULL,
             updated_at_iso TEXT NOT NULL
           );
-          INSERT INTO open_ride_requests_v9 (
+          INSERT INTO open_ride_requests_v10 (
             request_id, passenger_id, passenger_name, passenger_contact_enc, passenger_token_hash,
             pickup_lat, pickup_lng, pickup_label, dropoff_lat, dropoff_lng, dropoff_label,
             estimated_distance_km, estimated_duration_min, scheduled_at_iso, estimated_end_at_iso,
             min_price_cents, max_price_cents, notes, visibility, target_driver_id,
-            target_driver_display_name, declined_reason, status,
+            target_driver_display_name, reference_driver_id, allowed_driver_ids_json, priority_until_iso,
+            preferred_vehicle_class, preferred_vehicle_model, preferred_features_json,
+            allow_other_vehicles_in_radius, passenger_requested_rides_count, declined_reason, status,
             claimed_by_driver_id, claimed_by_display_name, claimed_fare_cents, booking_id,
             claimed_payload_json, created_at_iso, expires_at_iso, updated_at_iso
           )
@@ -361,12 +449,25 @@ export class OpenRideBoardService {
             request_id, passenger_id, passenger_name, passenger_contact_enc, passenger_token_hash,
             pickup_lat, pickup_lng, pickup_label, dropoff_lat, dropoff_lng, dropoff_label,
             estimated_distance_km, estimated_duration_min, scheduled_at_iso, estimated_end_at_iso,
-            min_price_cents, max_price_cents, notes, 'open', NULL, NULL, NULL, status,
+            min_price_cents, max_price_cents, notes,
+            ${hasV9Cols ? "visibility" : "'open'"},
+            ${hasV9Cols ? "target_driver_id" : "NULL"},
+            ${hasV9Cols ? "target_driver_display_name" : "NULL"},
+            ${hasV10Cols ? "reference_driver_id" : "NULL"},
+            ${hasV10Cols ? "allowed_driver_ids_json" : "NULL"},
+            ${hasV10Cols ? "priority_until_iso" : "NULL"},
+            ${hasV10Cols ? "preferred_vehicle_class" : "NULL"},
+            ${hasV10Cols ? "preferred_vehicle_model" : "NULL"},
+            ${hasV10Cols ? "preferred_features_json" : "NULL"},
+            ${hasV10Cols ? "allow_other_vehicles_in_radius" : "1"},
+            ${hasV10Cols ? "passenger_requested_rides_count" : "0"},
+            ${hasV9Cols ? "declined_reason" : "NULL"},
+            status,
             claimed_by_driver_id, claimed_by_display_name, claimed_fare_cents, booking_id,
             claimed_payload_json, created_at_iso, expires_at_iso, updated_at_iso
           FROM open_ride_requests;
           DROP TABLE open_ride_requests;
-          ALTER TABLE open_ride_requests_v9 RENAME TO open_ride_requests;
+          ALTER TABLE open_ride_requests_v10 RENAME TO open_ride_requests;
           CREATE INDEX IF NOT EXISTS idx_open_requests_status_exp
             ON open_ride_requests (status, expires_at_iso);
           CREATE INDEX IF NOT EXISTS idx_open_requests_passenger
@@ -516,14 +617,50 @@ export class OpenRideBoardService {
         };
       }
 
+      const rawTargetDriverId = input.targetDriverId?.trim() || null;
+      const cleanAllowed = Array.isArray(input.allowedDriverIds)
+        ? [...new Set(input.allowedDriverIds.map((x) => x.trim()).filter(Boolean))]
+        : [];
+      if (rawTargetDriverId && input.visibility === "trusted_network" && !cleanAllowed.includes(rawTargetDriverId)) {
+        cleanAllowed.unshift(rawTargetDriverId);
+      }
+
       const visibility: OpenRideVisibility =
-        input.visibility === "direct_only" && input.targetDriverId?.trim()
+        input.visibility === "direct_only" && rawTargetDriverId
           ? "direct_only"
-          : "open";
+          : input.visibility === "trusted_network" && cleanAllowed.length > 0
+            ? "trusted_network"
+            : "open";
       const targetDriverId =
-        visibility === "direct_only" ? input.targetDriverId!.trim() : null;
+        visibility === "direct_only" || rawTargetDriverId ? rawTargetDriverId : null;
       const targetDriverDisplayName =
-        visibility === "direct_only" ? input.targetDriverDisplayName?.trim() || null : null;
+        targetDriverId ? input.targetDriverDisplayName?.trim() || null : null;
+      const referenceDriverId = input.referenceDriverId?.trim() || (targetDriverId ?? null);
+      const allowedDriverIdsJson =
+        visibility === "trusted_network" ? JSON.stringify(cleanAllowed) : null;
+      const prioritySec =
+        visibility !== "direct_only" &&
+        targetDriverId &&
+        typeof input.priorityWindowSeconds === "number" &&
+        input.priorityWindowSeconds > 0
+          ? Math.min(600, Math.round(input.priorityWindowSeconds))
+          : 0;
+      const priorityUntilIso =
+        prioritySec > 0 ? new Date(nowMs + prioritySec * 1000).toISOString() : null;
+      const cleanPrefClass = input.preferredVehicleClass ?? null;
+      const cleanPrefModel = input.preferredVehicleModel?.trim().slice(0, 60) || null;
+      const cleanPrefFeatures = sanitizeVehicleFeatures(input.preferredFeatures);
+      const cleanPrefFeaturesJson =
+        cleanPrefFeatures.length > 0 ? JSON.stringify(cleanPrefFeatures) : null;
+      const allowOtherInRadius = input.allowOtherVehiclesInRadius === false ? 0 : 1;
+
+      const prevCountRow = this.db
+        .prepare(`SELECT COUNT(*) AS cnt FROM open_ride_requests WHERE passenger_id = ?`)
+        .get(input.passengerId) as { cnt: number } | undefined;
+      const requestedRidesCount = Math.max(
+        Number(prevCountRow?.cnt ?? 0) + 1,
+        Number(input.passengerRequestedRidesCount ?? 0),
+      );
 
       this.db
         .prepare(
@@ -532,10 +669,13 @@ export class OpenRideBoardService {
             pickup_lat, pickup_lng, pickup_label, dropoff_lat, dropoff_lng, dropoff_label,
             estimated_distance_km, estimated_duration_min, scheduled_at_iso, estimated_end_at_iso,
             min_price_cents, max_price_cents, notes, visibility, target_driver_id,
-            target_driver_display_name, declined_reason, status,
+            target_driver_display_name, reference_driver_id, allowed_driver_ids_json, priority_until_iso,
+            preferred_vehicle_class, preferred_vehicle_model, preferred_features_json,
+            allow_other_vehicles_in_radius, passenger_requested_rides_count,
+            declined_reason, status,
             claimed_by_driver_id, claimed_by_display_name, claimed_fare_cents, booking_id, claimed_payload_json,
             created_at_iso, expires_at_iso, updated_at_iso
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'OPEN', NULL, NULL, NULL, NULL, NULL, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'OPEN', NULL, NULL, NULL, NULL, NULL, ?, ?, ?)`,
         )
         .run(
           requestId,
@@ -559,6 +699,14 @@ export class OpenRideBoardService {
           visibility,
           targetDriverId,
           targetDriverDisplayName,
+          referenceDriverId,
+          allowedDriverIdsJson,
+          priorityUntilIso,
+          cleanPrefClass,
+          cleanPrefModel,
+          cleanPrefFeaturesJson,
+          allowOtherInRadius,
+          requestedRidesCount,
           now,
           expiresAtIso,
           now,
@@ -576,6 +724,13 @@ export class OpenRideBoardService {
     });
   }
 
+  countRequestsByPassenger(passengerId: string): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM open_ride_requests WHERE passenger_id = ?`)
+      .get(passengerId) as { cnt: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
   listOpenRequests(nowIso: string = new Date().toISOString()): OpenRideRequestPublic[] {
     const now = new Date(nowIso).toISOString();
     return this.withImmediateTx(() => {
@@ -583,18 +738,20 @@ export class OpenRideBoardService {
       const rows = this.db
         .prepare(
           `SELECT * FROM open_ride_requests
-           WHERE status = 'OPEN' AND visibility = 'open'
+           WHERE status = 'OPEN'
+             AND visibility = 'open'
+             AND (priority_until_iso IS NULL OR priority_until_iso <= ?)
            ORDER BY created_at_iso DESC
            LIMIT 100`,
         )
-        .all() as unknown as OpenRequestRow[];
+        .all(now) as unknown as OpenRequestRow[];
       return rows.map(rowToPublic);
     });
   }
 
   /**
-   * Lists open board requests PLUS exclusive direct proposals targeted specifically to `driverId`.
-   * Direct proposals are sorted first and NEVER exposed to any other driver.
+   * Lists open board requests PLUS trusted_network & direct_only proposals eligible for `driverId`.
+   * Respects priority_until_iso windows so invited driver gets exclusive first-dibs before peers/open board.
    */
   listOpenRequestsForDriver(
     driverId: string,
@@ -607,12 +764,40 @@ export class OpenRideBoardService {
         .prepare(
           `SELECT * FROM open_ride_requests
            WHERE status = 'OPEN'
-             AND (visibility = 'open' OR (visibility = 'direct_only' AND target_driver_id = ?))
-           ORDER BY CASE WHEN visibility = 'direct_only' THEN 0 ELSE 1 END ASC, created_at_iso DESC
-           LIMIT 100`,
+           ORDER BY created_at_iso DESC
+           LIMIT 200`,
         )
-        .all(driverId) as unknown as OpenRequestRow[];
-      return rows.map(rowToPublic);
+        .all() as unknown as OpenRequestRow[];
+
+      const visible: OpenRideRequestPublic[] = [];
+      for (const row of rows) {
+        const pub = rowToPublic(row);
+        const inPriorityForOther =
+          Boolean(pub.priorityUntilIso && pub.priorityUntilIso > now) &&
+          Boolean(pub.targetDriverId) &&
+          pub.targetDriverId !== driverId;
+        if (inPriorityForOther) continue;
+
+        if (pub.visibility === "direct_only") {
+          if (pub.targetDriverId === driverId) visible.push(pub);
+        } else if (pub.visibility === "trusted_network") {
+          const allowed = pub.allowedDriverIds ?? [];
+          if (allowed.includes(driverId) || pub.targetDriverId === driverId) {
+            visible.push(pub);
+          }
+        } else {
+          visible.push(pub);
+        }
+      }
+
+      visible.sort((a, b) => {
+        const rank = (v?: OpenRideVisibility) =>
+          v === "direct_only" ? 0 : v === "trusted_network" ? 1 : 2;
+        const rDiff = rank(a.visibility) - rank(b.visibility);
+        if (rDiff !== 0) return rDiff;
+        return Date.parse(b.createdAtIso) - Date.parse(a.createdAtIso);
+      });
+      return visible.slice(0, 100);
     });
   }
 
@@ -713,6 +898,29 @@ export class OpenRideBoardService {
           ok: false,
           code: "FORBIDDEN_DIRECT_TARGET",
           reason: "Esta proposta é exclusiva para outro motorista escolhido pelo passageiro.",
+        };
+      }
+      if (row.visibility === "trusted_network") {
+        const allowed = parseAllowedDriverIds(row.allowed_driver_ids_json) ?? [];
+        if (!allowed.includes(driverId) && row.target_driver_id !== driverId) {
+          return {
+            ok: false,
+            code: "FORBIDDEN_DIRECT_TARGET",
+            reason: "Este pedido está restrito ao motorista convidado e à rede de indicação dele.",
+          };
+        }
+      }
+      if (
+        row.priority_until_iso &&
+        row.priority_until_iso > now &&
+        row.target_driver_id &&
+        row.target_driver_id !== driverId
+      ) {
+        return {
+          ok: false,
+          code: "FORBIDDEN_DIRECT_TARGET",
+          reason:
+            "Este pedido ainda está na janela de prioridade exclusiva do motorista convidado pelo passageiro.",
         };
       }
       if (row.status !== "OPEN") {
@@ -866,6 +1074,8 @@ export class OpenRideBoardService {
            SET visibility = 'open',
                target_driver_id = NULL,
                target_driver_display_name = NULL,
+               allowed_driver_ids_json = NULL,
+               priority_until_iso = NULL,
                declined_reason = NULL,
                status = 'OPEN',
                expires_at_iso = ?,

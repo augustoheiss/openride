@@ -114,6 +114,11 @@ interface TrackingRow {
   driver_lat: number | null;
   driver_lng: number | null;
   driver_speed_kmh: number | null;
+  passenger_boarding_confirmed_at_iso: string | null;
+  driver_boarding_confirmed_at_iso: string | null;
+  terminated_early_reason: string | null;
+  terminated_at_lat: number | null;
+  terminated_at_lng: number | null;
   updated_at_iso: string;
 }
 
@@ -131,6 +136,11 @@ function rowToTracking(row: TrackingRow): BookingLiveTrackingRecord {
     driverLat: row.driver_lat ?? undefined,
     driverLng: row.driver_lng ?? undefined,
     driverSpeedKmh: row.driver_speed_kmh ?? undefined,
+    passengerBoardingConfirmedAtIso: row.passenger_boarding_confirmed_at_iso ?? undefined,
+    driverBoardingConfirmedAtIso: row.driver_boarding_confirmed_at_iso ?? undefined,
+    terminatedEarlyReason: row.terminated_early_reason ?? undefined,
+    terminatedAtLat: row.terminated_at_lat ?? undefined,
+    terminatedAtLng: row.terminated_at_lng ?? undefined,
     updatedAtIso: row.updated_at_iso,
   };
 }
@@ -263,6 +273,11 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         driver_lat REAL,
         driver_lng REAL,
         driver_speed_kmh REAL,
+        passenger_boarding_confirmed_at_iso TEXT,
+        driver_boarding_confirmed_at_iso TEXT,
+        terminated_early_reason TEXT,
+        terminated_at_lat REAL,
+        terminated_at_lng REAL,
         updated_at_iso TEXT NOT NULL
       );
 
@@ -326,6 +341,24 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
     for (const [colName, colType] of additiveCols) {
       if (!existingSettlementCols.has(colName)) {
         this.db.exec(`ALTER TABLE booking_settlements ADD COLUMN ${colName} ${colType};`);
+      }
+    }
+
+    // Additive columns for Wave 10 bilateral boarding check-in & early-termination safety audit
+    const trackingCols = this.db
+      .prepare(`PRAGMA table_info(booking_live_tracking)`)
+      .all() as Array<{ name: string }>;
+    const existingTrackingCols = new Set(trackingCols.map((c) => c.name));
+    const additiveTrackingCols: Array<[string, string]> = [
+      ["passenger_boarding_confirmed_at_iso", "TEXT"],
+      ["driver_boarding_confirmed_at_iso", "TEXT"],
+      ["terminated_early_reason", "TEXT"],
+      ["terminated_at_lat", "REAL"],
+      ["terminated_at_lng", "REAL"],
+    ];
+    for (const [colName, colType] of additiveTrackingCols) {
+      if (!existingTrackingCols.has(colName)) {
+        this.db.exec(`ALTER TABLE booking_live_tracking ADD COLUMN ${colName} ${colType};`);
       }
     }
   }
@@ -1149,6 +1182,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         .prepare(`SELECT * FROM booking_live_tracking WHERE booking_id = ? AND driver_id = ?`)
         .get(input.bookingId, input.driverId) as unknown as TrackingRow | undefined;
 
+      const driverBoardingAt = input.liveStatus === "IN_PROGRESS" ? now : null;
       if (!existing) {
         this.db
           .prepare(
@@ -1156,8 +1190,9 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
               booking_id, driver_id, live_status,
               pickup_lat, pickup_lng, pickup_label,
               dropoff_lat, dropoff_lng, dropoff_label,
-              driver_lat, driver_lng, driver_speed_kmh, updated_at_iso
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              driver_lat, driver_lng, driver_speed_kmh,
+              driver_boarding_confirmed_at_iso, updated_at_iso
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             input.bookingId,
@@ -1172,6 +1207,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
             input.driverLat ?? null,
             input.driverLng ?? null,
             input.driverSpeedKmh ?? null,
+            driverBoardingAt,
             now,
           );
       } else {
@@ -1188,6 +1224,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
                  driver_lat = COALESCE(?, driver_lat),
                  driver_lng = COALESCE(?, driver_lng),
                  driver_speed_kmh = COALESCE(?, driver_speed_kmh),
+                 driver_boarding_confirmed_at_iso = COALESCE(driver_boarding_confirmed_at_iso, ?),
                  updated_at_iso = ?
              WHERE booking_id = ? AND driver_id = ?`,
           )
@@ -1202,6 +1239,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
             input.driverLat ?? null,
             input.driverLng ?? null,
             input.driverSpeedKmh ?? null,
+            driverBoardingAt,
             now,
             input.bookingId,
             input.driverId,
@@ -1232,6 +1270,91 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
       )
       .all(driverId) as unknown as TrackingRow[];
     return rows.map(rowToTracking);
+  }
+
+  confirmPassengerBoarding(
+    driverId: string,
+    bookingId: string,
+    nowIso: string = new Date().toISOString(),
+  ): BookingLiveTrackingRecord | null {
+    const now = normalizeIso(nowIso);
+    return this.withImmediateTx(() => {
+      const slot = this.db
+        .prepare(`SELECT status FROM schedule_slots WHERE driver_id = ? AND booking_id = ?`)
+        .get(driverId, bookingId) as { status?: string } | undefined;
+      if (!slot || slot.status === "CANCELLED" || slot.status === "EXPIRED") {
+        return null;
+      }
+      const existing = this.db
+        .prepare(`SELECT * FROM booking_live_tracking WHERE driver_id = ? AND booking_id = ?`)
+        .get(driverId, bookingId) as unknown as TrackingRow | undefined;
+      if (!existing) {
+        this.db
+          .prepare(
+            `INSERT INTO booking_live_tracking (
+              booking_id, driver_id, live_status, passenger_boarding_confirmed_at_iso, updated_at_iso
+            ) VALUES (?, ?, 'CONFIRMED', ?, ?)`,
+          )
+          .run(bookingId, driverId, now, now);
+      } else {
+        this.db
+          .prepare(
+            `UPDATE booking_live_tracking
+             SET passenger_boarding_confirmed_at_iso = COALESCE(passenger_boarding_confirmed_at_iso, ?),
+                 updated_at_iso = ?
+             WHERE driver_id = ? AND booking_id = ?`,
+          )
+          .run(now, now, driverId, bookingId);
+      }
+      const saved = this.db
+        .prepare(`SELECT * FROM booking_live_tracking WHERE driver_id = ? AND booking_id = ?`)
+        .get(driverId, bookingId) as unknown as TrackingRow | undefined;
+      return saved ? rowToTracking(saved) : null;
+    });
+  }
+
+  recordEarlyTerminationAudit(input: {
+    driverId: string;
+    bookingId: string;
+    reason: string;
+    lat?: number;
+    lng?: number;
+    nowIso?: string;
+  }): BookingLiveTrackingRecord | null {
+    const now = normalizeIso(input.nowIso ?? new Date().toISOString());
+    const cleanReason = input.reason.trim().slice(0, 240);
+    return this.withImmediateTx(() => {
+      const existing = this.db
+        .prepare(`SELECT * FROM booking_live_tracking WHERE driver_id = ? AND booking_id = ?`)
+        .get(input.driverId, input.bookingId) as unknown as TrackingRow | undefined;
+      if (!existing) return null;
+      const lat = Number.isFinite(input.lat) ? input.lat! : existing.driver_lat;
+      const lng = Number.isFinite(input.lng) ? input.lng! : existing.driver_lng;
+      this.db
+        .prepare(
+          `UPDATE booking_live_tracking
+           SET terminated_early_reason = ?,
+               terminated_at_lat = COALESCE(?, terminated_at_lat),
+               terminated_at_lng = COALESCE(?, terminated_at_lng),
+               updated_at_iso = ?
+           WHERE driver_id = ? AND booking_id = ?`,
+        )
+        .run(cleanReason, lat ?? null, lng ?? null, now, input.driverId, input.bookingId);
+      const saved = this.db
+        .prepare(`SELECT * FROM booking_live_tracking WHERE driver_id = ? AND booking_id = ?`)
+        .get(input.driverId, input.bookingId) as unknown as TrackingRow | undefined;
+      return saved ? rowToTracking(saved) : null;
+    });
+  }
+
+  countCompletedRides(driverId: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM booking_settlements
+         WHERE driver_id = ? AND ride_status = 'COMPLETED'`,
+      )
+      .get(driverId) as { cnt: number } | undefined;
+    return Number(row?.cnt ?? 0);
   }
 
   beginBookingCancellation(input: {

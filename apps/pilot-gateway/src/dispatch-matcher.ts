@@ -1,4 +1,7 @@
-import type { OpenRidePoint, OpenRideRequestPublic } from "./open-ride-board.js";
+import type { VehicleClass } from "@openride/protocol";
+import type { OpenRidePoint, OpenRideRequestPublic, OpenRideVisibility } from "./open-ride-board.js";
+import { normalizeVehicleModelKey, type VehicleFeatureCode } from "./vehicle-catalog.js";
+import type { ModelMatchAlertScope } from "./driver-auth.js";
 
 export type DispatchAnchorSource = "active_ride_dropoff" | "live_gps" | "base_location";
 
@@ -39,7 +42,14 @@ export interface DriverDispatchCandidate {
   minAlertCooldownSec: number;
   lastAlertSentMs: number | null;
   anchorInput: DriverAnchorInput;
+  vehicleClass?: VehicleClass;
+  vehicleModel?: string;
+  vehicleFeatures?: VehicleFeatureCode[];
+  driverState?: string;
+  alertOnModelMatchScope?: ModelMatchAlertScope;
 }
+
+export type DispatchMatchReason = "direct" | "trusted_network" | "radius" | "vehicle_model";
 
 export interface MatchedDriverAlert {
   driverId: string;
@@ -50,6 +60,7 @@ export interface MatchedDriverAlert {
   emailAlertsEnabled: boolean;
   anchor: DispatchAnchor;
   distanceKm: number;
+  matchReason?: DispatchMatchReason;
 }
 
 export interface OpenRideInDriverRadius {
@@ -57,6 +68,7 @@ export interface OpenRideInDriverRadius {
   anchor: DispatchAnchor;
   distanceKm: number;
   isNew?: boolean;
+  matchReason?: DispatchMatchReason;
 }
 
 export interface RideNavigationLinks {
@@ -158,10 +170,74 @@ export function resolveDriverDispatchAnchor(input: DriverAnchorInput): DispatchA
   return null;
 }
 
+function evaluateVehiclePreferenceMatch(
+  req: {
+    preferredVehicleClass?: VehicleClass;
+    preferredVehicleModel?: string;
+    preferredFeatures?: VehicleFeatureCode[];
+    allowOtherVehiclesInRadius?: boolean;
+    pickup: { zoneLabel?: string };
+  },
+  driver: {
+    vehicleClass?: VehicleClass;
+    vehicleModel?: string;
+    vehicleFeatures?: VehicleFeatureCode[];
+    driverState?: string;
+    alertOnModelMatchScope?: ModelMatchAlertScope;
+  },
+  distanceKm: number,
+): {
+  allowed: boolean;
+  bypassRadiusByVehicleMatch: boolean;
+} {
+  const reqClass = req.preferredVehicleClass;
+  const reqModelKey = normalizeVehicleModelKey(req.preferredVehicleModel);
+  const reqFeatures = req.preferredFeatures ?? [];
+  const driverModelKey = normalizeVehicleModelKey(driver.vehicleModel);
+  const driverFeatureSet = new Set(driver.vehicleFeatures ?? []);
+
+  const classMatches = !reqClass || driver.vehicleClass === reqClass;
+  const modelMatches =
+    !reqModelKey ||
+    (Boolean(driverModelKey) &&
+      (driverModelKey === reqModelKey ||
+        driverModelKey.includes(reqModelKey) ||
+        reqModelKey.includes(driverModelKey)));
+  const featuresMatch = reqFeatures.every((f) => driverFeatureSet.has(f));
+
+  const strictlySatisfies = classMatches && modelMatches && featuresMatch;
+  if (req.allowOtherVehiclesInRadius === false && !strictlySatisfies) {
+    return { allowed: false, bypassRadiusByVehicleMatch: false };
+  }
+
+  const hasSpecificRequest = Boolean(reqModelKey) || reqFeatures.length > 0;
+  let bypassRadiusByVehicleMatch = false;
+  if (hasSpecificRequest && strictlySatisfies) {
+    if (driver.alertOnModelMatchScope === "anywhere") {
+      bypassRadiusByVehicleMatch = true;
+    } else if (driver.alertOnModelMatchScope === "state") {
+      const uf = driver.driverState?.trim().toUpperCase();
+      const labelUpper = String(req.pickup.zoneLabel ?? "").toUpperCase();
+      const sameStateByLabel = Boolean(uf && uf.length === 2 && labelUpper.includes(uf));
+      if (sameStateByLabel || distanceKm <= 250) {
+        bypassRadiusByVehicleMatch = true;
+      }
+    }
+  }
+
+  return { allowed: true, bypassRadiusByVehicleMatch };
+}
+
 export function matchDriversForOpenRide(
   request: Pick<OpenRideRequestPublic, "pickup" | "scheduledAtIso"> & {
-    visibility?: "open" | "direct_only";
+    visibility?: OpenRideVisibility;
     targetDriverId?: string;
+    allowedDriverIds?: string[];
+    priorityUntilIso?: string;
+    preferredVehicleClass?: VehicleClass;
+    preferredVehicleModel?: string;
+    preferredFeatures?: VehicleFeatureCode[];
+    allowOtherVehiclesInRadius?: boolean;
   },
   candidates: DriverDispatchCandidate[],
   options: { nowMs?: number; maxRecipients?: number } = {},
@@ -170,6 +246,13 @@ export function matchDriversForOpenRide(
   const maxRecipients = options.maxRecipients ?? 15;
   const reqScheduledMs = Date.parse(request.scheduledAtIso);
   const isDirectOnly = request.visibility === "direct_only" && Boolean(request.targetDriverId);
+  const isTrustedNetwork = request.visibility === "trusted_network";
+  const allowedSet = new Set(request.allowedDriverIds ?? []);
+  if (request.targetDriverId) allowedSet.add(request.targetDriverId);
+  const priorityActive =
+    Boolean(request.priorityUntilIso) &&
+    Number.isFinite(Date.parse(request.priorityUntilIso!)) &&
+    Date.parse(request.priorityUntilIso!) > nowMs;
 
   const matched: MatchedDriverAlert[] = [];
 
@@ -177,14 +260,24 @@ export function matchDriversForOpenRide(
     if (isDirectOnly && c.driverId !== request.targetDriverId) {
       continue;
     }
+    if (isTrustedNetwork && !allowedSet.has(c.driverId)) {
+      continue;
+    }
+    if (priorityActive && request.targetDriverId && c.driverId !== request.targetDriverId) {
+      continue;
+    }
+
+    const isPersonalTarget =
+      Boolean(request.targetDriverId) && c.driverId === request.targetDriverId;
 
     const hasWhatsApp = Boolean(c.whatsappE164 && c.whatsappAlertsEnabled !== false);
     const hasEmail = Boolean(c.alertEmail && c.emailAlertsEnabled);
     if (!hasWhatsApp && !hasEmail) continue;
 
-    // Anti-spam cooldown per driver (skip cooldown check for direct personal proposals so client isn't ignored)
+    // Anti-spam cooldown per driver (skip cooldown for direct/priority target so client isn't ignored)
     if (
       !isDirectOnly &&
+      !isPersonalTarget &&
       c.lastAlertSentMs !== null &&
       c.minAlertCooldownSec > 0 &&
       nowMs - c.lastAlertSentMs < c.minAlertCooldownSec * 1000
@@ -194,7 +287,7 @@ export function matchDriversForOpenRide(
 
     const anchor =
       resolveDriverDispatchAnchor({ ...c.anchorInput, nowMs }) ??
-      (isDirectOnly
+      (isDirectOnly || isPersonalTarget || isTrustedNetwork || c.alertOnModelMatchScope === "anywhere"
         ? {
             lat: c.anchorInput.baseLocation.lat,
             lng: c.anchorInput.baseLocation.lng,
@@ -207,6 +300,7 @@ export function matchDriversForOpenRide(
     // If chaining after an active ride with known end time, skip rides starting >20 min before current ride ends
     if (
       !isDirectOnly &&
+      !isPersonalTarget &&
       anchor.source === "active_ride_dropoff" &&
       c.anchorInput.activeRide?.estimatedEndAtIso &&
       Number.isFinite(reqScheduledMs)
@@ -218,7 +312,27 @@ export function matchDriversForOpenRide(
     }
 
     const distanceKm = Number(haversineDistanceKm(anchor, request.pickup).toFixed(2));
-    if (!isDirectOnly && distanceKm > c.alertRadiusKm) continue;
+    const vehEval = evaluateVehiclePreferenceMatch(request, c, distanceKm);
+    if (!isDirectOnly && !isPersonalTarget && !vehEval.allowed) {
+      continue;
+    }
+
+    const withinRadius = distanceKm <= c.alertRadiusKm;
+    const canBypassRadius =
+      isDirectOnly ||
+      isPersonalTarget ||
+      isTrustedNetwork ||
+      vehEval.bypassRadiusByVehicleMatch;
+
+    if (!withinRadius && !canBypassRadius) continue;
+
+    const matchReason: DispatchMatchReason = isDirectOnly
+      ? "direct"
+      : isTrustedNetwork
+        ? "trusted_network"
+        : !withinRadius && vehEval.bypassRadiusByVehicleMatch
+          ? "vehicle_model"
+          : "radius";
 
     matched.push({
       driverId: c.driverId,
@@ -229,6 +343,7 @@ export function matchDriversForOpenRide(
       emailAlertsEnabled: hasEmail,
       anchor,
       distanceKm,
+      matchReason,
     });
   }
 
@@ -237,12 +352,21 @@ export function matchDriversForOpenRide(
 }
 
 /**
- * Finds ALL currently open rides whose pickup falls inside a driver's configured radius,
- * anchored at active ride dropoff > live GPS > base location. Sorted closest first.
+ * Finds ALL currently open rides eligible for a driver (within radius OR matching extended vehicle-model alerts,
+ * plus direct/trusted_network invites), anchored at active ride dropoff > live GPS > base location.
  */
 export function findOpenRidesWithinDriverRadius(
   requests: OpenRideRequestPublic[],
-  input: { anchorInput: DriverAnchorInput; alertRadiusKm: number; driverId?: string },
+  input: {
+    anchorInput: DriverAnchorInput;
+    alertRadiusKm: number;
+    driverId?: string;
+    vehicleClass?: VehicleClass;
+    vehicleModel?: string;
+    vehicleFeatures?: VehicleFeatureCode[];
+    driverState?: string;
+    alertOnModelMatchScope?: ModelMatchAlertScope;
+  },
   nowMs: number = Date.now(),
 ): OpenRideInDriverRadius[] {
   const resolvedAnchor = resolveDriverDispatchAnchor({ ...input.anchorInput, nowMs });
@@ -264,13 +388,35 @@ export function findOpenRidesWithinDriverRadius(
     if (req.visibility === "direct_only" && input.driverId && req.targetDriverId !== input.driverId) {
       continue;
     }
+    const isTrustedNetwork = req.visibility === "trusted_network";
+    if (isTrustedNetwork && input.driverId) {
+      const allowed = new Set(req.allowedDriverIds ?? []);
+      if (req.targetDriverId) allowed.add(req.targetDriverId);
+      if (!allowed.has(input.driverId)) continue;
+    }
+    if (
+      req.priorityUntilIso &&
+      Number.isFinite(Date.parse(req.priorityUntilIso)) &&
+      Date.parse(req.priorityUntilIso) > nowMs &&
+      req.targetDriverId &&
+      input.driverId &&
+      req.targetDriverId !== input.driverId
+    ) {
+      continue;
+    }
 
-    const anchor = resolvedAnchor ?? (isDirectOnly ? baseFallbackAnchor : null);
+    const isPersonalTarget = Boolean(input.driverId && req.targetDriverId === input.driverId);
+    const anchor =
+      resolvedAnchor ??
+      (isDirectOnly || isPersonalTarget || isTrustedNetwork || input.alertOnModelMatchScope === "anywhere"
+        ? baseFallbackAnchor
+        : null);
     if (!anchor) continue;
 
     const reqScheduledMs = Date.parse(req.scheduledAtIso);
     if (
       !isDirectOnly &&
+      !isPersonalTarget &&
       anchor.source === "active_ride_dropoff" &&
       input.anchorInput.activeRide?.estimatedEndAtIso &&
       Number.isFinite(reqScheduledMs)
@@ -282,14 +428,30 @@ export function findOpenRidesWithinDriverRadius(
     }
 
     const distanceKm = Number(haversineDistanceKm(anchor, req.pickup).toFixed(2));
-    if (!isDirectOnly && distanceKm > input.alertRadiusKm) continue;
-    matches.push({ request: req, anchor, distanceKm });
+    const vehEval = evaluateVehiclePreferenceMatch(req, input, distanceKm);
+    if (!isDirectOnly && !isPersonalTarget && !vehEval.allowed) continue;
+
+    const withinRadius = distanceKm <= input.alertRadiusKm;
+    const canBypass =
+      isDirectOnly || isPersonalTarget || isTrustedNetwork || vehEval.bypassRadiusByVehicleMatch;
+    if (!withinRadius && !canBypass) continue;
+
+    const matchReason: DispatchMatchReason = isDirectOnly
+      ? "direct"
+      : isTrustedNetwork
+        ? "trusted_network"
+        : !withinRadius && vehEval.bypassRadiusByVehicleMatch
+          ? "vehicle_model"
+          : "radius";
+
+    matches.push({ request: req, anchor, distanceKm, matchReason });
   }
 
   matches.sort((a, b) => {
-    const aDirect = a.request.visibility === "direct_only" ? 0 : 1;
-    const bDirect = b.request.visibility === "direct_only" ? 0 : 1;
-    if (aDirect !== bDirect) return aDirect - bDirect;
+    const rank = (v?: OpenRideVisibility) =>
+      v === "direct_only" ? 0 : v === "trusted_network" ? 1 : 2;
+    const rDiff = rank(a.request.visibility) - rank(b.request.visibility);
+    if (rDiff !== 0) return rDiff;
     if (a.distanceKm !== b.distanceKm) return a.distanceKm - b.distanceKm;
     return Date.parse(b.request.createdAtIso) - Date.parse(a.request.createdAtIso);
   });
@@ -335,7 +497,16 @@ export function formatOpenRideAlertMessage(
   const headerLine =
     request.visibility === "direct_only"
       ? "⭐ *Proposta Direta Exclusiva para você no OpenRide (0% taxa)*"
-      : "🚗 *Nova viagem avulsa no OpenRide (0% taxa)*";
+      : request.visibility === "trusted_network"
+        ? "🤝 *Convite da Rede de Indicação no OpenRide (0% taxa)*"
+        : match.matchReason === "vehicle_model"
+          ? "🚘 *Passageiro pediu o modelo/perfil do seu veículo no OpenRide (0% taxa)*"
+          : "🚗 *Nova viagem avulsa no OpenRide (0% taxa)*";
+
+  const prefParts: string[] = [];
+  if (request.preferredVehicleModel) prefParts.push(request.preferredVehicleModel);
+  if (request.preferredVehicleClass) prefParts.push(request.preferredVehicleClass.toUpperCase());
+  const prefLine = prefParts.length > 0 ? [`🚘 *Preferência de veículo:* ${prefParts.join(" · ")}`] : [];
 
   return [
     headerLine,
@@ -344,6 +515,7 @@ export function formatOpenRideAlertMessage(
     `🏁 *Destino:* ${request.dropoff.zoneLabel}`,
     `🛣️ *Trajeto:* ~${request.estimatedDistanceKm.toFixed(1).replace(".", ",")} km (${request.estimatedDurationMin} min)`,
     `💰 *Faixa do passageiro:* ${priceRange} (100% seu)`,
+    ...prefLine,
     `🕒 *Horário:* ${when} (Brasília)`,
     "",
     `👉 *Ver e aceitar agora:* ${claimUrl}`,

@@ -147,6 +147,18 @@
         <div id="queueMsg" class="muted" style="margin-bottom:10px;"></div>
         <div id="queueList" class="muted">Carregando...</div>
       </section>
+
+      <section class="card hidden" id="recommendationsCard">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+          <div>
+            <h2 style="margin:0;">💬 Moderação de Recomendações Anônimas</h2>
+            <div class="muted" style="font-size:0.82rem;">Nenhuma recomendação (passageiro ↔ motorista) é publicada sem aprovação prévia aqui.</div>
+          </div>
+          <button type="button" class="secondary small" onclick="loadRecommendationsQueue()">Atualizar Recomendações</button>
+        </div>
+        <div id="recQueueMsg" class="muted" style="margin-bottom:10px;"></div>
+        <div id="recQueueList" class="muted">Carregando...</div>
+      </section>
     </main>
 
     <script>
@@ -169,6 +181,7 @@
         document.getElementById("loginCard").classList.remove("hidden");
         document.getElementById("guideCard").classList.add("hidden");
         document.getElementById("queueCard").classList.add("hidden");
+        document.getElementById("recommendationsCard").classList.add("hidden");
         document.getElementById("logoutBtn").classList.add("hidden");
       }
 
@@ -176,6 +189,7 @@
         document.getElementById("loginCard").classList.add("hidden");
         document.getElementById("guideCard").classList.remove("hidden");
         document.getElementById("queueCard").classList.remove("hidden");
+        document.getElementById("recommendationsCard").classList.remove("hidden");
         document.getElementById("logoutBtn").classList.remove("hidden");
       }
 
@@ -217,9 +231,18 @@
                     )
                     .join("");
 
-            const vehicleParts = [item.vehicle?.model, item.vehicle?.color, item.vehicle?.plate].filter(Boolean);
+            const vehicleParts = [
+              item.vehicle?.model,
+              item.vehicle?.year ? String(item.vehicle.year) : null,
+              item.vehicle?.color,
+              item.vehicle?.plate,
+            ].filter(Boolean);
+            const featuresTxt =
+              Array.isArray(item.vehicle?.features) && item.vehicle.features.length > 0
+                ? ` · Extras: ${item.vehicle.features.join(", ")}`
+                : "";
             const vehicleLine = vehicleParts.length > 0
-              ? `<div class="muted" style="margin-top:4px;font-size:0.84rem;">🚘 Veículo declarado: <strong>${escapeHtml(vehicleParts.join(" · "))}</strong></div>`
+              ? `<div class="muted" style="margin-top:4px;font-size:0.84rem;">🚘 Veículo declarado: <strong>${escapeHtml(vehicleParts.join(" · "))}</strong>${escapeHtml(featuresTxt)}</div>`
               : `<div class="muted" style="margin-top:4px;font-size:0.82rem;">🚘 Veículo ainda não preenchido no cadastro (confira no CRLV-e).</div>`;
 
             const reqPills = v.status === "APPROVED"
@@ -360,6 +383,70 @@
         await loadQueue();
       }
 
+      async function loadRecommendationsQueue() {
+        const el = document.getElementById("recQueueList");
+        const res = await fetch("/api/admin/recommendations", { credentials: "same-origin" });
+        if (!res.ok) return;
+        const data = await res.json();
+        const items = data.recommendations || [];
+        if (items.length === 0) {
+          el.textContent = "Nenhuma recomendação enviada ainda.";
+          return;
+        }
+        el.innerHTML = items
+          .map((rec) => {
+            const safeRecId = escapeHtml(rec.recId);
+            const stars = "★".repeat(Math.max(1, Math.min(5, Number(rec.rating) || 5)));
+            const dirLabel =
+              rec.authorRole === "passenger" ? "Passageiro → Motorista" : "Motorista → Passageiro";
+            return `
+              <div class="driver-box">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+                  <div>
+                    <strong>${escapeHtml(dirLabel)}</strong> · <span style="color:var(--amber);">${escapeHtml(stars)} (${rec.rating}/5)</span>
+                    <div class="muted" style="font-size:0.8rem;">Reserva <code>${escapeHtml(rec.bookingId)}</code> · Motorista <code>${escapeHtml(rec.driverId)}</code> · ${escapeHtml(new Date(rec.createdAtIso).toLocaleString("pt-BR"))}</div>
+                  </div>
+                  <span class="pill ${escapeHtml(rec.status)}">${escapeHtml(rec.status)}</span>
+                </div>
+                <p style="margin:10px 0 8px;padding:10px 12px;border-radius:8px;background:var(--bg);border:1px solid var(--border);">${escapeHtml(rec.comment)}</p>
+                ${rec.moderatorNote ? `<div class="muted" style="font-size:0.8rem;">Nota moderação: ${escapeHtml(rec.moderatorNote)}</div>` : ""}
+                <div class="action-row">
+                  <button type="button" class="green small" data-rec-action="APPROVED" data-rec-id="${safeRecId}" ${rec.status === "APPROVED" ? "disabled" : ""}>✓ Aprovar (Publicar Anônima)</button>
+                  <button type="button" class="danger small" data-rec-action="REJECTED" data-rec-id="${safeRecId}" ${rec.status === "REJECTED" ? "disabled" : ""}>✕ Recusar</button>
+                </div>
+              </div>
+            `;
+          })
+          .join("");
+      }
+
+      document.getElementById("recQueueList").addEventListener("click", async (ev) => {
+        const btn = ev.target instanceof Element ? ev.target.closest("button[data-rec-action]") : null;
+        if (!btn) return;
+        const recId = btn.getAttribute("data-rec-id");
+        const decision = btn.getAttribute("data-rec-action");
+        if (!recId || !decision) return;
+        const msg = document.getElementById("recQueueMsg");
+        msg.className = "muted";
+        msg.textContent = "Aplicando moderação...";
+        const res = await fetch(`/api/admin/recommendations/${encodeURIComponent(recId)}/decision`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ decision }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          msg.className = "err";
+          msg.textContent = data.error || "Falha ao moderar recomendação.";
+          return;
+        }
+        msg.className = "ok";
+        msg.textContent = `Recomendação ${decision === "APPROVED" ? "aprovada e publicada anonimamente" : "recusada"}!`;
+        if (window.openrideToast) window.openrideToast("Moderação aplicada!", "success");
+        await loadRecommendationsQueue();
+      });
+
       document.getElementById("reviewerLoginForm").addEventListener("submit", async (e) => {
         e.preventDefault();
         const msg = document.getElementById("loginMsg");
@@ -378,7 +465,7 @@
         document.getElementById("revPassword").value = "";
         msg.textContent = "";
         showLoggedIn();
-        await loadQueue();
+        await Promise.all([loadQueue(), loadRecommendationsQueue()]);
       });
 
       async function reviewerLogout() {
@@ -390,7 +477,7 @@
         const res = await fetch("/api/admin/auth/me", { credentials: "same-origin" });
         if (res.ok) {
           showLoggedIn();
-          await loadQueue();
+          await Promise.all([loadQueue(), loadRecommendationsQueue()]);
         } else {
           showLoggedOut();
         }

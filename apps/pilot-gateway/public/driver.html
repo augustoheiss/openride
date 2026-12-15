@@ -63,6 +63,63 @@
         grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
         gap: 14px;
       }
+      .driver-avatar-preview {
+        width: 72px;
+        height: 72px;
+        border-radius: 50%;
+        object-fit: cover;
+        border: 2px solid var(--green);
+        background: var(--bg-subtle);
+      }
+      .feature-chips-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+        gap: 6px;
+        margin-top: 8px;
+      }
+      .feature-check {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 0.82rem;
+        padding: 6px 8px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--bg-subtle);
+        cursor: pointer;
+      }
+      .feature-check input {
+        width: auto;
+        margin: 0;
+      }
+      .chat-box {
+        max-height: 260px;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 10px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        margin-bottom: 8px;
+      }
+      .chat-msg {
+        max-width: 85%;
+        padding: 8px 10px;
+        border-radius: 10px;
+        font-size: 0.85rem;
+      }
+      .chat-msg.me {
+        align-self: flex-end;
+        background: rgba(16, 185, 129, 0.16);
+        border: 1px solid rgba(16, 185, 129, 0.4);
+      }
+      .chat-msg.other {
+        align-self: flex-start;
+        background: var(--bg-subtle);
+        border: 1px solid var(--border);
+      }
     </style>
   </head>
   <body>
@@ -182,7 +239,24 @@
           </label>
           <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:14px;">
             <button type="submit" class="green" style="margin-top:0;width:auto;min-width:210px;">Entrar no Meu Painel →</button>
+            <a id="driverGoogleLoginBtn" class="btn secondary hidden" href="/api/auth/google/start?role=driver&amp;next=/meu-painel" style="margin:0;width:auto;">🔑 Entrar com Google</a>
             <a href="/cadastro" style="color:var(--green);font-weight:700;text-decoration:none;font-size:0.9rem;">Ainda não tem conta? Cadastrar agora →</a>
+          </div>
+        </form>
+        <form id="twofaLoginForm" class="hidden" style="margin-top:12px;padding:14px;border:1px solid var(--accent);border-radius:12px;background:var(--bg-subtle);">
+          <h3 style="margin:0 0 6px;">🔐 Verificação em Duas Etapas (2FA)</h3>
+          <div id="twofaPromptMsg" class="muted" style="font-size:0.84rem;margin-bottom:8px;">
+            Informe o código de 6 dígitos (ou um código de recuperação).
+          </div>
+          <label for="twofaCodeInput">Código de verificação</label>
+          <input id="twofaCodeInput" autocomplete="one-time-code" placeholder="000000 ou XXXX-XXXX" required />
+          <label class="check-row">
+            <input id="twofaTrustDeviceInput" type="checkbox" checked />
+            <span>Confiar neste dispositivo por 30 dias (não pedir 2FA novamente aqui)</span>
+          </label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+            <button type="submit" class="green small" style="margin:0;width:auto;">Confirmar Código 2FA →</button>
+            <button type="button" class="secondary small" style="margin:0;width:auto;" onclick="cancelTwoFaLogin()">Voltar</button>
           </div>
         </form>
         <div id="authMsg" class="muted" style="margin-top:10px;"></div>
@@ -642,13 +716,19 @@
               <label for="waAlertRadiusKm">Raio máximo para alertas de viagens avulsas (km)</label>
               <input id="waAlertRadiusKm" type="number" min="1" max="80" step="1" value="10" />
             </div>
-            <div style="display:flex;align-items:flex-end;">
-              <label class="check-row" style="margin-bottom:12px;">
-                <input id="waAlertFromBase" type="checkbox" checked />
-                <span>Sem GPS aberto, usar minha região base cadastrada</span>
-              </label>
+            <div>
+              <label for="alertModelScopeSelect">Alerta por Modelo/Perfil do Meu Veículo (mesmo fora do raio)</label>
+              <select id="alertModelScopeSelect">
+                <option value="off">Desativado (somente dentro do meu raio)</option>
+                <option value="state">Ativo na mesma UF / região (até 250 km)</option>
+                <option value="anywhere">Ativo em qualquer lugar (sem limite de distância)</option>
+              </select>
             </div>
           </div>
+          <label class="check-row" style="margin-top:6px;">
+            <input id="waAlertFromBase" type="checkbox" checked />
+            <span>Sem GPS aberto, usar minha região base cadastrada</span>
+          </label>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
             <button type="button" class="green small" onclick="saveWhatsAppAlertPrefs()">Salvar Preferências de Alerta</button>
             <button type="button" class="secondary small" onclick="sendEmailAlertTest()">Enviar Teste no Meu E-mail</button>
@@ -717,8 +797,8 @@
             <div>
               <label for="paymentModeSelect">Modo de pagamento padrão</label>
               <select id="paymentModeSelect">
-                <option value="pix_on_pickup">Pagar no Embarque via Pix Direto (R$ 0,00 taxa · sem estorno)</option>
-                <option value="pix_api_prepaid">Pré-Pago via API Pix (estorno automático BCB e2eid)</option>
+                <option value="pix_on_pickup">Pagar no Embarque via Pix Direto (R$ 0,00 taxa · acerto/estorno manual direto)</option>
+                <option value="pix_api_prepaid">Pré-Pago via API Pix Própria (estorno automático BCB e2eid)</option>
               </select>
               <div id="pixPrepaidWarning" class="muted hidden" style="margin-top:6px;color:var(--amber);font-size:0.8rem;">
                 Atenção: configure sua API Pix bancária abaixo para habilitar estorno automático real no modo pré-pago.
@@ -741,8 +821,11 @@
         </section>
 
         <section class="card hidden" id="pixCard">
-          <h2>💳 Chave Pix Privada &amp; Estorno Automático (0% Taxa Plataforma)</h2>
+          <h2>💳 Chave Pix Privada &amp; Política de Acerto (0% Taxa Plataforma)</h2>
           <div id="pixStatus" class="muted" style="margin-bottom:8px;">Status: verificando...</div>
+          <div class="notice-box" style="margin-bottom:10px;font-size:0.83rem;">
+            <strong>Importante:</strong> No modo padrão <strong>Pagar no Embarque via Pix Direto</strong>, o cliente paga direto na sua chave Pix no início da viagem — o sistema não retém dinheiro e <strong>qualquer eventual estorno é feito manualmente por você</strong>. O estorno automático só existe se você configurar manualmente abaixo sua própria credencial de API Pix bancária (Efí/Inter/Asaas/BCB).
+          </div>
           <label for="pixKeyInput">Atualizar Chave Pix (máx. 77 caracteres · cifrada em AES-256-GCM · nunca pública)</label>
           <input id="pixKeyInput" maxlength="77" placeholder="Digite a nova chave Pix ou deixe vazio para remover" />
           <details class="dev-box" style="margin-top:12px;">
@@ -770,16 +853,45 @@
           <div id="pixMsg" class="muted" style="margin-top:8px;"></div>
         </section>
 
-        <section class="card hidden" id="vehicleCard">
-          <h2>🚘 Identificação do Veículo (Privada · Exibida Só Após Confirmação)</h2>
+        <section class="card hidden" id="avatarPrivacyCard">
+          <h2>🖼️ Foto de Perfil &amp; Perfil Público Discreto</h2>
           <p class="muted" style="margin-top:0;font-size:0.84rem;">
-            A placa é cifrada em AES-256-GCM e <strong>nunca</strong> aparece no diretório público ou AgentCard — é revelada apenas ao passageiro com corrida confirmada, para encontrar seu carro no embarque.
+            Sua foto passa por remoção automática de metadados EXIF/GPS (LGPD). Por padrão, seu perfil público permanece discreto (sem placa, modelo ou foto aberta) — sua foto e veículo aparecem ao passageiro assim que você aceita a corrida.
           </p>
-          <div class="grid-3">
-            <div>
-              <label for="meVehicleModel">Modelo</label>
-              <input id="meVehicleModel" maxlength="60" placeholder="Ex.: Corolla XEi" />
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:10px;">
+            <img id="meAvatarPreview" class="driver-avatar-preview hidden" alt="Sua foto de perfil" />
+            <div style="flex:1;min-width:200px;">
+              <input id="meAvatarFile" type="file" accept="image/jpeg,image/png,image/webp" />
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
+                <button type="button" class="green small" style="margin:0;width:auto;" onclick="uploadDriverAvatar()">Enviar Foto de Perfil</button>
+                <button type="button" class="danger small hidden" id="deleteAvatarBtn" style="margin:0;width:auto;" onclick="deleteDriverAvatar()">Remover Foto</button>
+              </div>
             </div>
+          </div>
+          <label class="check-row">
+            <input id="showAvatarPubliclyCheck" type="checkbox" onchange="saveProfilePrivacy()" />
+            <span>Exibir minha foto também na página pública do meu link <code>/book/meu-link</code> (desmarcado = foto visível só após aceitar a corrida)</span>
+          </label>
+          <div id="avatarPrivacyMsg" class="muted" style="margin-top:6px;font-size:0.82rem;"></div>
+        </section>
+
+        <section class="card hidden" id="vehicleCard">
+          <h2>🚘 Identificação &amp; Diferenciais do Veículo (Privada · Exibida Só Após Aceite)</h2>
+          <p class="muted" style="margin-top:0;font-size:0.84rem;">
+            A placa é cifrada em AES-256-GCM e <strong>nunca</strong> aparece no diretório público — é revelada ao passageiro assim que você aceita a corrida (antes do pagamento no embarque). Informe modelo e diferenciais para receber alertas quando clientes pedirem seu tipo de carro!
+          </p>
+          <div class="grid-2">
+            <div>
+              <label for="meVehicleModel">Modelo (selecione ou digite)</label>
+              <input id="meVehicleModel" list="driverVehicleCatalogDatalist" maxlength="60" placeholder="Ex.: Toyota Corolla, BYD Dolphin..." />
+              <datalist id="driverVehicleCatalogDatalist"></datalist>
+            </div>
+            <div>
+              <label for="meVehicleYear">Ano</label>
+              <input id="meVehicleYear" type="number" min="1980" max="2035" placeholder="Ex.: 2023" />
+            </div>
+          </div>
+          <div class="grid-2" style="margin-top:8px;">
             <div>
               <label for="meVehicleColor">Cor</label>
               <input id="meVehicleColor" maxlength="30" placeholder="Ex.: Prata" />
@@ -789,8 +901,48 @@
               <input id="meVehiclePlate" maxlength="10" placeholder="Ex.: ABC1D23" style="text-transform:uppercase;" />
             </div>
           </div>
-          <button type="button" class="green small" onclick="saveVehicleInfo()">Salvar Dados do Veículo</button>
+          <div style="margin-top:10px;">
+            <div style="font-size:0.82rem;font-weight:700;color:var(--text);">Diferenciais do veículo (para matching de preferências):</div>
+            <div id="meVehicleFeaturesGrid" class="feature-chips-grid"></div>
+          </div>
+          <button type="button" class="green small" style="margin-top:10px;" onclick="saveVehicleInfo()">Salvar Dados do Veículo</button>
           <div id="vehicleMsg" class="muted" style="margin-top:8px;"></div>
+        </section>
+
+        <section class="card hidden" id="twoFactorCard">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <h2 style="margin:0;">🛡️ Autenticação em Dois Fatores (2FA Opcional)</h2>
+            <span class="pill demo" id="twofaStatusPill">Desativado</span>
+          </div>
+          <p class="muted" style="margin:8px 0 10px;font-size:0.84rem;">
+            Proteja sua conta com código de 6 dígitos (Google Authenticator / Authy ou código por e-mail) e marque dispositivos de confiança por 30 dias.
+          </p>
+          <div id="twofaOffControls" style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="green small" style="margin:0;width:auto;" onclick="beginTotp2faSetup()">📱 Ativar via App Autenticador (TOTP)</button>
+            <button type="button" class="secondary small" style="margin:0;width:auto;" onclick="enableEmail2fa()">✉️ Ativar via Código no E-mail</button>
+          </div>
+          <div id="twofaTotpSetupBox" class="hidden" style="margin-top:12px;padding:12px;border:1px solid var(--accent);border-radius:10px;background:var(--bg-subtle);">
+            <div style="font-size:0.85rem;font-weight:700;margin-bottom:6px;">1. Escaneie o QR Code no Google Authenticator / Authy (ou digite a chave):</div>
+            <img id="twofaQrImg" alt="QR Code 2FA TOTP" style="width:180px;height:180px;border-radius:8px;background:#fff;padding:6px;display:block;margin-bottom:8px;" />
+            <div class="muted" style="font-size:0.8rem;margin-bottom:8px;">Chave manual: <code id="twofaSecretCode"></code></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <input id="twofaVerifySetupInput" maxlength="8" placeholder="Código de 6 dígitos" style="width:170px;margin:0;" />
+              <button type="button" class="green small" style="margin:0;width:auto;" onclick="confirmTotp2faSetup()">Confirmar &amp; Ativar 2FA</button>
+            </div>
+          </div>
+          <div id="twofaRecoveryBox" class="hidden notice-box" style="margin-top:10px;">
+            <strong>⚠️ Guarde estes códigos de recuperação de uso único em local seguro:</strong>
+            <div id="twofaRecoveryCodesList" style="font-family:var(--font-mono);font-size:0.84rem;margin-top:6px;"></div>
+          </div>
+          <div id="twofaOnControls" class="hidden" style="margin-top:10px;">
+            <div id="twofaTrustedDevicesInfo" class="muted" style="font-size:0.82rem;margin-bottom:8px;"></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <button type="button" class="secondary small" style="margin:0;width:auto;" onclick="revokeAllTrustedDevices()">Desconfiar de Todos os Dispositivos</button>
+              <input id="twofaDisablePwInput" type="password" placeholder="Senha atual para desativar 2FA" style="width:220px;margin:0;" />
+              <button type="button" class="danger small" style="margin:0;width:auto;" onclick="disableDriver2fa()">Desativar 2FA</button>
+            </div>
+          </div>
+          <div id="twofaCardMsg" class="muted" style="margin-top:8px;font-size:0.84rem;"></div>
         </section>
 
         <section class="card hidden" id="passwordCard">
@@ -845,6 +997,24 @@
       </div>
     </main>
 
+    <!-- Chat Privado da Corrida (Motorista <-> Passageiro) -->
+    <dialog id="driverChatDialog" class="or-dialog" aria-labelledby="driverChatTitle">
+      <div class="or-dialog-head">
+        <div>
+          <span class="pill" style="margin-bottom:4px;">💬 Chat Privado da Corrida</span>
+          <h2 id="driverChatTitle" style="margin:0;font-size:1.05rem;">Mensagens da Reserva</h2>
+        </div>
+        <button type="button" class="or-dialog-close" onclick="closeDriverChat()" aria-label="Fechar Chat">✕</button>
+      </div>
+      <div id="driverChatMessages" class="chat-box">
+        <div class="muted" style="font-size:0.82rem;">Carregando mensagens...</div>
+      </div>
+      <form id="driverChatForm" style="display:flex;gap:8px;">
+        <input id="driverChatInput" maxlength="500" placeholder="Escreva para o passageiro..." style="margin:0;flex:1;" />
+        <button type="submit" class="green small" style="margin:0;width:auto;">Enviar</button>
+      </form>
+    </dialog>
+
     <footer class="or-footer">
       <div class="or-footer-inner">
         <div><strong style="color:var(--text);">OpenRide Protocol</strong> · Licença Apache-2.0 · Taxa 0%</div>
@@ -883,6 +1053,11 @@
       let lastDriverGpsPushMs = 0;
       let lastDriverCoords = null;
       let driverGpsHeartbeatTimer = null;
+      let pendingTwoFaChallengeId = null;
+      let pendingTotpSecret = null;
+      let activeChatBookingId = null;
+      let driverChatMessagesCache = [];
+      let vehicleCatalogLoaded = false;
 
       if ("serviceWorker" in navigator) {
         navigator.serviceWorker.register("/sw.js").catch(() => {});
@@ -1080,12 +1255,20 @@
           "newPasswordInput",
           "confirmNewPasswordInput",
           "meVehicleModel",
+          "meVehicleYear",
           "meVehicleColor",
           "meVehiclePlate",
+          "twofaCodeInput",
+          "twofaDisablePwInput",
         ].forEach((id) => {
           const el = document.getElementById(id);
           if (el) el.value = "";
         });
+        pendingTwoFaChallengeId = null;
+        const twofaForm = document.getElementById("twofaLoginForm");
+        const loginForm = document.getElementById("loginForm");
+        if (twofaForm) twofaForm.classList.add("hidden");
+        if (loginForm) loginForm.classList.remove("hidden");
         document.getElementById("legacyDemoBox").classList.toggle("hidden", mode !== "demo");
         if (driverEvtSource) {
           driverEvtSource.close();
@@ -1123,13 +1306,24 @@
           document.getElementById("liveGpsCard").classList.remove("hidden");
           document.getElementById("whatsappAlertsCard").classList.remove("hidden");
           document.getElementById("pixCard").classList.remove("hidden");
+          document.getElementById("avatarPrivacyCard").classList.remove("hidden");
           document.getElementById("vehicleCard").classList.remove("hidden");
+          document.getElementById("twoFactorCard").classList.remove("hidden");
           document.getElementById("passwordCard").classList.remove("hidden");
           document.getElementById("privacyRightsCard").classList.remove("hidden");
+          loadDriverVehicleCatalogOnce(data.vehicle?.features || []);
+          renderAvatarAndPrivacy(data);
+          renderTwoFactorSection(data.twoFactor, data.trustedDevices || []);
           if (data.vehicle && !isUserEditingInside("vehicleCard")) {
             document.getElementById("meVehicleModel").value = data.vehicle.model || "";
+            const yrEl = document.getElementById("meVehicleYear");
+            if (yrEl) yrEl.value = data.vehicle.year ? String(data.vehicle.year) : "";
             document.getElementById("meVehicleColor").value = data.vehicle.color || "";
             document.getElementById("meVehiclePlate").value = data.vehicle.plate || "";
+            const featSet = new Set(data.vehicle.features || []);
+            document.querySelectorAll("input[name='meVehicleFeature']").forEach((cb) => {
+              cb.checked = featSet.has(cb.value);
+            });
           }
           if (data.alertPrefs && !isUserEditingInside("whatsappAlertsCard")) {
             renderWhatsAppAlertPrefs(data.alertPrefs, data.whatsappProvider, data.emailProvider);
@@ -1180,7 +1374,9 @@
           document.getElementById("whatsappAlertsCard").classList.add("hidden");
           document.getElementById("peersCard").classList.add("hidden");
           document.getElementById("pixCard").classList.add("hidden");
+          document.getElementById("avatarPrivacyCard").classList.add("hidden");
           document.getElementById("vehicleCard").classList.add("hidden");
+          document.getElementById("twoFactorCard").classList.add("hidden");
           document.getElementById("passwordCard").classList.add("hidden");
           document.getElementById("openRequestsCard").classList.add("hidden");
           document.getElementById("privacyRightsCard").classList.add("hidden");
@@ -1198,8 +1394,10 @@
         }
 
         document.getElementById("driverDisplayName").textContent = data.policy.displayName;
+        const doneCount = Number(data.completedRidesCount || 0);
+        const doneTxt = `${doneCount} ${doneCount === 1 ? "viagem concluída" : "viagens concluídas"}`;
         document.getElementById("driverSubInfo").textContent =
-          `ID: ${data.driverId} · ${data.policy.serviceArea.city}/${data.policy.serviceArea.state} · Classe ${data.policy.vehicleClass}${data.email ? " · " + data.email : ""}`;
+          `ID: ${data.driverId} · ${data.policy.serviceArea.city}/${data.policy.serviceArea.state} · Classe ${data.policy.vehicleClass} · ${doneTxt}${data.email ? " · " + data.email : ""}`;
 
         // Wave 9.2 fix: ALWAYS use server-resolved publicBookingUrl & lock sharing until KYC APPROVED!
         // Never leak loopback/0.0.0.0 links when opened on a real public domain (e.g. https://openride.network).
@@ -1322,7 +1520,10 @@
 
               const boardingBadge =
                 !isManual && s.bookingId
-                  ? ` <span class="pill" style="font-family:var(--font-mono);font-size:0.74rem;">Embarque ${escapeHtml(deriveBoardingCode(s.bookingId))}</span>`
+                  ? ` <span class="pill" style="font-family:var(--font-mono);font-size:0.74rem;">Embarque ${escapeHtml(deriveBoardingCode(s.bookingId))}</span>` +
+                    (trk?.passengerBoardingConfirmedAtIso
+                      ? ` <span class="tag-ok" style="font-size:0.74rem;">✓ Passageiro confirmou embarque</span>`
+                      : "")
                   : "";
 
               let actionsHtml = "";
@@ -1332,6 +1533,7 @@
               } else if (!isManual && s.bookingId && authMode === "cookie" && !isCompleted) {
                 const bid = escapeHtml(s.bookingId);
                 const btns = [];
+                btns.push(`<button type="button" class="secondary small" data-slot-action="chat" data-booking-id="${bid}">💬 Chat</button>`);
                 if (liveStatus === "CONFIRMED") {
                   btns.push(`<button type="button" class="secondary small" data-slot-action="status" data-booking-id="${bid}" data-status="EN_ROUTE_PICKUP">A Caminho</button>`);
                 }
@@ -1345,8 +1547,10 @@
                   }
                 }
                 btns.push(`<button type="button" class="green small" data-slot-action="complete" data-booking-id="${bid}">Concluir Corrida</button>`);
-                if (!isInProgress) {
-                  btns.push(`<button type="button" class="danger small" data-slot-action="cancel" data-booking-id="${bid}">Cancelar (100% estorno)</button>`);
+                if (isInProgress) {
+                  btns.push(`<button type="button" class="danger small" data-slot-action="interrupt" data-booking-id="${bid}">Interromper (Motivo Obrigatório)</button>`);
+                } else {
+                  btns.push(`<button type="button" class="danger small" data-slot-action="cancel" data-booking-id="${bid}">Cancelar</button>`);
                 }
                 actionsHtml = `<div class="slot-actions">${btns.join("")}</div>`;
               }
@@ -1375,13 +1579,17 @@
                 authMode === "cookie" && st.paymentStatus === "refund_pending"
                   ? `<button type="button" class="secondary small" data-settlement-action="retry-refund" data-booking-id="${escapeHtml(st.bookingId)}">Reprocessar Estorno Pix</button>`
                   : "";
+              const recBtn =
+                authMode === "cookie" && st.rideStatus === "COMPLETED"
+                  ? `<button type="button" class="secondary small" data-settlement-action="recommend" data-booking-id="${escapeHtml(st.bookingId)}">⭐ Recomendar Passageiro</button>`
+                  : "";
               const refundInfo =
                 st.refundedCents > 0
                   ? ` · Estorno: R$ ${formatCents(st.refundedCents)}${st.refundId ? ` (${escapeHtml(st.refundId)})` : ""}`
                   : "";
               return `<div class="slot">
                 <div>${rideTag} · <code>${escapeHtml(st.bookingId)}</code> · R$ ${formatCents(st.grossFareCents)} · ${escapeHtml(formatPayStatus(st.paymentStatus))}${refundInfo}</div>
-                ${retryBtn}
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">${retryBtn}${recBtn}</div>
               </div>`;
             })
             .join("");
@@ -2406,31 +2614,150 @@
         if (res.ok && walletLoadedOnce) await loadWalletSummary();
       }
 
-      async function cancelDriverBooking(bookingId) {
-        const confirmed = window.openrideConfirmModal
-          ? await window.openrideConfirmModal({
-              title: "Confirmar cancelamento da corrida",
-              message:
-                `Tem certeza que deseja cancelar a corrida ${bookingId}? O passageiro será avisado e, caso exista pagamento antecipado via API Pix, o estorno de 100% será disparado automaticamente.`,
-              confirmLabel: "Sim, cancelar corrida",
-              cancelLabel: "Voltar e manter corrida",
-              danger: true,
-            })
-          : window.confirm(`Tem certeza que deseja cancelar a corrida ${bookingId}?`);
-        if (!confirmed) return;
+      async function cancelDriverBooking(bookingId, isInterruptInProgress) {
+        let reason = "driver_cancelled_from_panel";
+        if (isInterruptInProgress) {
+          const entered = window.prompt(
+            `Interrupção de corrida EM ANDAMENTO (${bookingId}). Informe obrigatoriamente o motivo (mín. 5 caracteres — ficará registrado para segurança de ambos):`,
+          );
+          if (!entered || entered.trim().length < 5) {
+            if (window.openrideToast) {
+              window.openrideToast("Informe um motivo válido (mínimo 5 caracteres) para interromper.", "error");
+            }
+            return;
+          }
+          reason = entered.trim();
+        } else {
+          const confirmed = window.openrideConfirmModal
+            ? await window.openrideConfirmModal({
+                title: "Confirmar cancelamento da corrida",
+                message:
+                  `Tem certeza que deseja cancelar a corrida ${bookingId}? O passageiro será avisado. (No modo Pagar no Embarque via Pix Direto, nenhum valor foi cobrado pelo site; no modo pré-pago via API Pix, o estorno de 100% é disparado automaticamente.)`,
+                confirmLabel: "Sim, cancelar corrida",
+                cancelLabel: "Voltar e manter corrida",
+                danger: true,
+              })
+            : window.confirm(`Tem certeza que deseja cancelar a corrida ${bookingId}?`);
+          if (!confirmed) return;
+        }
 
         const msg = document.getElementById("bookingActionMsg");
         const res = await fetch(`/api/me/bookings/${encodeURIComponent(bookingId)}/cancel`, {
           method: "POST",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ reason: "driver_cancelled_from_panel" }),
+          body: JSON.stringify({
+            reason,
+            lat: lastDriverCoords?.lat,
+            lng: lastDriverCoords?.lng,
+          }),
         });
         const data = await res.json();
         msg.innerHTML = res.ok
           ? `<span class="ok">${escapeHtml(data.response?.explanation || "Corrida cancelada.")}</span>`
           : `<span class="err">${escapeHtml(data.error || "Falha ao cancelar.")}</span>`;
         await loadDashboard();
+      }
+
+      async function openDriverChat(bookingId) {
+        activeChatBookingId = bookingId;
+        driverChatMessagesCache = [];
+        document.getElementById("driverChatTitle").textContent = `Reserva ${bookingId}`;
+        const dlg = document.getElementById("driverChatDialog");
+        if (dlg && typeof dlg.showModal === "function") dlg.showModal();
+        await loadDriverChatMessages(bookingId);
+      }
+
+      function closeDriverChat() {
+        const dlg = document.getElementById("driverChatDialog");
+        if (dlg && dlg.open) dlg.close();
+        activeChatBookingId = null;
+      }
+
+      function renderDriverChatMessages() {
+        const box = document.getElementById("driverChatMessages");
+        if (!box) return;
+        if (driverChatMessagesCache.length === 0) {
+          box.innerHTML = `<div class="muted" style="font-size:0.82rem;">Nenhuma mensagem ainda nesta corrida.</div>`;
+          return;
+        }
+        box.innerHTML = driverChatMessagesCache
+          .map((m) => {
+            const cls = m.senderRole === "driver" ? "me" : "other";
+            const ts = new Date(m.createdAtIso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+            return `<div class="chat-msg ${cls}">
+              <div style="font-size:0.72rem;color:var(--muted);margin-bottom:2px;"><strong>${escapeHtml(m.senderName)}</strong> · ${escapeHtml(ts)}</div>
+              <div>${escapeHtml(m.body)}</div>
+            </div>`;
+          })
+          .join("");
+        box.scrollTop = box.scrollHeight;
+      }
+
+      async function loadDriverChatMessages(bookingId) {
+        try {
+          const res = await fetch(`/api/me/bookings/${encodeURIComponent(bookingId)}/chat`, {
+            credentials: "same-origin",
+          });
+          if (!res.ok) return;
+          const data = await res.json();
+          driverChatMessagesCache = data.messages || [];
+          renderDriverChatMessages();
+        } catch {
+          // ignore
+        }
+      }
+
+      document.getElementById("driverChatForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (!activeChatBookingId) return;
+        const input = document.getElementById("driverChatInput");
+        const text = input.value.trim();
+        if (!text) return;
+        input.value = "";
+        const res = await fetch(`/api/me/bookings/${encodeURIComponent(activeChatBookingId)}/chat`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+        });
+        const data = await res.json();
+        if (res.ok && data.message) {
+          if (!driverChatMessagesCache.some((m) => m.messageId === data.message.messageId)) {
+            driverChatMessagesCache.push(data.message);
+            renderDriverChatMessages();
+          }
+        } else if (window.openrideToast) {
+          window.openrideToast(data.error || "Erro ao enviar mensagem.", "error");
+        }
+      });
+
+      async function submitDriverPassengerRecommendation(bookingId) {
+        const ratingStr = window.prompt(`Recomendação ANÔNIMA sobre o passageiro da corrida ${bookingId} — informe uma nota de 1 a 5:`, "5");
+        if (!ratingStr) return;
+        const rating = Number(ratingStr);
+        if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+          if (window.openrideToast) window.openrideToast("Nota inválida (use 1 a 5).", "error");
+          return;
+        }
+        const comment = window.prompt("Escreva um breve comentário anônimo (será aprovado por um administrador antes de ser publicado):");
+        if (!comment || comment.trim().length < 4) {
+          if (window.openrideToast) window.openrideToast("Comentário muito curto (mín. 4 caracteres).", "error");
+          return;
+        }
+        const res = await fetch(`/api/me/bookings/${encodeURIComponent(bookingId)}/recommendation`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rating, comment: comment.trim() }),
+        });
+        const data = await res.json();
+        if (window.openrideToast) {
+          window.openrideToast(
+            res.ok ? (data.message || "Recomendação anônima enviada para moderação!") : (data.error || "Falha ao enviar."),
+            res.ok ? "success" : "error",
+          );
+        }
       }
 
       async function retryRefund(bookingId) {
@@ -2472,6 +2799,16 @@
                   : "OpenRide — Novo Pedido Aberto!",
                 { body: ev.summary },
               );
+            }
+          }
+          if (ev.data?.eventType === "chat_message" && ev.data?.message) {
+            if (activeChatBookingId && ev.data.bookingId === activeChatBookingId) {
+              if (!driverChatMessagesCache.some((m) => m.messageId === ev.data.message.messageId)) {
+                driverChatMessagesCache.push(ev.data.message);
+                renderDriverChatMessages();
+              }
+            } else if (window.openrideToast) {
+              window.openrideToast(ev.summary, "info");
             }
           }
           if (ev.phase === "booking_confirmed" || ev.phase === "rejected") {
@@ -2747,6 +3084,54 @@
           msg.innerHTML = `<span class="err">${escapeHtml(data.error || "E-mail ou senha inválidos.")}</span>`;
           return;
         }
+        if (data.twoFactorRequired && data.challengeId) {
+          pendingTwoFaChallengeId = data.challengeId;
+          document.getElementById("loginForm").classList.add("hidden");
+          document.getElementById("twofaLoginForm").classList.remove("hidden");
+          document.getElementById("twofaPromptMsg").textContent =
+            data.method === "email"
+              ? "Enviamos um código de 6 dígitos para o seu e-mail cadastrado. Digite abaixo (ou use um código de recuperação)."
+              : "Abra seu aplicativo autenticador (Google Authenticator / Authy) e digite o código de 6 dígitos abaixo.";
+          document.getElementById("twofaCodeInput").focus();
+          msg.textContent = "";
+          return;
+        }
+        authMode = "cookie";
+        msg.textContent = "";
+        await loadDashboard();
+      });
+
+      function cancelTwoFaLogin() {
+        pendingTwoFaChallengeId = null;
+        document.getElementById("twofaLoginForm").classList.add("hidden");
+        document.getElementById("loginForm").classList.remove("hidden");
+        document.getElementById("twofaCodeInput").value = "";
+      }
+
+      document.getElementById("twofaLoginForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (!pendingTwoFaChallengeId) return;
+        const msg = document.getElementById("authMsg");
+        msg.textContent = "Verificando código 2FA...";
+        const res = await fetch("/api/auth/login/2fa", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            challengeId: pendingTwoFaChallengeId,
+            code: document.getElementById("twofaCodeInput").value.trim(),
+            trustDevice: document.getElementById("twofaTrustDeviceInput").checked,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Código 2FA inválido.")}</span>`;
+          return;
+        }
+        pendingTwoFaChallengeId = null;
+        document.getElementById("twofaCodeInput").value = "";
+        document.getElementById("twofaLoginForm").classList.add("hidden");
+        document.getElementById("loginForm").classList.remove("hidden");
         authMode = "cookie";
         msg.textContent = "";
         await loadDashboard();
@@ -2780,9 +3165,245 @@
         showLoggedOut(me.mode || "real");
       }
 
+      async function loadDriverVehicleCatalogOnce(selectedFeatures) {
+        if (vehicleCatalogLoaded) return;
+        vehicleCatalogLoaded = true;
+        try {
+          const res = await fetch("/api/public/vehicle-catalog");
+          if (!res.ok) return;
+          const data = await res.json();
+          const dl = document.getElementById("driverVehicleCatalogDatalist");
+          if (dl && Array.isArray(data.models)) {
+            dl.innerHTML = data.models
+              .map((m) => `<option value="${escapeHtml(m.displayName)}"></option>`)
+              .join("");
+          }
+          const grid = document.getElementById("meVehicleFeaturesGrid");
+          const selSet = new Set(selectedFeatures || []);
+          if (grid && Array.isArray(data.features)) {
+            grid.innerHTML = data.features
+              .map(
+                (f) => `<label class="feature-check" title="${escapeHtml(f.description || "")}">
+                  <input type="checkbox" name="meVehicleFeature" value="${escapeHtml(f.code)}" ${selSet.has(f.code) ? "checked" : ""} />
+                  <span>${escapeHtml(f.label)}</span>
+                </label>`,
+              )
+              .join("");
+          }
+        } catch {
+          vehicleCatalogLoaded = false;
+        }
+      }
+
+      function renderAvatarAndPrivacy(data) {
+        const img = document.getElementById("meAvatarPreview");
+        const delBtn = document.getElementById("deleteAvatarBtn");
+        const pubCheck = document.getElementById("showAvatarPubliclyCheck");
+        if (img && delBtn) {
+          if (data.hasAvatar && data.avatarUrl) {
+            img.src = `${data.avatarUrl}?v=${Date.now()}`;
+            img.classList.remove("hidden");
+            delBtn.classList.remove("hidden");
+          } else {
+            img.classList.add("hidden");
+            delBtn.classList.add("hidden");
+          }
+        }
+        if (pubCheck && data.profilePrivacy) {
+          pubCheck.checked = Boolean(data.profilePrivacy.showAvatarPublicly);
+        }
+      }
+
+      async function uploadDriverAvatar() {
+        const fileEl = document.getElementById("meAvatarFile");
+        const msg = document.getElementById("avatarPrivacyMsg");
+        const file = fileEl?.files?.[0];
+        if (!file) {
+          msg.innerHTML = `<span class="err">Selecione uma imagem JPEG, PNG ou WebP (máx. 2 MB).</span>`;
+          return;
+        }
+        if (file.size > 2 * 1024 * 1024) {
+          msg.innerHTML = `<span class="err">Imagem maior que 2 MB.</span>`;
+          return;
+        }
+        msg.textContent = "Removendo metadados EXIF/GPS e salvando foto...";
+        try {
+          const dataBase64 = await new Promise((resolve, reject) => {
+            const r = new FileReader();
+            r.onload = () => resolve(String(r.result || ""));
+            r.onerror = () => reject(new Error("Erro ao ler imagem."));
+            r.readAsDataURL(file);
+          });
+          const res = await fetch("/api/me/avatar", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dataBase64 }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Erro ao salvar foto.")}</span>`;
+            return;
+          }
+          fileEl.value = "";
+          msg.innerHTML = `<span class="ok">Foto de perfil salva com metadados EXIF removidos (LGPD)!</span>`;
+          if (window.openrideToast) window.openrideToast("Foto de perfil atualizada!", "success");
+          await loadDashboard();
+        } catch (err) {
+          msg.innerHTML = `<span class="err">${escapeHtml(err instanceof Error ? err.message : "Erro ao enviar foto.")}</span>`;
+        }
+      }
+
+      async function deleteDriverAvatar() {
+        const msg = document.getElementById("avatarPrivacyMsg");
+        const res = await fetch("/api/me/avatar", { method: "DELETE", credentials: "same-origin" });
+        if (res.ok) {
+          msg.innerHTML = `<span class="ok">Foto de perfil removida.</span>`;
+          await loadDashboard();
+        }
+      }
+
+      async function saveProfilePrivacy() {
+        const msg = document.getElementById("avatarPrivacyMsg");
+        const showAvatarPublicly = document.getElementById("showAvatarPubliclyCheck").checked;
+        const res = await fetch("/api/me/profile-privacy", {
+          method: "PUT",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ showAvatarPublicly, publicProfileDiscreet: true }),
+        });
+        if (res.ok) {
+          msg.innerHTML = `<span class="ok">${showAvatarPublicly ? "Foto visível também no seu link público." : "Modo discreto: foto revelada somente após você aceitar a corrida."}</span>`;
+        }
+      }
+
+      function renderTwoFactorSection(status, devices) {
+        const pill = document.getElementById("twofaStatusPill");
+        const offBox = document.getElementById("twofaOffControls");
+        const onBox = document.getElementById("twofaOnControls");
+        const devInfo = document.getElementById("twofaTrustedDevicesInfo");
+        if (!pill || !offBox || !onBox) return;
+        const enabled = Boolean(status?.enabled);
+        pill.className = enabled ? "pill" : "pill demo";
+        pill.textContent = enabled
+          ? `Ativo (${status.method === "totp" ? "App Autenticador TOTP" : "Código por E-mail"})`
+          : "Desativado";
+        offBox.classList.toggle("hidden", enabled);
+        onBox.classList.toggle("hidden", !enabled);
+        if (enabled && devInfo) {
+          devInfo.textContent =
+            `Códigos de recuperação restantes: ${status.remainingBackupCodes ?? 0} · Dispositivos confiáveis ativos (30 dias): ${(devices || []).length}`;
+        }
+      }
+
+      async function beginTotp2faSetup() {
+        const msg = document.getElementById("twofaCardMsg");
+        msg.textContent = "Gerando segredo TOTP e QR Code...";
+        const res = await fetch("/api/me/2fa/setup", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ method: "totp" }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Erro ao iniciar 2FA.")}</span>`;
+          return;
+        }
+        pendingTotpSecret = data.secretBase32;
+        document.getElementById("twofaQrImg").src = data.qrSvgDataUri;
+        document.getElementById("twofaSecretCode").textContent = data.secretBase32;
+        document.getElementById("twofaTotpSetupBox").classList.remove("hidden");
+        msg.textContent = "Escaneie o QR Code no aplicativo autenticador e confirme com o código de 6 dígitos.";
+      }
+
+      async function confirmTotp2faSetup() {
+        const msg = document.getElementById("twofaCardMsg");
+        const code = document.getElementById("twofaVerifySetupInput").value.trim();
+        const res = await fetch("/api/me/2fa/confirm-totp", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ secretBase32: pendingTotpSecret, code }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Código inválido.")}</span>`;
+          return;
+        }
+        pendingTotpSecret = null;
+        document.getElementById("twofaTotpSetupBox").classList.add("hidden");
+        document.getElementById("twofaVerifySetupInput").value = "";
+        if (Array.isArray(data.recoveryCodes)) {
+          document.getElementById("twofaRecoveryCodesList").textContent = data.recoveryCodes.join("   ");
+          document.getElementById("twofaRecoveryBox").classList.remove("hidden");
+        }
+        msg.innerHTML = `<span class="ok">2FA via Aplicativo Autenticador ativado com sucesso!</span>`;
+        if (window.openrideToast) window.openrideToast("2FA ativado!", "success");
+        await loadDashboard();
+      }
+
+      async function enableEmail2fa() {
+        const msg = document.getElementById("twofaCardMsg");
+        const res = await fetch("/api/me/2fa/setup", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ method: "email" }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível ativar 2FA por e-mail.")}</span>`;
+          return;
+        }
+        if (Array.isArray(data.recoveryCodes)) {
+          document.getElementById("twofaRecoveryCodesList").textContent = data.recoveryCodes.join("   ");
+          document.getElementById("twofaRecoveryBox").classList.remove("hidden");
+        }
+        msg.innerHTML = `<span class="ok">2FA por E-mail ativado com sucesso!</span>`;
+        if (window.openrideToast) window.openrideToast("2FA por e-mail ativado!", "success");
+        await loadDashboard();
+      }
+
+      async function disableDriver2fa() {
+        const msg = document.getElementById("twofaCardMsg");
+        const currentPassword = document.getElementById("twofaDisablePwInput").value;
+        if (!currentPassword) {
+          msg.innerHTML = `<span class="err">Informe sua senha atual para desativar o 2FA.</span>`;
+          return;
+        }
+        const res = await fetch("/api/me/2fa/disable", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ currentPassword }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Senha incorreta.")}</span>`;
+          return;
+        }
+        document.getElementById("twofaDisablePwInput").value = "";
+        document.getElementById("twofaRecoveryBox").classList.add("hidden");
+        msg.innerHTML = `<span class="ok">2FA desativado e dispositivos confiáveis revogados.</span>`;
+        await loadDashboard();
+      }
+
+      async function revokeAllTrustedDevices() {
+        const msg = document.getElementById("twofaCardMsg");
+        const res = await fetch("/api/me/2fa/devices", { method: "DELETE", credentials: "same-origin" });
+        const data = await res.json();
+        if (res.ok) {
+          msg.innerHTML = `<span class="ok">${Number(data.revokedCount || 0)} dispositivo(s) confiável(is) revogado(s).</span>`;
+          await loadDashboard();
+        }
+      }
+
       async function saveVehicleInfo() {
         const msg = document.getElementById("vehicleMsg");
         msg.textContent = "Salvando dados do veículo...";
+        const yearRaw = document.getElementById("meVehicleYear")?.value?.trim() || "";
+        const features = Array.from(document.querySelectorAll("input[name='meVehicleFeature']:checked")).map((cb) => cb.value);
         try {
           const res = await fetch("/api/me/vehicle", {
             method: "PUT",
@@ -2790,13 +3411,15 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               model: document.getElementById("meVehicleModel").value.trim(),
+              year: yearRaw ? Number(yearRaw) : null,
               color: document.getElementById("meVehicleColor").value.trim(),
               plate: document.getElementById("meVehiclePlate").value.trim(),
+              features,
             }),
           });
           const data = await res.json();
           if (res.ok) {
-            msg.innerHTML = `<span class="ok">Dados do veículo salvos (placa cifrada com segurança)!</span>`;
+            msg.innerHTML = `<span class="ok">Dados e diferenciais do veículo salvos (placa cifrada com segurança)!</span>`;
             if (window.openrideToast) window.openrideToast("Veículo atualizado!", "success");
             await loadDashboard();
           } else {
@@ -3013,6 +3636,8 @@
           phoneInput.value = prefs.whatsappE164;
         }
         if (radiusInput) radiusInput.value = String(prefs.alertRadiusKm ?? 10);
+        const modelScopeSel = document.getElementById("alertModelScopeSelect");
+        if (modelScopeSel) modelScopeSel.value = prefs.alertOnModelMatchScope || "off";
         if (enabledCheck) enabledCheck.checked = Boolean(prefs.whatsappAlertsEnabled);
         if (fromBaseCheck) fromBaseCheck.checked = prefs.alertFromBaseWhenOffline !== false;
         if (emailPill) {
@@ -3051,6 +3676,7 @@
             emailAlertsEnabled: document.getElementById("emailAlertsEnabled").checked,
             whatsapp: document.getElementById("waAlertPhone").value.trim(),
             alertRadiusKm: Number(document.getElementById("waAlertRadiusKm").value || 10),
+            alertOnModelMatchScope: document.getElementById("alertModelScopeSelect")?.value || "off",
             whatsappAlertsEnabled: document.getElementById("waAlertsEnabled").checked,
             alertFromBaseWhenOffline: document.getElementById("waAlertFromBase").checked,
           }),
@@ -3122,13 +3748,30 @@
           list.innerHTML = items
             .map((r) => {
               const isDirect = r.visibility === "direct_only";
+              const isTrustedNet = r.visibility === "trusted_network";
               const minBrl = (r.minPriceCents / 100).toFixed(2);
               const maxBrl = (r.maxPriceCents / 100).toFixed(2);
               const floorBrl = (r.driverMinFloorCents / 100).toFixed(2).replace(".", ",");
               const anchorDesc = anchorSourceLabels[r.anchorSource] || "sua posição";
               const directPill = isDirect
                 ? `<span class="or-direct-badge">⭐ Proposta Direta Exclusiva</span>`
-                : "";
+                : isTrustedNet
+                  ? `<span class="pill" style="font-size:0.72rem;">🤝 Rede de Indicação</span>`
+                  : "";
+              const prefParts = [];
+              if (r.preferredVehicleClass) prefParts.push(r.preferredVehicleClass.toUpperCase());
+              if (r.preferredVehicleModel) prefParts.push(r.preferredVehicleModel);
+              if (Array.isArray(r.preferredFeatures) && r.preferredFeatures.length > 0) {
+                prefParts.push(r.preferredFeatures.join(", "));
+              }
+              const vehPrefBadge =
+                prefParts.length > 0
+                  ? `<div class="muted" style="font-size:0.8rem;margin-top:2px;color:var(--accent);">🚘 Preferência: ${escapeHtml(prefParts.join(" · "))}${r.allowOtherVehiclesInRadius === false ? " (estrito)" : ""}</div>`
+                  : "";
+              const paxCountTxt =
+                typeof r.passengerRequestedRidesCount === "number" && r.passengerRequestedRidesCount > 0
+                  ? ` (${r.passengerRequestedRidesCount} ${r.passengerRequestedRidesCount === 1 ? "viagem solicitada" : "viagens solicitadas"})`
+                  : "";
               const radiusPill = r.withinAlertRadius
                 ? `<span class="pill" style="font-size:0.72rem;">✓ No seu raio (${r.deadheadKm.toFixed(1).replace(".", ",")} km de ${escapeHtml(anchorDesc)})</span>`
                 : `<span class="pill demo" style="font-size:0.72rem;">${r.deadheadKm.toFixed(1).replace(".", ",")} km de ${escapeHtml(anchorDesc)}</span>`;
@@ -3160,8 +3803,9 @@
                       </div>
                     </div>
                     <div class="muted" style="font-size:0.82rem;margin-top:3px;">
-                      Passageiro: <strong>${escapeHtml(r.passengerName)}</strong> · ${r.estimatedDistanceKm.toFixed(2).replace(".", ",")} km · ~${r.estimatedDurationMin} min · ${escapeHtml(formatLocalPtBr(r.scheduledAtIso))}
+                      Passageiro: <strong>${escapeHtml(r.passengerName)}</strong>${escapeHtml(paxCountTxt)} · ${r.estimatedDistanceKm.toFixed(2).replace(".", ",")} km · ~${r.estimatedDurationMin} min · ${escapeHtml(formatLocalPtBr(r.scheduledAtIso))}
                     </div>
+                    ${vehPrefBadge}
                     ${r.notes ? `<div class="muted" style="font-size:0.81rem;margin-top:2px;">Obs.: ${escapeHtml(r.notes)}</div>` : ""}
                     ${marginBadge}
                     ${conflictBadge}
@@ -3329,16 +3973,24 @@
           const bid = el.getAttribute("data-booking-id");
           const sid = el.getAttribute("data-slot-id");
           if (slotAction === "unblock" && sid) unblockWindow(sid);
+          else if (slotAction === "chat" && bid) openDriverChat(bid);
           else if (slotAction === "status" && bid) updateRideStatus(bid, el.getAttribute("data-status"));
           else if (slotAction === "gps" && bid) sendRealGps(bid);
           else if (slotAction === "advance" && bid) advanceOnRoute(bid);
           else if (slotAction === "complete" && bid) completeBooking(bid);
-          else if (slotAction === "cancel" && bid) cancelDriverBooking(bid);
+          else if (slotAction === "interrupt" && bid) cancelDriverBooking(bid, true);
+          else if (slotAction === "cancel" && bid) cancelDriverBooking(bid, false);
           return;
         }
-        if (el.getAttribute("data-settlement-action") === "retry-refund") {
+        const stAction = el.getAttribute("data-settlement-action");
+        if (stAction === "retry-refund") {
           const bid = el.getAttribute("data-booking-id");
           if (bid) retryRefund(bid);
+          return;
+        }
+        if (stAction === "recommend") {
+          const bid = el.getAttribute("data-booking-id");
+          if (bid) submitDriverPassengerRecommendation(bid);
           return;
         }
         if (el.getAttribute("data-entry-action") === "delete") {
@@ -3365,6 +4017,14 @@
       });
 
       async function bootstrap() {
+        fetch("/api/public/config")
+          .then((r) => (r.ok ? r.json() : null))
+          .then((cfg) => {
+            const gBtn = document.getElementById("driverGoogleLoginBtn");
+            if (gBtn && cfg?.googleOAuthEnabled) gBtn.classList.remove("hidden");
+          })
+          .catch(() => {});
+
         const qs = new URLSearchParams(location.search);
         const resetToken = qs.get("resetToken");
         if (resetToken) {

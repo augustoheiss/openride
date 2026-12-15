@@ -138,11 +138,14 @@
         </div>
 
         <div class="notice-box" style="margin-top:14px;">
-          <strong style="color:var(--text);">Aviso transparente:</strong> o OpenRide é uma ferramenta aberta de agendamento direto (taxa <strong>R$ 0,00</strong>). Por padrão, corridas usam o modo <strong>Pagar no Embarque</strong> (zero custódia e sem estorno), podendo ativar estorno automático via sua própria API Pix no painel. O transporte é combinado diretamente entre motorista particular e passageiro.
+          <strong style="color:var(--text);">Aviso transparente:</strong> o OpenRide é uma ferramenta aberta de agendamento direto (taxa <strong>R$ 0,00</strong>). Por padrão, corridas usam o modo <strong>Pagar no Embarque via Pix Direto</strong> (zero custódia: o passageiro confere o carro/motorista e faz o Pix no início da viagem; eventual acerto ou estorno é tratado manualmente diretamente entre vocês). O modo pré-pago com estorno automático só funciona se você configurar manualmente sua própria API Pix bancária no painel.
         </div>
       </section>
 
       <form class="card card--elevated" id="registerForm">
+        <div id="googlePrefillBanner" class="hidden" style="margin-bottom:14px;padding:12px 14px;border-radius:12px;border:1px solid var(--green);background:var(--green-soft);font-size:0.86rem;">
+          <strong>🔑 Conta Google reconhecida:</strong> preenchemos seu nome e e-mail. Defina uma senha local, informe sua cidade/veículo e conclua o cadastro para liberar o envio da CNH+EAR e CRLV-e.
+        </div>
         <div id="kycInfoBanner" class="hidden" style="margin-bottom:14px;padding:12px 14px;border-radius:12px;border:1px solid var(--accent);background:var(--accent-soft);font-size:0.86rem;">
           <strong>🛡️ Verificação Obrigatória (CNH + EAR e CRLV-e):</strong> após criar sua conta, você enviará no seu painel <strong>2 documentos obrigatórios</strong>: o PDF oficial da <strong>CNH Digital (CDT) com EAR</strong> e o <strong>CRLV-e (licenciamento do veículo)</strong>. Seu perfil só fica visível após conferência de ambos — e os arquivos são apagados do disco imediatamente após a revisão (LGPD).
         </div>
@@ -201,11 +204,18 @@
           </div>
         </div>
 
-        <div class="grid-3" style="margin-top:8px;">
+        <div class="grid-2" style="margin-top:8px;">
           <div>
             <label for="vehicleModel">Modelo do veículo (opcional)</label>
-            <input id="vehicleModel" maxlength="60" placeholder="Ex.: Corolla Prata / Onix Plus" />
+            <input id="vehicleModel" list="cadastroVehicleDatalist" maxlength="60" placeholder="Ex.: Toyota Corolla, Chevrolet Onix Plus..." />
+            <datalist id="cadastroVehicleDatalist"></datalist>
           </div>
+          <div>
+            <label for="vehicleYear">Ano do veículo (opcional)</label>
+            <input id="vehicleYear" type="number" min="1980" max="2035" placeholder="Ex.: 2023" />
+          </div>
+        </div>
+        <div class="grid-2" style="margin-top:8px;">
           <div>
             <label for="vehicleColor">Cor (opcional)</label>
             <input id="vehicleColor" maxlength="30" placeholder="Ex.: Prata" />
@@ -463,6 +473,9 @@
             minNetPerKmCents: Math.round(Number(document.getElementById("minNetPerKm").value) * 100),
             pixKey: document.getElementById("pixKey").value.trim() || undefined,
             vehicleModel: document.getElementById("vehicleModel").value.trim() || undefined,
+            vehicleYear: document.getElementById("vehicleYear").value.trim()
+              ? Number(document.getElementById("vehicleYear").value.trim())
+              : undefined,
             vehicleColor: document.getElementById("vehicleColor").value.trim() || undefined,
             vehiclePlate: document.getElementById("vehiclePlate").value.trim() || undefined,
             hasEarDeclaration: document.getElementById("hasEar").checked,
@@ -516,6 +529,27 @@
           }
         })
         .catch(() => {});
+
+      fetch("/api/public/vehicle-catalog")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((cat) => {
+          const dl = document.getElementById("cadastroVehicleDatalist");
+          if (dl && cat && Array.isArray(cat.models)) {
+            dl.innerHTML = cat.models
+              .map((m) => `<option value="${String(m.displayName).replace(/"/g, "&quot;")}"></option>`)
+              .join("");
+          }
+        })
+        .catch(() => {});
+
+      const regParams = new URLSearchParams(location.search);
+      if (regParams.get("googleEmail")) {
+        document.getElementById("email").value = regParams.get("googleEmail");
+        if (regParams.get("googleName")) {
+          document.getElementById("displayName").value = regParams.get("googleName");
+        }
+        document.getElementById("googlePrefillBanner").classList.remove("hidden");
+      }
     </script>
   </body>
 </html>

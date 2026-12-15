@@ -123,6 +123,72 @@
         margin-top: 2px;
         font-variant-numeric: tabular-nums;
       }
+      .driver-avatar-thumb {
+        width: 56px;
+        height: 56px;
+        border-radius: 50%;
+        object-fit: cover;
+        border: 2px solid var(--green);
+        flex-shrink: 0;
+        background: var(--bg-subtle);
+      }
+      .chat-box {
+        max-height: 220px;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 10px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        margin-bottom: 8px;
+      }
+      .chat-msg {
+        max-width: 85%;
+        padding: 8px 10px;
+        border-radius: 10px;
+        font-size: 0.85rem;
+        line-height: 1.4;
+      }
+      .chat-msg.me {
+        align-self: flex-end;
+        background: rgba(16, 185, 129, 0.16);
+        border: 1px solid rgba(16, 185, 129, 0.4);
+      }
+      .chat-msg.other {
+        align-self: flex-start;
+        background: var(--bg-subtle);
+        border: 1px solid var(--border);
+      }
+      .feature-chips-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+        gap: 6px;
+        margin-top: 8px;
+      }
+      .feature-check {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 0.82rem;
+        padding: 6px 8px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        cursor: pointer;
+      }
+      .feature-check input {
+        width: auto;
+        margin: 0;
+      }
+      .safety-alert-persistent {
+        margin-top: 12px;
+        padding: 14px;
+        border-radius: 12px;
+        border: 2px solid var(--red, #ef4444);
+        background: rgba(239, 68, 68, 0.12);
+      }
     </style>
   </head>
   <body>
@@ -170,13 +236,83 @@
     </header>
 
     <main class="or-main or-main--narrow">
+      <section class="card" id="passengerAuthCard" style="padding:14px 16px;">
+        <div id="paxLoggedInBar" class="hidden" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <div>
+            <span class="pill" style="font-size:0.72rem;">✓ Conta Verificada</span>
+            <strong id="paxAccountName" style="margin-left:6px;"></strong>
+            <span class="muted" id="paxAccountStats" style="font-size:0.82rem;margin-left:6px;"></span>
+          </div>
+          <button type="button" class="secondary small" style="width:auto;margin:0;" onclick="passengerLogout()">Sair</button>
+        </div>
+        <details id="paxAuthDetails">
+          <summary style="cursor:pointer;font-weight:700;font-size:0.9rem;">
+            👤 <span id="paxAuthSummaryLabel">Entrar ou Criar Conta de Passageiro (exibe seu histórico de viagens)</span>
+          </summary>
+          <div style="margin-top:10px;">
+            <div id="paxGoogleWrap" class="hidden" style="margin-bottom:10px;">
+              <a id="paxGoogleBtn" class="btn secondary" href="/api/auth/google/start?role=passenger&amp;next=/book" style="display:inline-flex;align-items:center;justify-content:center;gap:8px;width:100%;">
+                🔑 Entrar com conta Google
+              </a>
+            </div>
+            <div style="display:flex;gap:8px;margin-bottom:10px;">
+              <button type="button" id="paxTabLoginBtn" class="secondary small" style="width:auto;margin:0;" onclick="setPaxAuthTab('login')">Entrar com E-mail</button>
+              <button type="button" id="paxTabRegBtn" class="secondary small" style="width:auto;margin:0;" onclick="setPaxAuthTab('register')">Criar Conta</button>
+            </div>
+            <form id="paxLoginForm">
+              <div class="grid-2">
+                <div>
+                  <label for="paxLoginEmail">E-mail</label>
+                  <input id="paxLoginEmail" type="email" required autocomplete="email" placeholder="voce@example.com" />
+                </div>
+                <div>
+                  <label for="paxLoginPass">Senha</label>
+                  <input id="paxLoginPass" type="password" required autocomplete="current-password" placeholder="Sua senha" />
+                </div>
+              </div>
+              <button type="submit" class="green small" style="margin-top:8px;">Entrar como Passageiro</button>
+            </form>
+            <form id="paxRegisterForm" class="hidden">
+              <label for="paxRegName">Seu nome</label>
+              <input id="paxRegName" required minlength="2" maxlength="80" placeholder="Ex.: Maria Silva" />
+              <div class="grid-2" style="margin-top:6px;">
+                <div>
+                  <label for="paxRegEmail">E-mail válido (enviaremos confirmação)</label>
+                  <input id="paxRegEmail" type="email" required autocomplete="email" placeholder="voce@example.com" />
+                </div>
+                <div>
+                  <label for="paxRegPass">Senha (mín. 8 caracteres)</label>
+                  <input id="paxRegPass" type="password" required minlength="8" autocomplete="new-password" placeholder="Mínimo 8 caracteres" />
+                </div>
+              </div>
+              <label class="check-row" style="margin-top:8px;">
+                <input id="paxRegTerms" type="checkbox" required />
+                <span style="font-size:0.8rem;">Concordo com os <a href="/termos" target="_blank" rel="noopener">Termos de Uso</a> e a <a href="/privacidade" target="_blank" rel="noopener">Política de Privacidade (LGPD)</a>.</span>
+              </label>
+              <button type="submit" class="green small" style="margin-top:8px;">Criar Conta &amp; Enviar Confirmação por E-mail</button>
+            </form>
+            <div id="paxAuthMsg" class="muted" style="margin-top:8px;font-size:0.84rem;"></div>
+          </div>
+        </details>
+      </section>
+
       <section class="card card--trust">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
           <span class="pill" id="modePill">OpenRide A2A · Taxa Plataforma R$ 0,00</span>
           <a href="/map" style="font-size:0.84rem;text-decoration:none;font-weight:700;">Ver Mapa Vivo &amp; Vias →</a>
         </div>
-        <h2 id="driverTitle" style="font-size:1.3rem;margin-bottom:4px;">Carregando motoristas...</h2>
-        <div class="muted" id="driverMeta">Protocolo aberto com busca livre de endereços no Brasil (OpenStreetMap).</div>
+        <div style="display:flex;align-items:center;gap:12px;">
+          <img id="driverPublicAvatar" class="driver-avatar-thumb hidden" alt="Foto do motorista" />
+          <div>
+            <h2 id="driverTitle" style="font-size:1.3rem;margin:0 0 4px;">Carregando motoristas...</h2>
+            <div class="muted" id="driverMeta">Protocolo aberto com busca livre de endereços no Brasil (OpenStreetMap).</div>
+            <div id="driverPublicExtraMeta" class="muted hidden" style="font-size:0.82rem;margin-top:4px;"></div>
+          </div>
+        </div>
+        <details id="driverPublicRecsDetails" class="trust-details hidden" style="margin-top:10px;">
+          <summary id="driverPublicRecsSummary">💬 Ver recomendações anônimas aprovadas</summary>
+          <div id="driverPublicRecsList" style="margin-top:8px;display:grid;gap:8px;"></div>
+        </details>
 
         <div class="trust-badges-row" id="driverTrustBadges">
           <span class="trust-badge">✓ Taxa Plataforma R$ 0,00</span>
@@ -212,8 +348,8 @@
         </div>
 
         <div class="notice-box" style="margin-top:14px;">
-          <strong style="color:var(--text);">Aviso Transparente de Agendamento Direto:</strong>
-          O OpenRide é um software aberto de agendamento direto (taxa de plataforma <strong>R$ 0,00</strong>). O transporte, o valor combinado e o pagamento Pix acontecem diretamente entre passageiro e motorista particular.
+          <strong style="color:var(--text);">Aviso Transparente de Agendamento Direto &amp; Pix no Embarque:</strong>
+          O OpenRide é um software aberto de agendamento direto (taxa de plataforma <strong>R$ 0,00</strong>). No modo padrão <strong>Pagar no Embarque via Pix Direto</strong>, os dados completos do veículo e motorista são revelados assim que ele aceita — confira o carro e o motorista ao embarcar e faça o Pix no início da viagem. <strong>Neste modo, qualquer acerto ou eventual estorno é feito manualmente e diretamente com o motorista.</strong>
           <div id="cancelPolicySummary" style="margin-top:6px;color:var(--accent);font-weight:600;"></div>
         </div>
 
@@ -309,6 +445,37 @@
           </div>
         </div>
 
+        <details id="vehiclePrefsDetails" class="trust-details" style="margin-top:12px;">
+          <summary>🚘 Preferência de Veículo (Opcional — classe, modelo ou diferenciais)</summary>
+          <div style="margin-top:10px;display:grid;gap:10px;">
+            <div class="grid-2">
+              <div>
+                <label for="prefVehicleClass">Classe preferida</label>
+                <select id="prefVehicleClass">
+                  <option value="">Qualquer classe</option>
+                  <option value="sedan">Sedan / Padrão</option>
+                  <option value="suv">SUV</option>
+                  <option value="executive">Executivo</option>
+                  <option value="van">Van / 7 lugares</option>
+                </select>
+              </div>
+              <div>
+                <label for="prefVehicleModel">Modelo específico (opcional)</label>
+                <input id="prefVehicleModel" list="vehicleCatalogDatalist" maxlength="60" placeholder="Ex.: Toyota Corolla, BYD Dolphin, Spin..." />
+                <datalist id="vehicleCatalogDatalist"></datalist>
+              </div>
+            </div>
+            <div>
+              <div style="font-size:0.8rem;font-weight:700;color:var(--text);">Diferenciais desejados (múltipla escolha):</div>
+              <div id="prefFeaturesGrid" class="feature-chips-grid"></div>
+            </div>
+            <label class="check-row" style="margin:0;">
+              <input id="allowOtherVehiclesInRadius" type="checkbox" checked />
+              <span style="font-size:0.82rem;">Permitir que outros motoristas verificados no raio também recebam o convite (mesmo com outro carro)</span>
+            </label>
+          </div>
+        </details>
+
         <div id="contactNotesWrap" style="margin-top:12px;">
           <label for="passengerContact">WhatsApp / telefone (opcional — revelado só ao motorista que aceitar/confirmar)</label>
           <input id="passengerContact" type="tel" maxlength="30" placeholder="Ex.: +55 11 99999-0000" />
@@ -343,7 +510,23 @@
           <span class="pill">0% Taxa Plataforma</span>
         </div>
         <div id="quoteDetails" style="margin-top:10px;"></div>
-        <button type="button" id="confirmQuoteBtn" class="green" onclick="confirmQuote()">Confirmar Corrida e Ativar Escudo de Viagem →</button>
+        <button type="button" id="confirmQuoteBtn" class="green" onclick="confirmQuote()">Confirmar Corrida Agora e Ativar Escudo de Viagem →</button>
+        <div id="referencedDispatchWrap" style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--border);">
+          <div class="muted" style="font-size:0.8rem;font-weight:700;margin-bottom:8px;">
+            Ou envie um convite usando exatamente este valor cotado como referência:
+          </div>
+          <div style="display:grid;gap:8px;">
+            <button type="button" class="secondary small" onclick="dispatchQuotedInvite('direct_only')">
+              🔒 Aguardar SOMENTE este motorista (convite exclusivo neste valor)
+            </button>
+            <button type="button" class="secondary small" onclick="dispatchQuotedInvite('trusted_network')">
+              🤝 Convidar este motorista + Rede de indicação dele (neste valor)
+            </button>
+            <button type="button" class="secondary small" onclick="dispatchQuotedInvite('open')">
+              🌐 Convidar este motorista + Toda a rede verificada no raio (neste valor)
+            </button>
+          </div>
+        </div>
       </section>
 
       <section class="card card--trust hidden" id="receiptCard">
@@ -361,6 +544,29 @@
         </div>
 
         <div id="receiptDetails"></div>
+
+        <div id="driverCancelSafetyAlert" class="safety-alert-persistent hidden">
+          <strong style="color:var(--red, #ef4444);font-size:0.95rem;">🚨 Atenção: O motorista encerrou/cancelou esta viagem!</strong>
+          <div id="driverCancelSafetyDetails" style="margin-top:6px;font-size:0.86rem;"></div>
+          <div style="margin-top:8px;font-size:0.82rem;color:var(--muted);">
+            Por sua segurança, mantivemos os dados do motorista, veículo, GPS e botões de emergência (190/192/193/180) abertos aqui.
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+            <button type="button" class="btn-safety small" style="width:auto;margin:0;" onclick="openSafetyCenter()">🛡️ Abrir SOS / 190 / WhatsApp</button>
+            <button type="button" class="secondary small" style="width:auto;margin:0;" onclick="dismissPersistentSafetyAlert()">Estou seguro — encerrar acompanhamento</button>
+          </div>
+        </div>
+
+        <div id="boardingConfirmWrap" class="notice-box" style="margin-top:12px;">
+          <strong style="color:var(--text);">🛡️ Conferência no Embarque antes do Pix:</strong>
+          <div class="muted" style="font-size:0.83rem;margin-top:4px;">
+            Quando o motorista chegar, confira pessoalmente a <strong>placa, modelo, motorista e condições do veículo</strong>. Confirmando ambos o embarque, efetue o Pix direto no início da viagem com acompanhamento pelo site.
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px;">
+            <button type="button" id="confirmBoardingBtn" class="green small" style="width:auto;margin:0;" onclick="confirmPassengerBoarding()">✓ Confirmar Embarque &amp; Condições do Veículo</button>
+            <span id="boardingStatusBadge" class="muted" style="font-size:0.82rem;"></span>
+          </div>
+        </div>
 
         <div class="or-safety-bar">
           <button type="button" class="btn-safety" onclick="openSafetyCenter()">🛡️ Central de Segurança / SOS</button>
@@ -391,12 +597,54 @@
 
         <div id="pixContainer" class="hidden" style="margin-top:16px;padding-top:14px;border-top:1px dashed var(--border);">
           <div class="muted"><strong id="pixLabel">Pix (QR Code + Copia e Cola — Padrão BCB, direto ao motorista):</strong></div>
+          <div class="muted" id="pixRefundNotice" style="font-size:0.8rem;margin:6px 0 8px;">
+            ℹ️ No modo <strong>Pagar no Embarque via Pix Direto</strong>, pague ao confirmar o embarque com o motorista. Qualquer acerto ou eventual estorno é feito manualmente diretamente com o motorista.
+          </div>
           <div id="driverPixQrWrap" class="driver-qr-box hidden">
             <img id="driverPixQrImg" alt="QR Code Pix direto para o motorista" />
             <div class="driver-qr-caption" id="driverPixQrCaption">Escaneie no app do seu banco</div>
           </div>
           <div class="pix-box" id="pixPayloadBox"></div>
           <button type="button" class="secondary" onclick="copyPix()">Copiar Pix Copia e Cola</button>
+        </div>
+
+        <div id="rideChatWrap" class="hidden" style="margin-top:16px;padding-top:14px;border-top:1px dashed var(--border);">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <strong style="font-size:0.94rem;">💬 Chat Privado com o Motorista</strong>
+            <button type="button" class="secondary small" style="width:auto;margin:0;" onclick="loadPassengerChat()">Atualizar</button>
+          </div>
+          <div id="rideChatMessages" class="chat-box">
+            <div class="muted" style="font-size:0.82rem;">Nenhuma mensagem ainda. Combine o ponto exato de encontro aqui.</div>
+          </div>
+          <form id="rideChatForm" style="display:flex;gap:8px;">
+            <input id="rideChatInput" maxlength="500" placeholder="Digite uma mensagem para o motorista..." style="margin:0;flex:1;" />
+            <button type="submit" class="green small" style="width:auto;margin:0;">Enviar</button>
+          </form>
+        </div>
+
+        <div id="recommendationWrap" class="hidden" style="margin-top:16px;padding:14px;border-radius:12px;border:1px solid var(--border);background:var(--bg-subtle);">
+          <strong style="font-size:0.94rem;">⭐ Deixar Recomendação Anônima sobre o Motorista</strong>
+          <div class="muted" style="font-size:0.82rem;margin:4px 0 10px;">
+            Sua avaliação é <strong>anônima</strong> e só será exibida após aprovação de um administrador.
+          </div>
+          <div class="grid-2">
+            <div>
+              <label for="recRatingSelect">Nota</label>
+              <select id="recRatingSelect">
+                <option value="5">★★★★★ (5 — Excelente)</option>
+                <option value="4">★★★★☆ (4 — Muito bom)</option>
+                <option value="3">★★★☆☆ (3 — Bom)</option>
+                <option value="2">★★☆☆☆ (2 — Regular)</option>
+                <option value="1">★☆☆☆☆ (1 — Ruim)</option>
+              </select>
+            </div>
+            <div>
+              <label for="recCommentInput">Comentário (anônimo)</label>
+              <input id="recCommentInput" maxlength="400" placeholder="Ex.: Pontual, carro limpo e direção segura." />
+            </div>
+          </div>
+          <button type="button" id="submitRecBtn" class="green small" style="margin-top:8px;" onclick="submitPassengerRecommendation()">Enviar Recomendação Anônima para Moderação</button>
+          <div id="recSubmitMsg" class="muted" style="margin-top:6px;font-size:0.82rem;"></div>
         </div>
 
         <button type="button" id="cancelRideBtn" class="danger hidden" onclick="cancelMyBooking()">Cancelar Esta Corrida</button>
@@ -468,14 +716,22 @@
       let currentOffer = null;
       let currentReceipt = null;
       let currentDriverVehicle = null;
+      let currentDriverAvatarUrl = null;
+      let currentDriverCompletedRides = 0;
       let currentLiveStatus = null;
+      let prevLiveStatus = null;
       let currentCancelToken = null;
       let currentOpenRequest = null;
       let currentOpenRequestToken = null;
       let openRequestEvt = null;
       let userEditedPrice = false;
       let currentPassengerId = "pax_web";
+      let loggedInPassenger = null;
+      let passengerRequestedRidesCount = 0;
+      let requirePassengerAuthFlag = false;
+      let googleOAuthEnabledFlag = false;
       let lastPassengerCoords = null;
+      let chatMessagesCache = [];
       const debounceTimers = { pickup: null, dropoff: null };
 
       // Interactive route preview map (Leaflet + keyless OSM tiles + OSRM road geometry)
@@ -622,17 +878,54 @@
       }
 
       function renderLiveTrackingUpdate(snap) {
+        if (snap.eventType === "chat_message" && snap.message) {
+          if (!chatMessagesCache.some((m) => m.messageId === snap.message.messageId)) {
+            chatMessagesCache.push(snap.message);
+            renderPassengerChatMessages();
+          }
+          return;
+        }
+        const previous = currentLiveStatus;
+        prevLiveStatus = previous;
         currentLiveStatus = snap.liveStatus || currentLiveStatus;
-        if (snap.driverVehicle && (snap.driverVehicle.model || snap.driverVehicle.color || snap.driverVehicle.plate)) {
+        if (snap.driverVehicle && (snap.driverVehicle.model || snap.driverVehicle.color || snap.driverVehicle.plate || snap.driverVehicle.year)) {
           currentDriverVehicle = snap.driverVehicle;
           const vehEl = document.getElementById("receiptVehicleLine");
           if (vehEl) {
-            const parts = [snap.driverVehicle.model, snap.driverVehicle.color, snap.driverVehicle.plate].filter(Boolean);
+            const parts = [snap.driverVehicle.model, snap.driverVehicle.year ? String(snap.driverVehicle.year) : null, snap.driverVehicle.color, snap.driverVehicle.plate].filter(Boolean);
             vehEl.innerHTML = `<strong>Veículo:</strong> ${escapeHtml(parts.join(" · "))}`;
             vehEl.classList.remove("hidden");
           }
           updateSafetyDialogContent();
         }
+        if (snap.driverAvatarUrl) {
+          currentDriverAvatarUrl = snap.driverAvatarUrl;
+          const avImg = document.getElementById("receiptDriverAvatar");
+          if (avImg) {
+            avImg.src = snap.driverAvatarUrl;
+            avImg.classList.remove("hidden");
+          }
+        }
+
+        // Bilateral boarding status badge
+        const boardingBtn = document.getElementById("confirmBoardingBtn");
+        const boardingBadge = document.getElementById("boardingStatusBadge");
+        if (boardingBtn && boardingBadge) {
+          const paxOk = Boolean(snap.passengerBoardingConfirmedAtIso);
+          const drvOk = Boolean(snap.driverBoardingConfirmedAtIso || snap.liveStatus === "IN_PROGRESS" || snap.liveStatus === "COMPLETED");
+          if (paxOk) {
+            boardingBtn.disabled = true;
+            boardingBtn.textContent = "✓ Embarque Confirmado por Você";
+          }
+          if (paxOk && drvOk) {
+            boardingBadge.innerHTML = `<span class="ok">✓ Embarque confirmado por ambos — Pix liberado no início da viagem com rastreio ativo!</span>`;
+          } else if (paxOk) {
+            boardingBadge.textContent = "✓ Você confirmou o embarque. Aguardando motorista iniciar a viagem no app.";
+          } else if (drvOk) {
+            boardingBadge.textContent = "Motorista marcou início da viagem — confirme também o embarque acima se já estiver no veículo.";
+          }
+        }
+
         const order = ["CONFIRMED", "EN_ROUTE_PICKUP", "IN_PROGRESS", "COMPLETED"];
         const currentIdx = order.indexOf(snap.liveStatus);
         const chips = document.querySelectorAll("#rideStepper .step-chip");
@@ -654,7 +947,7 @@
             ? ` · ${Math.round(snap.driverPosition.speedKmh)} km/h`
             : "";
         const statusMessages = {
-          CONFIRMED: "Reserva confirmada — aguardando motorista iniciar deslocamento.",
+          CONFIRMED: "Reserva confirmada — confira o carro e o motorista ao embarcar.",
           EN_ROUTE_PICKUP: `Motorista a caminho do local de embarque (A)${speedTxt}.`,
           IN_PROGRESS: `Corrida EM ANDAMENTO — seguindo pela rota até o destino (B)${speedTxt}.`,
           COMPLETED: "Corrida CONCLUÍDA! Obrigado por viajar via OpenRide (0% taxa de plataforma).",
@@ -672,7 +965,30 @@
           cancelBtn.title = "Cancelamento bloqueado após início ou conclusão da corrida.";
         }
 
-        if (snap.liveStatus === "COMPLETED" || snap.liveStatus === "CANCELLED") {
+        // Show anonymous recommendation card once completed
+        const recWrap = document.getElementById("recommendationWrap");
+        if (recWrap) {
+          recWrap.classList.toggle("hidden", snap.liveStatus !== "COMPLETED");
+        }
+
+        // Persistent Safety Shield when driver cancels mid-trip or en route!
+        const midRideDriverCancel =
+          snap.liveStatus === "CANCELLED" &&
+          snap.cancelledBy === "driver" &&
+          (Boolean(snap.terminatedEarlyReason) || previous === "IN_PROGRESS" || previous === "EN_ROUTE_PICKUP");
+        const safetyAlertEl = document.getElementById("driverCancelSafetyAlert");
+        const safetyDetailsEl = document.getElementById("driverCancelSafetyDetails");
+        if (midRideDriverCancel && safetyAlertEl && safetyDetailsEl) {
+          const reasonTxt = snap.terminatedEarlyReason || snap.cancelReason || "Motivo não especificado";
+          const vehParts = currentDriverVehicle
+            ? [currentDriverVehicle.model, currentDriverVehicle.year ? String(currentDriverVehicle.year) : null, currentDriverVehicle.color, currentDriverVehicle.plate].filter(Boolean)
+            : [];
+          safetyDetailsEl.innerHTML =
+            `<div><strong>Motivo registrado pelo motorista:</strong> ${escapeHtml(reasonTxt)}</div>` +
+            (vehParts.length > 0 ? `<div><strong>Veículo registrado:</strong> ${escapeHtml(vehParts.join(" · "))}</div>` : "");
+          safetyAlertEl.classList.remove("hidden");
+          // DO NOT wipe localStorage or kill passenger GPS during a mid-ride driver cancellation!
+        } else if (snap.liveStatus === "COMPLETED" || snap.liveStatus === "CANCELLED") {
           clearActiveBookingFromStorage();
           if (liveBookingEvt) {
             liveBookingEvt.close();
@@ -695,6 +1011,20 @@
             liveCarMarker.setLatLng(latlng);
             liveCarMarker.setPopupContent(popupHtml);
           }
+        }
+      }
+
+      function dismissPersistentSafetyAlert() {
+        const el = document.getElementById("driverCancelSafetyAlert");
+        if (el) el.classList.add("hidden");
+        clearActiveBookingFromStorage();
+        if (liveBookingEvt) {
+          liveBookingEvt.close();
+          liveBookingEvt = null;
+        }
+        if (passengerGpsWatchId !== null) {
+          navigator.geolocation.clearWatch(passengerGpsWatchId);
+          passengerGpsWatchId = null;
         }
       }
 
@@ -1136,22 +1466,85 @@
         activeDriverId = drv.driverId;
         document.getElementById("driverTitle").textContent = drv.displayName;
         const isVerified = drv.compliance?.verificationLevel === "kyc_verified";
-        const kycBadge = isVerified ? " · ✓ CNH EAR Verificada" : "";
+        const kycBadge = isVerified ? " · ✓ CNH EAR & CRLV Verificados" : "";
+        const completedCount = Number(drv.completedRidesCount || 0);
+        const ridesTxt = `${completedCount} ${completedCount === 1 ? "viagem concluída" : "viagens concluídas"}`;
         document.getElementById("driverMeta").textContent =
-          `${drv.serviceArea.city}/${drv.serviceArea.state} · Classe ${drv.vehicleClass} · Handoff ativo: ${drv.supportsHandoff ? "Sim" : "Não"}${kycBadge}`;
+          `${drv.serviceArea.city}/${drv.serviceArea.state} · Classe ${drv.vehicleClass} · ${ridesTxt}${kycBadge}`;
+
+        const extraEl = document.getElementById("driverPublicExtraMeta");
+        if (extraEl) {
+          const parts = [];
+          if (drv.publicBookingUrl) parts.push(`Link: ${drv.publicBookingUrl}`);
+          if (drv.approvedRecommendationsCount > 0 && drv.approvedRatingAvg) {
+            parts.push(`★ ${drv.approvedRatingAvg} (${drv.approvedRecommendationsCount} recomendações anônimas)`);
+          }
+          parts.push("Perfil público discreto: placa e modelo só são exibidos após o aceite da corrida.");
+          extraEl.textContent = parts.join(" · ");
+          extraEl.classList.remove("hidden");
+        }
+
+        const avEl = document.getElementById("driverPublicAvatar");
+        if (avEl) {
+          if (drv.publicAvatarUrl) {
+            avEl.src = drv.publicAvatarUrl;
+            avEl.classList.remove("hidden");
+          } else {
+            avEl.classList.add("hidden");
+          }
+        }
+
+        const recsDet = document.getElementById("driverPublicRecsDetails");
+        if (recsDet) {
+          if (drv.approvedRecommendationsCount > 0) {
+            document.getElementById("driverPublicRecsSummary").textContent =
+              `💬 Ver ${drv.approvedRecommendationsCount} recomendação(ões) anônima(s) aprovada(s) (★ ${drv.approvedRatingAvg || "-"})`;
+            recsDet.classList.remove("hidden");
+            loadDriverPublicRecommendations(drv.driverId);
+          } else {
+            recsDet.classList.add("hidden");
+          }
+        }
+
         document.getElementById("cancelPolicySummary").textContent =
           drv.cancellationPolicySummary ||
-          "Pagar no embarque via Pix direto (R$ 0,00 taxa). Após o início ou término da corrida, cancelamento e estorno ficam bloqueados.";
+          "Pagar no embarque via Pix direto (R$ 0,00 taxa). Eventual estorno ou acerto neste modo é tratado diretamente com o motorista.";
 
         const badgesEl = document.getElementById("driverTrustBadges");
         if (badgesEl) {
           const items = [
-            isVerified ? "✓ CNH + EAR Verificada" : drv.compliance?.hasEarDeclaration ? "✓ EAR Declarado" : "Em validação",
+            isVerified ? "✓ CNH+EAR & CRLV Verificados" : drv.compliance?.hasEarDeclaration ? "✓ EAR Declarado" : "Em validação",
+            `✓ ${ridesTxt}`,
             "✓ Taxa Plataforma R$ 0,00",
-            drv.supportsHandoff ? "✓ Handoff Federado A2A" : "✓ Atendimento Direto",
-            "✓ Recibo AP2 Ed25519",
+            drv.supportsHandoff ? `✓ Rede de Indicação (${drv.trustedPeersCount || 0} colegas)` : "✓ Atendimento Direto",
           ];
           badgesEl.innerHTML = items.map((t) => `<span class="trust-badge">${escapeHtml(t)}</span>`).join("");
+        }
+      }
+
+      async function loadDriverPublicRecommendations(driverId) {
+        const listEl = document.getElementById("driverPublicRecsList");
+        if (!listEl) return;
+        try {
+          const res = await fetch(`/api/public/drivers/${encodeURIComponent(driverId)}/recommendations`);
+          if (!res.ok) return;
+          const data = await res.json();
+          const items = data.recommendations || [];
+          if (items.length === 0) {
+            listEl.innerHTML = `<div class="muted">Nenhuma recomendação aprovada ainda.</div>`;
+            return;
+          }
+          listEl.innerHTML = items
+            .map((rec) => {
+              const stars = "★".repeat(Math.max(1, Math.min(5, Number(rec.rating) || 5)));
+              return `<div style="padding:8px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--border);">
+                <div style="font-size:0.8rem;color:var(--amber);font-weight:700;">${escapeHtml(stars)} · <span class="muted">${escapeHtml(rec.authorLabel || "Passageiro anônimo")}</span></div>
+                <div style="font-size:0.84rem;color:var(--text);margin-top:3px;">${escapeHtml(rec.comment)}</div>
+              </div>`;
+            })
+            .join("");
+        } catch {
+          // ignore
         }
       }
 
@@ -1222,6 +1615,12 @@
         activeDriverId = null;
         activeDriverObj = null;
         document.getElementById("directActionModeWrap").classList.add("hidden");
+        const avEl = document.getElementById("driverPublicAvatar");
+        if (avEl) avEl.classList.add("hidden");
+        const exEl = document.getElementById("driverPublicExtraMeta");
+        if (exEl) exEl.classList.add("hidden");
+        const recsDet = document.getElementById("driverPublicRecsDetails");
+        if (recsDet) recsDet.classList.add("hidden");
         document.getElementById("driverTitle").textContent = "Viagem Avulsa · Pedido Aberto";
         document.getElementById("driverMeta").textContent =
           "Defina sua faixa de preço (mínimo e máximo). O primeiro motorista verificado que aceitar confirma na hora.";
@@ -1424,12 +1823,25 @@
         }
       }
 
-      async function submitOpenRequest() {
+      function getSelectedVehiclePreferences() {
+        const cls = document.getElementById("prefVehicleClass")?.value?.trim() || undefined;
+        const model = document.getElementById("prefVehicleModel")?.value?.trim() || undefined;
+        const features = Array.from(document.querySelectorAll("input[name='prefVehicleFeature']:checked")).map((el) => el.value);
+        const allowOther = document.getElementById("allowOtherVehiclesInRadius")?.checked !== false;
+        return {
+          preferredVehicleClass: cls,
+          preferredVehicleModel: model,
+          preferredFeatures: features.length > 0 ? features : undefined,
+          allowOtherVehiclesInRadius: allowOther,
+        };
+      }
+
+      async function submitOpenRequest(overrideOpts) {
         syncScheduleLocalToIso();
         const msg = document.getElementById("statusMsg");
         const btn = document.getElementById("quoteBtn");
         btn.disabled = true;
-        msg.textContent = "Resolvendo endereços e publicando pedido aberto...";
+        msg.textContent = "Resolvendo endereços e publicando solicitação...";
 
         try {
           const pickup = await ensurePlaceResolved("pickup");
@@ -1438,22 +1850,32 @@
             msg.innerHTML = `<span class="error">Informe uma Origem e um Destino válidos no Brasil (ex.: Avenida Paulista, São Paulo e Aeroporto de Congonhas).</span>`;
             return;
           }
-          const minCents = Math.round(Number(document.getElementById("minPriceBrl").value) * 100);
-          const maxCents = Math.round(Number(document.getElementById("maxPriceBrl").value) * 100);
+          const minCents =
+            overrideOpts?.minPriceCents ?? Math.round(Number(document.getElementById("minPriceBrl").value) * 100);
+          const maxCents =
+            overrideOpts?.maxPriceCents ?? Math.round(Number(document.getElementById("maxPriceBrl").value) * 100);
           if (!Number.isSafeInteger(minCents) || !Number.isSafeInteger(maxCents) || minCents < 500 || maxCents < minCents) {
             msg.innerHTML = `<span class="error">Informe uma faixa de preço válida (mínimo R$ 5,00 e máximo maior ou igual ao mínimo).</span>`;
             return;
           }
 
-          const rawName = document.getElementById("passengerName").value.trim() || "Passageiro Piloto";
+          const rawName = loggedInPassenger?.displayName || document.getElementById("passengerName").value.trim() || "Passageiro Piloto";
           const cleanName = rawName.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12) || "web";
-          currentPassengerId = `pax_${cleanName}_${getPassengerSessionId()}`;
+          currentPassengerId = loggedInPassenger?.passengerId || `pax_${cleanName}_${getPassengerSessionId()}`;
           const passengerContact = document.getElementById("passengerContact").value.trim() || undefined;
           const notes = document.getElementById("openNotes").value.trim() || undefined;
+          const vehPrefs = getSelectedVehiclePreferences();
 
           const isDirectProposal = bookingMode === "direct_proposal" && Boolean(activeDriverId);
+          const visibility = overrideOpts?.visibility ?? (isDirectProposal ? "direct_only" : "open");
+          const targetDriverId =
+            overrideOpts?.targetDriverId ?? (isDirectProposal ? activeDriverId : undefined);
+          const referenceDriverId = overrideOpts?.referenceDriverId ?? targetDriverId;
+          const priorityWindowSeconds = overrideOpts?.priorityWindowSeconds;
+
           const res = await fetch("/api/public/open-requests", {
             method: "POST",
+            credentials: "same-origin",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               passengerId: currentPassengerId,
@@ -1473,13 +1895,20 @@
               minPriceCents: minCents,
               maxPriceCents: maxCents,
               notes,
-              visibility: isDirectProposal ? "direct_only" : "open",
-              targetDriverId: isDirectProposal ? activeDriverId : undefined,
+              visibility,
+              targetDriverId,
+              referenceDriverId,
+              priorityWindowSeconds,
+              ...vehPrefs,
             }),
           });
           const data = await res.json();
           if (!res.ok || !data.ok) {
             msg.innerHTML = `<span class="error">${escapeHtml(data.error || "Não foi possível publicar a solicitação.")}</span>`;
+            if (data.code === "PASSENGER_AUTH_REQUIRED") {
+              const det = document.getElementById("paxAuthDetails");
+              if (det) det.open = true;
+            }
             return;
           }
 
@@ -1492,12 +1921,20 @@
           });
           renderOpenRequestCard(data.request, pickup, dropoff);
           connectOpenRequestStream(data.request.requestId, data.passengerToken);
-          msg.textContent = isDirectProposal
-            ? `Proposta exclusiva enviada apenas para ${activeDriverObj?.displayName || "seu motorista"}!`
-            : "Pedido aberto publicado! Aguardando o primeiro motorista verificado aceitar.";
+          refreshPassengerAuthState();
+          msg.textContent =
+            visibility === "direct_only"
+              ? `Convite exclusivo enviado apenas para ${activeDriverObj?.displayName || "seu motorista"}!`
+              : visibility === "trusted_network"
+                ? `Convite enviado para ${activeDriverObj?.displayName || "seu motorista"} e sua rede de indicação!`
+                : "Pedido aberto publicado! Aguardando o primeiro motorista verificado aceitar.";
           if (window.openrideToast) {
             window.openrideToast(
-              isDirectProposal ? "Proposta exclusiva enviada!" : "Pedido aberto publicado!",
+              visibility === "direct_only"
+                ? "Convite exclusivo enviado!"
+                : visibility === "trusted_network"
+                  ? "Convite enviado para motorista + rede de indicação!"
+                  : "Pedido aberto publicado!",
               "success",
             );
           }
@@ -1507,6 +1944,19 @@
         } finally {
           btn.disabled = false;
         }
+      }
+
+      async function dispatchQuotedInvite(scope) {
+        if (!currentOffer) return;
+        const refDriverId = activeDriverId || currentOffer.providerDriverId;
+        await submitOpenRequest({
+          minPriceCents: currentOffer.fareCents,
+          maxPriceCents: currentOffer.fareCents,
+          visibility: scope,
+          targetDriverId: refDriverId,
+          referenceDriverId: refDriverId,
+          priorityWindowSeconds: scope === "direct_only" ? 0 : 90,
+        });
       }
 
       async function promoteDirectProposalToOpen() {
@@ -1614,11 +2064,23 @@
         const r = data.response;
         currentReceipt = r;
         currentDriverVehicle = data.driverVehicle || null;
+        currentDriverAvatarUrl = data.driverAvatarUrl || null;
+        currentDriverCompletedRides = Number(data.driverCompletedRidesCount || 0);
         currentLiveStatus = "CONFIRMED";
         currentCancelToken = data.passengerCancelToken || null;
+        chatMessagesCache = [];
         if (pickup) selectedPickup = pickup;
         if (dropoff) selectedDropoff = dropoff;
         document.getElementById("boardingCodeBadge").textContent = deriveBoardingCode(r.bookingId);
+        document.getElementById("driverCancelSafetyAlert").classList.add("hidden");
+        document.getElementById("recommendationWrap").classList.add("hidden");
+        const boardingBtn = document.getElementById("confirmBoardingBtn");
+        if (boardingBtn) {
+          boardingBtn.disabled = false;
+          boardingBtn.textContent = "✓ Confirmar Embarque & Condições do Veículo";
+        }
+        const boardingBadge = document.getElementById("boardingStatusBadge");
+        if (boardingBadge) boardingBadge.textContent = "";
 
         const mandateBadge = r.mandateVerification?.verified
           ? `<details class="trust-details" style="margin-top:8px;">
@@ -1628,21 +2090,31 @@
           : "";
         const payModeNote =
           r.paymentSettlement?.status === "pay_on_pickup"
-            ? `<div class="muted" style="margin-top:6px;"><strong>Modo seguro:</strong> Pagar no embarque (nenhum valor cobrado antecipadamente).</div>`
+            ? `<div class="muted" style="margin-top:6px;"><strong>Modo seguro (Pagar no Embarque):</strong> confira o carro e o motorista pessoalmente e faça o Pix no início da viagem. Eventual acerto ou estorno é feito manualmente diretamente com o motorista.</div>`
             : "";
         const vehicleParts = currentDriverVehicle
-          ? [currentDriverVehicle.model, currentDriverVehicle.color, currentDriverVehicle.plate].filter(Boolean)
+          ? [
+              currentDriverVehicle.model,
+              currentDriverVehicle.year ? String(currentDriverVehicle.year) : null,
+              currentDriverVehicle.color,
+              currentDriverVehicle.plate,
+            ].filter(Boolean)
           : [];
         const vehicleLine =
           vehicleParts.length > 0
             ? `<div id="receiptVehicleLine"><strong>Veículo:</strong> ${escapeHtml(vehicleParts.join(" · "))}</div>`
             : `<div id="receiptVehicleLine" class="hidden"></div>`;
+        const avatarHtml = `<img id="receiptDriverAvatar" class="driver-avatar-thumb ${currentDriverAvatarUrl ? "" : "hidden"}" ${currentDriverAvatarUrl ? `src="${escapeHtml(currentDriverAvatarUrl)}"` : ""} alt="Foto do motorista" />`;
+        const ridesTxt = `${currentDriverCompletedRides} ${currentDriverCompletedRides === 1 ? "viagem concluída" : "viagens concluídas"}`;
         document.getElementById("receiptDetails").innerHTML = `
-          <div style="display:grid;gap:4px;">
-            <div><strong>Reserva:</strong> <code>${escapeHtml(r.bookingId)}</code></div>
-            <div><strong>Motorista:</strong> ${escapeHtml(r.providerDisplayName)} ${r.viaHandoffFromDriverId ? `(cadeia: ${escapeHtml(r.handoffChain.join(" → "))})` : ""}</div>
-            ${vehicleLine}
-            <div><strong>Valor combinado:</strong> <span class="tabular" style="font-weight:800;color:var(--green);">R$ ${formatBrl(r.fareBrl)}</span> · <strong>Taxa plataforma:</strong> R$ 0,00</div>
+          <div style="display:flex;align-items:center;gap:12px;margin-bottom:8px;">
+            ${avatarHtml}
+            <div style="display:grid;gap:4px;">
+              <div><strong>Reserva:</strong> <code>${escapeHtml(r.bookingId)}</code></div>
+              <div><strong>Motorista:</strong> ${escapeHtml(r.providerDisplayName)} <span class="muted" style="font-size:0.82rem;">(${escapeHtml(ridesTxt)})</span> ${r.viaHandoffFromDriverId ? `(cadeia: ${escapeHtml(r.handoffChain.join(" → "))})` : ""}</div>
+              ${vehicleLine}
+              <div><strong>Valor combinado:</strong> <span class="tabular" style="font-weight:800;color:var(--green);">R$ ${formatBrl(r.fareBrl)}</span> · <strong>Taxa plataforma:</strong> R$ 0,00</div>
+            </div>
           </div>
           ${payModeNote}
           ${mandateBadge}
@@ -1699,7 +2171,276 @@
         updateSafetyDialogContent();
         await initLiveRideMap(selectedPickup, selectedDropoff);
         if (currentCancelToken) {
+          document.getElementById("rideChatWrap").classList.remove("hidden");
           connectLiveBookingStream(r.providerDriverId, r.bookingId, currentCancelToken);
+          loadPassengerChat();
+        }
+      }
+
+      async function confirmPassengerBoarding() {
+        if (!currentReceipt || !currentCancelToken) return;
+        const btn = document.getElementById("confirmBoardingBtn");
+        const badge = document.getElementById("boardingStatusBadge");
+        btn.disabled = true;
+        badge.textContent = "Confirmando embarque...";
+        try {
+          const res = await fetch(
+            `/api/public/bookings/${encodeURIComponent(currentReceipt.providerDriverId)}/${encodeURIComponent(currentReceipt.bookingId)}/confirm-boarding`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ cancelToken: currentCancelToken }),
+            },
+          );
+          const data = await res.json();
+          if (!res.ok) {
+            btn.disabled = false;
+            badge.innerHTML = `<span class="error">${escapeHtml(data.error || "Não foi possível confirmar embarque.")}</span>`;
+            return;
+          }
+          if (data.tracking) renderLiveTrackingUpdate(data.tracking);
+          if (window.openrideToast) window.openrideToast("Embarque confirmado! Boa viagem.", "success");
+        } catch {
+          btn.disabled = false;
+          badge.innerHTML = `<span class="error">Erro de rede ao confirmar embarque.</span>`;
+        }
+      }
+
+      function renderPassengerChatMessages() {
+        const box = document.getElementById("rideChatMessages");
+        if (!box) return;
+        if (chatMessagesCache.length === 0) {
+          box.innerHTML = `<div class="muted" style="font-size:0.82rem;">Nenhuma mensagem ainda. Combine o ponto exato de encontro aqui.</div>`;
+          return;
+        }
+        box.innerHTML = chatMessagesCache
+          .map((m) => {
+            const cls = m.senderRole === "passenger" ? "me" : "other";
+            const ts = new Date(m.createdAtIso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+            return `<div class="chat-msg ${cls}">
+              <div style="font-size:0.72rem;color:var(--muted);margin-bottom:2px;"><strong>${escapeHtml(m.senderName)}</strong> · ${escapeHtml(ts)}</div>
+              <div>${escapeHtml(m.body)}</div>
+            </div>`;
+          })
+          .join("");
+        box.scrollTop = box.scrollHeight;
+      }
+
+      async function loadPassengerChat() {
+        if (!currentReceipt || !currentCancelToken) return;
+        try {
+          const res = await fetch(
+            `/api/public/bookings/${encodeURIComponent(currentReceipt.providerDriverId)}/${encodeURIComponent(currentReceipt.bookingId)}/chat?token=${encodeURIComponent(currentCancelToken)}`,
+          );
+          if (!res.ok) return;
+          const data = await res.json();
+          chatMessagesCache = data.messages || [];
+          renderPassengerChatMessages();
+        } catch {
+          // ignore
+        }
+      }
+
+      document.getElementById("rideChatForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (!currentReceipt || !currentCancelToken) return;
+        const input = document.getElementById("rideChatInput");
+        const text = input.value.trim();
+        if (!text) return;
+        input.value = "";
+        try {
+          const res = await fetch(
+            `/api/public/bookings/${encodeURIComponent(currentReceipt.providerDriverId)}/${encodeURIComponent(currentReceipt.bookingId)}/chat`,
+            {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                cancelToken: currentCancelToken,
+                text,
+                senderLabel: loggedInPassenger?.displayName || document.getElementById("passengerName")?.value?.trim() || "Passageiro",
+              }),
+            },
+          );
+          const data = await res.json();
+          if (res.ok && data.message) {
+            if (!chatMessagesCache.some((m) => m.messageId === data.message.messageId)) {
+              chatMessagesCache.push(data.message);
+              renderPassengerChatMessages();
+            }
+          } else if (window.openrideToast) {
+            window.openrideToast(data.error || "Não foi possível enviar mensagem.", "error");
+          }
+        } catch {
+          if (window.openrideToast) window.openrideToast("Erro de rede ao enviar mensagem.", "error");
+        }
+      });
+
+      async function submitPassengerRecommendation() {
+        if (!currentReceipt || !currentCancelToken) return;
+        const rating = Number(document.getElementById("recRatingSelect").value);
+        const comment = document.getElementById("recCommentInput").value.trim();
+        const msg = document.getElementById("recSubmitMsg");
+        const btn = document.getElementById("submitRecBtn");
+        if (comment.length < 4) {
+          msg.innerHTML = `<span class="error">Escreva um breve comentário (mínimo 4 caracteres).</span>`;
+          return;
+        }
+        btn.disabled = true;
+        msg.textContent = "Enviando recomendação anônima...";
+        try {
+          const res = await fetch(
+            `/api/public/bookings/${encodeURIComponent(currentReceipt.providerDriverId)}/${encodeURIComponent(currentReceipt.bookingId)}/recommendation`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ cancelToken: currentCancelToken, rating, comment }),
+            },
+          );
+          const data = await res.json();
+          if (!res.ok) {
+            btn.disabled = false;
+            msg.innerHTML = `<span class="error">${escapeHtml(data.error || "Não foi possível enviar.")}</span>`;
+            return;
+          }
+          msg.innerHTML = `<span class="ok">${escapeHtml(data.message || "Recomendação anônima enviada para moderação!")}</span>`;
+          if (window.openrideToast) window.openrideToast("Recomendação enviada para moderação!", "success");
+        } catch {
+          btn.disabled = false;
+          msg.innerHTML = `<span class="error">Erro de rede ao enviar recomendação.</span>`;
+        }
+      }
+
+      // Passenger Auth UI Helpers
+      function setPaxAuthTab(tab) {
+        const loginForm = document.getElementById("paxLoginForm");
+        const regForm = document.getElementById("paxRegisterForm");
+        loginForm.classList.toggle("hidden", tab !== "login");
+        regForm.classList.toggle("hidden", tab !== "register");
+        document.getElementById("paxAuthMsg").textContent = "";
+      }
+
+      async function refreshPassengerAuthState() {
+        try {
+          const res = await fetch("/api/passenger/auth/me", { credentials: "same-origin" });
+          if (!res.ok) return;
+          const data = await res.json();
+          requirePassengerAuthFlag = Boolean(data.requirePassengerAuth);
+          googleOAuthEnabledFlag = Boolean(data.googleOAuthEnabled);
+          const gWrap = document.getElementById("paxGoogleWrap");
+          if (gWrap) {
+            gWrap.classList.toggle("hidden", !googleOAuthEnabledFlag);
+            const gBtn = document.getElementById("paxGoogleBtn");
+            if (gBtn) gBtn.href = `/api/auth/google/start?role=passenger&next=${encodeURIComponent(location.pathname)}`;
+          }
+          const bar = document.getElementById("paxLoggedInBar");
+          const det = document.getElementById("paxAuthDetails");
+          if (data.authenticated && data.passenger) {
+            loggedInPassenger = data.passenger;
+            passengerRequestedRidesCount = Number(data.requestedRidesCount || 0);
+            document.getElementById("paxAccountName").textContent = data.passenger.displayName;
+            document.getElementById("paxAccountStats").textContent =
+              `· ${passengerRequestedRidesCount} ${passengerRequestedRidesCount === 1 ? "viagem solicitada" : "viagens solicitadas"}`;
+            const nameInput = document.getElementById("passengerName");
+            if (nameInput && !nameInput.value.trim()) {
+              nameInput.value = data.passenger.displayName;
+            }
+            bar.classList.remove("hidden");
+            det.classList.add("hidden");
+          } else {
+            loggedInPassenger = null;
+            bar.classList.add("hidden");
+            det.classList.remove("hidden");
+            document.getElementById("paxAuthSummaryLabel").textContent = requirePassengerAuthFlag
+              ? "Login obrigatório de Passageiro (e-mail verificado ou Google)"
+              : "Entrar ou Criar Conta de Passageiro (opcional — mostra seu histórico de viagens)";
+            if (requirePassengerAuthFlag) det.open = true;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      document.getElementById("paxLoginForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const msg = document.getElementById("paxAuthMsg");
+        msg.textContent = "Autenticando...";
+        const res = await fetch("/api/passenger/auth/login", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: document.getElementById("paxLoginEmail").value.trim(),
+            password: document.getElementById("paxLoginPass").value,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          msg.innerHTML = `<span class="error">${escapeHtml(data.error || "Falha ao entrar.")}</span>`;
+          return;
+        }
+        document.getElementById("paxLoginPass").value = "";
+        msg.textContent = "";
+        await refreshPassengerAuthState();
+        if (window.openrideToast) window.openrideToast("Login de passageiro realizado!", "success");
+      });
+
+      document.getElementById("paxRegisterForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const msg = document.getElementById("paxAuthMsg");
+        msg.textContent = "Criando conta e enviando e-mail de confirmação...";
+        const res = await fetch("/api/passenger/auth/register", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            displayName: document.getElementById("paxRegName").value.trim(),
+            email: document.getElementById("paxRegEmail").value.trim(),
+            password: document.getElementById("paxRegPass").value,
+            termsAccepted: document.getElementById("paxRegTerms").checked,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          msg.innerHTML = `<span class="error">${escapeHtml(data.error || "Falha ao cadastrar.")}</span>`;
+          return;
+        }
+        document.getElementById("paxRegPass").value = "";
+        msg.innerHTML = `<span class="ok">${escapeHtml(data.message || "Conta criada! Confirme seu e-mail.")}</span>`;
+        if (window.openrideToast) window.openrideToast("Conta criada! Verifique seu e-mail.", "success");
+      });
+
+      async function passengerLogout() {
+        await fetch("/api/passenger/auth/logout", { method: "POST", credentials: "same-origin" });
+        loggedInPassenger = null;
+        await refreshPassengerAuthState();
+        if (window.openrideToast) window.openrideToast("Sessão encerrada.", "success");
+      }
+
+      async function loadVehicleCatalogUi() {
+        try {
+          const res = await fetch("/api/public/vehicle-catalog");
+          if (!res.ok) return;
+          const data = await res.json();
+          const dl = document.getElementById("vehicleCatalogDatalist");
+          if (dl && Array.isArray(data.models)) {
+            dl.innerHTML = data.models
+              .map((m) => `<option value="${escapeHtml(m.displayName)}"></option>`)
+              .join("");
+          }
+          const grid = document.getElementById("prefFeaturesGrid");
+          if (grid && Array.isArray(data.features)) {
+            grid.innerHTML = data.features
+              .map(
+                (f) => `<label class="feature-check" title="${escapeHtml(f.description || "")}">
+                  <input type="checkbox" name="prefVehicleFeature" value="${escapeHtml(f.code)}" />
+                  <span>${escapeHtml(f.label)}</span>
+                </label>`,
+              )
+              .join("");
+          }
+        } catch {
+          // ignore
         }
       }
 
@@ -1813,6 +2554,10 @@
         document.getElementById("maxPriceBrl").addEventListener("input", () => { userEditedPrice = true; });
 
         const params = new URLSearchParams(location.search);
+        if (params.get("emailVerified") === "1" && window.openrideToast) {
+          window.openrideToast("E-mail confirmado com sucesso! Sua conta está ativa.", "success");
+        }
+        await Promise.all([refreshPassengerAuthState(), loadVehicleCatalogUi()]);
         const qPickup = params.get("pickup");
         const qDropoff = params.get("dropoff");
         if (qPickup) document.getElementById("pickupInput").value = qPickup;
