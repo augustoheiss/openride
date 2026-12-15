@@ -54,8 +54,10 @@ services:
     volumes:
       - openride_data:/app/data
     entrypoint: ["/bin/sh", "-c"]
+    healthcheck:
+      disable: true
     command:
-      - "while true; do ./node_modules/.bin/tsx scripts/backup-sqlite.ts --mode=real --data-dir=/app/data/pilot-real; sleep 86400; done"
+      - "sleep 10; while true; do ./node_modules/.bin/tsx scripts/backup-sqlite.ts --mode=real --data-dir=/app/data/pilot-real; sleep 86400; done"
     networks:
       - openride_net
 

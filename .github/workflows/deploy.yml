@@ -1,0 +1,121 @@
+name: CI & Auto-Deploy (OpenRide)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: Typecheck, Build, Tests & Docker Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build all workspaces
+        run: npm run build
+
+      - name: Run unit, integration & security tests
+        run: npm test
+
+      - name: Run CLI simulator smoke check
+        run: npm run sim:cli
+
+      - name: Validate production Docker image build
+        run: docker build -t openride-app:ci .
+
+  deploy:
+    name: Auto-Deploy to Production VPS
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    concurrency:
+      group: production-vps-deploy
+      cancel-in-progress: false
+    steps:
+      - name: Deploy over SSH
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${VPS_HOST}" ] || [ -z "${VPS_SSH_KEY}" ]; then
+            echo "Deploy secrets not configured; skipping VPS deploy."
+            exit 0
+          fi
+
+          if [ -z "${VPS_SSH_KNOWN_HOSTS}" ]; then
+            echo "::error::VPS_SSH_KNOWN_HOSTS secret is required when deploying over SSH."
+            exit 1
+          fi
+
+          SSH_USER="${VPS_USER:-root}"
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${VPS_SSH_KEY}" | tr -d '\r' > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "${VPS_SSH_KNOWN_HOSTS}" | tr -d '\r' > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+          trap 'rm -f ~/.ssh/id_ed25519' EXIT
+
+          ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15 "${SSH_USER}@${VPS_HOST}" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          cd /srv/openride
+          git fetch origin main
+          git checkout main
+          git pull --ff-only origin main
+
+          docker compose \
+            -f deploy/docker-compose.prod.yml \
+            -f deploy/docker-compose.vps.yml \
+            --env-file deploy/.env \
+            up -d --build openride backup
+
+          echo "Waiting for openride-app healthcheck..."
+          HEALTHY=0
+          for i in $(seq 1 15); do
+            STATUS=$(docker inspect -f '{{.State.Health.Status}}' openride-app 2>/dev/null || echo "missing")
+            echo "Attempt ${i}/15: openride-app health=${STATUS}"
+            if [ "${STATUS}" = "healthy" ]; then
+              HEALTHY=1
+              break
+            fi
+            sleep 3
+          done
+
+          if [ "${HEALTHY}" -ne 1 ]; then
+            echo "openride-app did not become healthy in time; recent logs:"
+            docker logs --tail 50 openride-app 2>&1 || true
+            exit 1
+          fi
+
+          docker image prune -f >/dev/null 2>&1 || true
+          echo "DEPLOY_COMMIT=$(git rev-parse --short HEAD)"
+          docker ps --format "table {{.Names}}\t{{.Status}}"
+          REMOTE
