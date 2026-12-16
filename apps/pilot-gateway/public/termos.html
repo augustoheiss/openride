@@ -110,6 +110,8 @@
       }
       .legal-table-wrap {
         overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        max-width: 100%;
         margin: 12px 0;
         border: 1px solid var(--border);
         border-radius: 10px;
@@ -127,6 +129,11 @@
         padding: 10px 12px;
         border-bottom: 1px solid var(--border);
         line-height: 1.45;
+        overflow-wrap: anywhere;
+      }
+      table.legal-table code {
+        overflow-wrap: anywhere;
+        word-break: break-word;
       }
       table.legal-table th {
         background: var(--bg-subtle);
@@ -214,11 +221,11 @@
       </div>
     </header>
 
-    <main class="or-main or-main--narrow">
+    <main class="or-main">
       <!-- HERO + RESUMO EM CAMADAS -->
       <section class="card card--trust">
         <div class="legal-meta-bar">
-          <span class="pill" id="termsVersionBadge">Versão 2026-12-15-v1</span>
+          <span class="pill" id="termsVersionBadge">Versão 2026-12-15-v2</span>
           <span class="pill demo">Vigência: 15 de dezembro de 2026</span>
           <span class="pill demo">Lei nº 13.709/2018 (LGPD)</span>
         </div>
@@ -244,7 +251,7 @@
           </div>
           <div class="legal-mini">
             <h3>🔐 Privacidade &amp; LGPD</h3>
-            <p>Zero venda de dados, zero anúncios, CNH cifrada e expurgada após revisão, GPS vivo só em RAM (TTL 60s) e exclusão direta.</p>
+            <p>Zero venda de dados, zero anúncios, CNH/CRLV cifrados e expurgados após revisão, GPS ao vivo limpo ao ficar Offline e exclusão direta para motoristas e passageiros.</p>
           </div>
         </div>
 
@@ -255,6 +262,7 @@
           <a href="#responsabilidade">4. Limites e Conduta</a>
           <a href="#privacidade">5. Privacidade / Controlador</a>
           <a href="#mapa-dados">6. Inventário de Dados</a>
+          <a href="#compartilhamento">7. Compartilhamento</a>
           <a href="#seguranca">8. Segurança e Incidentes</a>
           <a href="#direitos-lgpd">9. Direitos Art. 18</a>
           <a href="#foro">10. Foro e Aviso Legal</a>
@@ -319,7 +327,7 @@
         <h2>4. Disponibilidade, Limitação de Responsabilidade e Condutas Proibidas</h2>
         <h3>4.1 Serviços de Terceiros e Disponibilidade</h3>
         <p>
-          Por se tratar de software aberto disponibilizado sob licença <strong>Apache-2.0</strong> (<em>&ldquo;no estado em que se encontra&rdquo;</em>), o Operador busca manter alta disponibilidade e segurança, mas não garante operação ininterrupta nem se responsabiliza por indisponibilidades causadas por redes móveis, GPS do dispositivo, provedores externos de mapas/rotas (OpenStreetMap, Nominatim, OSRM, Google Maps), bancos/Pix, e-mail ou WhatsApp.
+          Por se tratar de software aberto disponibilizado sob licença <strong>Apache-2.0</strong> (<em>&ldquo;no estado em que se encontra&rdquo;</em>), o Operador busca manter alta disponibilidade e segurança, mas não garante operação ininterrupta nem se responsabiliza por indisponibilidades causadas por redes móveis, GPS do dispositivo, provedores externos de mapas/rotas (OpenStreetMap, Nominatim, OSRM, TomTom, Geoapify, LocationIQ, Google Maps), serviços de Push dos navegadores, provedores OAuth, bancos/Pix, e-mail ou WhatsApp.
         </p>
         <h3>4.2 Alocação Equilibrada de Responsabilidade</h3>
         <ul>
@@ -399,11 +407,53 @@
                 <td>Contato do passageiro só é revelado ao motorista vencedor após o aceite. Registros estritamente necessários podem ser mantidos pelo prazo legal aplicável (Art. 16, I).</td>
               </tr>
               <tr>
-                <td><strong>Localização GPS &amp; Mapa H3</strong><br /><span class="muted">(RAM + agregado anônimo)</span></td>
-                <td>Coordenadas ao vivo do motorista (em RAM, TTL 60s) e contagens diárias anônimas agregadas por célula Uber H3 Res-9.</td>
-                <td>Exibir disponibilidade no mapa ao vivo, acompanhar corrida ativa e calcular raio de despacho.</td>
+                <td><strong>Localização GPS &amp; Mapa H3</strong><br /><span class="muted">(RAM + estado de turno Online + corrida ativa)</span></td>
+                <td>Coordenadas ao vivo do motorista (RAM com TTL de 60s), última posição do turno Online em <code>auth.sqlite</code> (para manter raio de alerta entre recargas), coordenadas de acompanhamento da corrida ativa em <code>booking_live_tracking</code> e contagens diárias anônimas por célula Uber H3 Res-9.</td>
+                <td>Exibir disponibilidade no mapa ao vivo, acompanhar corrida ativa no Escudo de Viagem e calcular raio de despacho.</td>
                 <td>Execução de contrato (Art. 7º, V) e legítimo interesse com minimização (Art. 7º, IX).</td>
-                <td><strong>Zero histórico persistente de trajeto individual em disco.</strong> Ao ficar Offline, o marcador sai da RAM imediatamente; dados H3 são agregados sem identificar pessoas.</td>
+                <td><strong>Zero histórico contínuo de trajeto de rua.</strong> Ao ficar Offline ou fazer logout, a posição sai da RAM e do estado Online imediatamente; registros de corrida ativa são purgados na exclusão da conta; células H3 são anônimas.</td>
+              </tr>
+              <tr>
+                <td><strong>Conta de Passageiro &amp; Login Google</strong><br /><span class="muted">(SQLite local · OAuth 2.0 + PKCE)</span></td>
+                <td>Nome de exibição, e-mail, hash de senha (<code>scrypt</code> + salt) ou identificador Google (<code>sub</code>), status de verificação de e-mail e histórico de pedidos/reservas vinculados.</td>
+                <td>Autenticar passageiros, prevenir reservas falsas e permitir acompanhamento centralizado e exercício dos direitos LGPD.</td>
+                <td>Execução de contrato (Art. 7º, V) e consentimento no login Google (Art. 7º, I).</td>
+                <td>Enquanto a conta estiver ativa; exportável via <code>GET /api/passenger/privacy/export</code> e apagada via <code>DELETE /api/passenger/account</code>.</td>
+              </tr>
+              <tr>
+                <td><strong>Perfil Discreto, Veículo &amp; Avatar</strong><br /><span class="muted">(SQLite cifrado + disco local)</span></td>
+                <td>Modelo, cor, classe e comodidades do veículo, placa cifrada em <code>AES-256-GCM</code>, foto de perfil opcional (sem metadados EXIF/GPS) e link curto personalizado (<code>slug</code>).</td>
+                <td>Permitir conferência segura do carro no embarque sem expor a placa completa antes da confirmação da corrida.</td>
+                <td>Execução de contrato (Art. 7º, V) e prevenção à fraude (Art. 7º, IX).</td>
+                <td>Metadados EXIF/GPS são removidos no upload antes da gravação; foto e placa são apagadas imediatamente na exclusão da conta.</td>
+              </tr>
+              <tr>
+                <td><strong>2FA (TOTP / E-mail) &amp; Dispositivos</strong><br /><span class="muted">(SQLite cifrado)</span></td>
+                <td>Segredo TOTP cifrado em <code>AES-256-GCM</code>, passo anti-replay RFC 6238, hashes HMAC de códigos de recuperação e token de dispositivo confiável (até 30 dias).</td>
+                <td>Proteger a conta do motorista contra invasão de credenciais e acessos não autorizados.</td>
+                <td>Legítimo interesse em segurança (Art. 7º, IX) e Art. 46 da LGPD.</td>
+                <td>Removidos imediatamente ao desativar o 2FA ou excluir a conta.</td>
+              </tr>
+              <tr>
+                <td><strong>Chat Privado &amp; Recomendações</strong><br /><span class="muted">(SQLite local)</span></td>
+                <td>Mensagens operacionais da corrida (limite de 200 por reserva), avisos &ldquo;Chamar Atenção&rdquo; e recomendações pós-corrida com hash HMAC anônimo do passageiro sujeitas à moderação.</td>
+                <td>Comunicação direta no embarque e reputação comunitária sem exposição pública da identidade do passageiro.</td>
+                <td>Execução de contrato (Art. 7º, V) e consentimento ao enviar recomendação (Art. 7º, I).</td>
+                <td>Chat encerrado ao cancelar ou 24h após conclusão; mensagens e recomendações são purgadas na exclusão da conta.</td>
+              </tr>
+              <tr>
+                <td><strong>Web Push &amp; Central Ao Vivo</strong><br /><span class="muted">(SQLite cifrado)</span></td>
+                <td>Inscrições W3C Push (endpoint e chaves públicas <code>p256dh</code>/<code>auth</code>), chave privada VAPID cifrada em <code>AES-256-GCM</code> e feed operacional de alertas.</td>
+                <td>Entregar alertas instantâneos de novas corridas, chat e &ldquo;Chamar Atenção&rdquo; no navegador ou celular (PWA).</td>
+                <td>Consentimento explícito no navegador (Art. 7º, I) e execução de contrato (Art. 7º, V).</td>
+                <td>Assinaturas são revogadas no logout, na conclusão/cancelamento da corrida ou na exclusão da conta.</td>
+              </tr>
+              <tr>
+                <td><strong>Cache Técnico de Mapas &amp; Rotas</strong><br /><span class="muted">(SQLite técnico)</span></td>
+                <td>Respostas em cache de geocodificação e cálculo de rota com controle de cota diária por provedor, sem vínculo a contas de usuários.</td>
+                <td>Reduzir latência, respeitar limites gratuitos de APIs de mapas e evitar sobrecarga externa.</td>
+                <td>Legítimo interesse técnico (Art. 7º, IX).</td>
+                <td>Expiração automática (TTL curto) e sem retenção de histórico pessoal.</td>
               </tr>
               <tr>
                 <td><strong>Carteira Financeira</strong><br /><span class="muted">(Local-First IndexedDB ou Cofre Remoto opt-in)</span></td>
@@ -413,11 +463,11 @@
                 <td><strong>Padrão Local-First:</strong> gravado apenas no navegador (<code>IndexedDB</code>), com zero armazenamento financeiro no servidor. Se ativar o <strong>Cofre Remoto opcional</strong>, pode reverter a qualquer momento com expurgo imediato no servidor ou apagar tudo em <code>DELETE /api/me/account</code>.</td>
               </tr>
               <tr>
-                <td><strong>Cookies, Armazenamento Local &amp; Logs Técnicos</strong><br /><span class="muted">(Sessão, PWA e segurança)</span></td>
-                <td>Cookie estritamente necessário <code>openride_session</code> (<code>HttpOnly</code>, <code>SameSite=Strict</code>), endereço IP temporário em memória para rate-limit, preferência de tema e token temporário de acompanhamento de corrida no <code>localStorage</code>, além do banco local <code>IndexedDB</code> da Carteira Financeira e cache de assets do PWA.</td>
-                <td>Manter login seguro, mitigar força bruta (HTTP 429), acompanhar reserva ativa em <code>/book</code>, salvar tema claro/escuro e operar a Carteira Local-First offline.</td>
+                <td><strong>Cookies, Armazenamento Local &amp; Logs Técnicos</strong><br /><span class="muted">(Sessão, OAuth, 2FA e PWA)</span></td>
+                <td>Cookies estritamente necessários (<code>HttpOnly</code>, <code>SameSite</code>): <code>openride_session</code> (motorista), <code>openride_pax_session</code> (passageiro), <code>openride_trusted_device</code> (2FA opcional), <code>openride_oauth_state</code> (estado temporário PKCE/OAuth) e <code>openride_reviewer_session</code> (revisor KYC); IP temporário em RAM para rate-limit; preferência de tema, token de acompanhamento em <code>localStorage</code>, <code>IndexedDB</code> da Carteira e cache PWA.</td>
+                <td>Manter autenticação segura, proteger fluxos OAuth/2FA contra CSRF, mitigar força bruta (HTTP 429), acompanhar reserva ativa em <code>/book</code> e operar a Carteira offline.</td>
                 <td>Execução de contrato (Art. 7º, V) e legítimo interesse em segurança (Art. 7º, IX).</td>
-                <td><strong>Zero cookies de publicidade, rastreadores ou venda de dados.</strong> Sessão expira ou é revogada no logout; dados locais podem ser limpos no navegador a qualquer momento.</td>
+                <td><strong>Zero cookies de publicidade, rastreadores ou venda de dados.</strong> Sessões expiram ou são revogadas no logout; dados locais podem ser limpos no navegador a qualquer momento.</td>
               </tr>
             </tbody>
           </table>
@@ -435,7 +485,9 @@
         <ul>
           <li><strong>Entre passageiro e motorista:</strong> somente os dados necessários à execução da corrida contratada (e o contato do passageiro apenas após o aceite).</li>
           <li><strong>Infraestrutura e hospedagem:</strong> servidor VPS contratado pelo Operador, com tráfego protegido por HTTPS/TLS.</li>
-          <li><strong>Mapas e geocodificação:</strong> consultas de endereço/rota enviam apenas o termo ou coordenadas consultadas aos serviços de mapas configurados (OpenStreetMap/Nominatim, OSRM quando habilitado, ou link externo aberto voluntariamente no Google Maps).</li>
+          <li><strong>Mapas e geocodificação:</strong> consultas de endereço/rota enviam apenas o termo ou coordenadas consultadas aos provedores ativos na cascata configurada (<strong>TomTom</strong>, <strong>Geoapify</strong>, <strong>LocationIQ</strong>, <strong>OpenStreetMap/Nominatim</strong>, <strong>OSRM</strong> ou link externo aberto voluntariamente no Google Maps), sem envio de nome, CPF ou telefone dos usuários.</li>
+          <li><strong>Autenticação federada (Google OAuth 2.0):</strong> quando o usuário escolhe entrar ou vincular a conta via Google, o navegador interage com o Google Identity (OAuth 2.0 com PKCE e nonce) para validar e-mail verificado e identificador <code>sub</code>.</li>
+          <li><strong>Serviços W3C Web Push dos navegadores:</strong> quando o usuário ativa alertas Push, notificações cifradas ponta-a-ponta (<code>AES-128-GCM</code>, RFC 8291) trafegam apenas pelos endpoints oficiais do navegador escolhido (<strong>Google FCM</strong>, <strong>Mozilla Autopush</strong>, <strong>Apple APNs</strong> ou <strong>Microsoft WNS</strong>).</li>
           <li><strong>Alertas opcionais (e-mail / WhatsApp):</strong> quando o motorista ativa alertas, apenas o destinatário e o resumo da corrida (sem telefone do passageiro antes do aceite) trafegam pelo provedor configurado nesta instância (ex.: Resend, Brevo, SMTP ou Evolution API auto-hospedada).</li>
           <li><strong>Instituições de pagamento:</strong> no Pix direto ou API Pix própria do motorista, a liquidação ocorre diretamente no ambiente bancário/BCB escolhido pelo usuário.</li>
         </ul>
@@ -466,15 +518,16 @@
           <li>Informação sobre compartilhamento e possibilidade de petição à ANPD.</li>
         </ul>
         <div class="legal-callout legal-callout--green">
-          <strong>Autoatendimento imediato para motoristas:</strong> acesse <a href="/meu-painel#privacyRightsCard"><strong>Meu Painel → Privacidade &amp; Direitos LGPD</strong></a> para <strong>exportar seus dados em JSON</strong> (incluindo lançamentos do Cofre Financeiro Remoto, se ativado) ou <strong>excluir sua conta permanentemente</strong> (com confirmação de senha, expurgo do cofre KYC e do cofre financeiro remoto, limpeza de GPS em RAM, desativação do agente A2A e recibo criptográfico SHA-256).<br />
-          <strong>Passageiros e demais requisições:</strong> utilize o canal de privacidade indicado na Seção 5. Solicitações são respondidas em até <strong>15 dias</strong> (Art. 19, II, LGPD).
+          <strong>Autoatendimento imediato para motoristas:</strong> acesse <a href="/meu-painel#privacyRightsCard"><strong>Meu Painel → Privacidade &amp; Direitos LGPD</strong></a> para <strong>exportar seus dados em JSON</strong> (perfil, reservas, chat, recomendações, Web Push, 2FA e Cofre Financeiro Remoto, se ativado) ou <strong>excluir sua conta permanentemente</strong> (com confirmação de senha, expurgo dos cofres KYC/financeiro, limpeza de GPS/rastreamento e Push, encerramento de sessões e recibo criptográfico SHA-256).<br />
+          <strong>Autoatendimento imediato para passageiros:</strong> passageiros autenticados podem exportar seus dados (<code>GET /api/passenger/privacy/export</code>) ou excluir permanentemente sua conta e purgar pedidos, chat e recomendações (<code>DELETE /api/passenger/account</code>) diretamente pelo painel da conta em <a href="/book">/book</a>.<br />
+          <strong>Demais requisições:</strong> utilize o canal de privacidade indicado na Seção 5. Solicitações são respondidas em até <strong>15 dias</strong> (Art. 19, II, LGPD).
         </div>
       </section>
 
       <section class="card legal-section" id="foro">
         <h2>10. Alterações, Legislação Aplicável, Foro e Aviso Legal</h2>
         <ul>
-          <li><strong>Vigência e atualizações:</strong> esta versão (<code id="termsVersionCode">2026-12-15-v1</code>) pode ser atualizada para refletir melhorias de segurança, novos recursos ou exigências legais. Alterações relevantes serão destacadas nesta página com nova data e identificador de versão.</li>
+          <li><strong>Vigência e atualizações:</strong> esta versão (<code id="termsVersionCode">2026-12-15-v2</code>) pode ser atualizada para refletir melhorias de segurança, novos recursos ou exigências legais. Alterações relevantes serão destacadas nesta página com nova data e identificador de versão.</li>
           <li><strong>Legislação e foro:</strong> este documento é regido pelas leis da República Federativa do Brasil. Fica eleito: <span id="legalForumText">Foro do domicílio do consumidor (quando aplicável, Art. 101, I, CDC) ou foro competente conforme a legislação brasileira.</span></li>
         </ul>
         <div class="legal-callout">

@@ -370,6 +370,7 @@
             <button type="button" id="driverLiveGpsBtn" class="green small" onclick="toggleDriverLiveGps()">🟢 Ficar Online (GPS Ao Vivo)</button>
             <button type="button" id="driverCentralBtn" class="secondary small" onclick="openLiveCentralWindow()">🪟 Central Ao Vivo (MSN &amp; Logs)</button>
             <button type="button" id="driverWebPushBtn" class="secondary small" onclick="enableDriverWebPush()">🔔 Push (Aba Fechada)</button>
+            <button type="button" id="driverWebPushOffBtn" class="secondary small hidden" onclick="disableDriverWebPush()">🔕 Desativar Push</button>
             <button type="button" id="driverBaseGpsBtn" class="secondary small hidden" onclick="sendBasePositionOnline()">Usar Posição Base (Teste Demo)</button>
             <a href="/map" target="_blank" rel="noopener" class="cta-link" style="background:var(--bg-subtle);border-color:var(--border-strong);color:var(--accent);">Abrir Mapa Vivo ↗</a>
           </div>
@@ -935,7 +936,8 @@
           <p class="muted" style="margin:8px 0 10px;font-size:0.84rem;">
             Proteja sua conta com código de 6 dígitos (Google Authenticator / Authy ou código por e-mail) e marque dispositivos de confiança por 30 dias.
           </p>
-          <div id="twofaOffControls" style="display:flex;gap:8px;flex-wrap:wrap;">
+          <div id="twofaOffControls" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <input id="twofaSetupPwInput" type="password" autocomplete="current-password" placeholder="Senha atual para ativar 2FA" style="width:230px;margin:0;" />
             <button type="button" class="green small" style="margin:0;width:auto;" onclick="beginTotp2faSetup()">📱 Ativar via App Autenticador (TOTP)</button>
             <button type="button" class="secondary small" style="margin:0;width:auto;" onclick="enableEmail2fa()">✉️ Ativar via Código no E-mail</button>
           </div>
@@ -961,6 +963,10 @@
             </div>
           </div>
           <div id="twofaCardMsg" class="muted" style="margin-top:8px;font-size:0.84rem;"></div>
+          <div id="googleLinkRow" class="hidden" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span id="googleLinkStatusText" class="muted" style="font-size:0.82rem;">Login com Google: não vinculado</span>
+            <a id="googleLinkActionBtn" href="/api/auth/google/start?role=driver_link&amp;next=/meu-painel" class="btn secondary small" style="width:auto;margin:0;">🔑 Vincular conta Google</a>
+          </div>
         </section>
 
         <section class="card hidden" id="passwordCard">
@@ -1333,6 +1339,8 @@
           loadDriverVehicleCatalogOnce(data.vehicle?.features || []);
           renderAvatarAndPrivacy(data);
           renderTwoFactorSection(data.twoFactor, data.trustedDevices || []);
+          renderDriverPushButtonState(data.pushSubscriptionsCount || 0);
+          renderGoogleLinkStatus(Boolean(data.hasGoogleLinked));
           if (data.vehicle && !isUserEditingInside("vehicleCard")) {
             document.getElementById("meVehicleModel").value = data.vehicle.model || "";
             const yrEl = document.getElementById("meVehicleYear");
@@ -3123,9 +3131,46 @@
         return output;
       }
 
+      let driverGoogleOAuthEnabled = false;
+
+      function driverUint8Equals(a, b) {
+        if (!a || !b || a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) {
+          if (a[i] !== b[i]) return false;
+        }
+        return true;
+      }
+
+      function renderDriverPushButtonState(count) {
+        const btn = document.getElementById("driverWebPushBtn");
+        const offBtn = document.getElementById("driverWebPushOffBtn");
+        const n = Number(count || 0);
+        if (btn) {
+          btn.textContent = n > 0 ? `🔔 Push Ativo (${n})` : "🔔 Push (Aba Fechada)";
+        }
+        if (offBtn) {
+          offBtn.classList.toggle("hidden", n <= 0);
+        }
+      }
+
+      function renderGoogleLinkStatus(linked) {
+        const row = document.getElementById("googleLinkRow");
+        const txt = document.getElementById("googleLinkStatusText");
+        const btn = document.getElementById("googleLinkActionBtn");
+        if (!row) return;
+        row.classList.toggle("hidden", !driverGoogleOAuthEnabled);
+        if (txt) {
+          txt.textContent = linked
+            ? "🔑 Login com Google vinculado a esta conta."
+            : "Login com Google ainda não vinculado (vincule explicitamente estando logado).";
+        }
+        if (btn) {
+          btn.classList.toggle("hidden", linked);
+        }
+      }
+
       async function enableDriverWebPush() {
         const msg = document.getElementById("driverPushStatusMsg");
-        const btn = document.getElementById("driverWebPushBtn");
         if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
           if (msg) msg.innerHTML = `<span class="err">Navegador sem suporte a Web Push em segundo plano.</span>`;
           return;
@@ -3139,13 +3184,23 @@
           }
           const keyRes = await fetch("/api/public/push/vapid-key");
           const keyData = await keyRes.json();
+          const expectedKey = urlBase64ToUint8Array(keyData.publicKey);
           const reg = await navigator.serviceWorker.register("/sw.js");
           await navigator.serviceWorker.ready;
           let sub = await reg.pushManager.getSubscription();
+          if (sub) {
+            const currentKey = sub.options?.applicationServerKey
+              ? new Uint8Array(sub.options.applicationServerKey)
+              : null;
+            if (!currentKey || !driverUint8Equals(currentKey, expectedKey)) {
+              await sub.unsubscribe().catch(() => {});
+              sub = null;
+            }
+          }
           if (!sub) {
             sub = await reg.pushManager.subscribe({
               userVisibleOnly: true,
-              applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
+              applicationServerKey: expectedKey,
             });
           }
           const saveRes = await fetch("/api/me/push/subscribe", {
@@ -3154,16 +3209,44 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ subscription: sub.toJSON() }),
           });
-          const saveData = await saveRes.json();
+          const saveData = await saveRes.json().catch(() => ({}));
           if (!saveRes.ok) {
             if (msg) msg.innerHTML = `<span class="err">${escapeHtml(saveData.error || "Erro ao salvar Push.")}</span>`;
             return;
           }
-          if (btn) btn.textContent = `🔔 Push Ativo (${saveData.pushSubscriptionsCount || 1})`;
+          renderDriverPushButtonState(saveData.pushSubscriptionsCount || 1);
           if (msg) msg.innerHTML = `<span class="ok">Notificações Push ativas! Você receberá alertas de corridas e chat mesmo com a aba fechada.</span>`;
           playDriverMsnSound(false);
         } catch (err) {
           if (msg) msg.innerHTML = `<span class="err">${escapeHtml(err instanceof Error ? err.message : "Erro ao ativar Push.")}</span>`;
+        }
+      }
+
+      async function disableDriverWebPush() {
+        const msg = document.getElementById("driverPushStatusMsg");
+        try {
+          let endpoint = "";
+          if ("serviceWorker" in navigator) {
+            const reg = await navigator.serviceWorker.getRegistration("/sw.js").catch(() => null);
+            const sub = reg ? await reg.pushManager.getSubscription().catch(() => null) : null;
+            if (sub) {
+              endpoint = sub.endpoint || "";
+              await sub.unsubscribe().catch(() => {});
+            }
+          }
+          const res = await fetch("/api/me/push/unsubscribe", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(endpoint ? { endpoint } : {}),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok) {
+            renderDriverPushButtonState(data.pushSubscriptionsCount || 0);
+            if (msg) msg.innerHTML = `<span class="ok">Notificações Push desativadas neste navegador.</span>`;
+          }
+        } catch {
+          if (msg) msg.innerHTML = `<span class="err">Erro ao desativar Push.</span>`;
         }
       }
 
@@ -3360,8 +3443,26 @@
         if (driverGpsWatchId !== null || driverIsOnline) {
           await stopDriverLiveGps();
         }
+        let pushEndpoint = "";
+        try {
+          if ("serviceWorker" in navigator) {
+            const reg = await navigator.serviceWorker.getRegistration("/sw.js").catch(() => null);
+            const sub = reg ? await reg.pushManager.getSubscription().catch(() => null) : null;
+            if (sub) {
+              pushEndpoint = sub.endpoint || "";
+              await sub.unsubscribe().catch(() => {});
+            }
+          }
+        } catch {
+          // ignore
+        }
         if (authMode === "cookie") {
-          await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+          await fetch("/api/auth/logout", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(pushEndpoint ? { pushEndpoint } : {}),
+          }).catch(() => {});
         }
         try {
           localStorage.removeItem("openride_last_driver_v1");
@@ -3509,14 +3610,19 @@
 
       async function beginTotp2faSetup() {
         const msg = document.getElementById("twofaCardMsg");
+        const currentPassword = document.getElementById("twofaSetupPwInput")?.value || "";
+        if (!currentPassword) {
+          msg.innerHTML = `<span class="err">Informe sua senha atual no campo acima para iniciar o 2FA.</span>`;
+          return;
+        }
         msg.textContent = "Gerando segredo TOTP e QR Code...";
         const res = await fetch("/api/me/2fa/setup", {
           method: "POST",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ method: "totp" }),
+          body: JSON.stringify({ method: "totp", currentPassword }),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Erro ao iniciar 2FA.")}</span>`;
           return;
@@ -3531,13 +3637,18 @@
       async function confirmTotp2faSetup() {
         const msg = document.getElementById("twofaCardMsg");
         const code = document.getElementById("twofaVerifySetupInput").value.trim();
+        const currentPassword = document.getElementById("twofaSetupPwInput")?.value || "";
+        if (!currentPassword) {
+          msg.innerHTML = `<span class="err">Informe sua senha atual para confirmar a ativação do 2FA.</span>`;
+          return;
+        }
         const res = await fetch("/api/me/2fa/confirm-totp", {
           method: "POST",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ secretBase32: pendingTotpSecret, code }),
+          body: JSON.stringify({ code, currentPassword }),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Código inválido.")}</span>`;
           return;
@@ -3545,6 +3656,7 @@
         pendingTotpSecret = null;
         document.getElementById("twofaTotpSetupBox").classList.add("hidden");
         document.getElementById("twofaVerifySetupInput").value = "";
+        if (document.getElementById("twofaSetupPwInput")) document.getElementById("twofaSetupPwInput").value = "";
         if (Array.isArray(data.recoveryCodes)) {
           document.getElementById("twofaRecoveryCodesList").textContent = data.recoveryCodes.join("   ");
           document.getElementById("twofaRecoveryBox").classList.remove("hidden");
@@ -3556,17 +3668,23 @@
 
       async function enableEmail2fa() {
         const msg = document.getElementById("twofaCardMsg");
+        const currentPassword = document.getElementById("twofaSetupPwInput")?.value || "";
+        if (!currentPassword) {
+          msg.innerHTML = `<span class="err">Informe sua senha atual no campo acima para ativar o 2FA por e-mail.</span>`;
+          return;
+        }
         const res = await fetch("/api/me/2fa/setup", {
           method: "POST",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ method: "email" }),
+          body: JSON.stringify({ method: "email", currentPassword }),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível ativar 2FA por e-mail.")}</span>`;
           return;
         }
+        if (document.getElementById("twofaSetupPwInput")) document.getElementById("twofaSetupPwInput").value = "";
         if (Array.isArray(data.recoveryCodes)) {
           document.getElementById("twofaRecoveryCodesList").textContent = data.recoveryCodes.join("   ");
           document.getElementById("twofaRecoveryBox").classList.remove("hidden");
@@ -4231,12 +4349,18 @@
         fetch("/api/public/config")
           .then((r) => (r.ok ? r.json() : null))
           .then((cfg) => {
+            driverGoogleOAuthEnabled = Boolean(cfg?.googleOAuthEnabled);
             const gBtn = document.getElementById("driverGoogleLoginBtn");
-            if (gBtn && cfg?.googleOAuthEnabled) gBtn.classList.remove("hidden");
+            if (gBtn && driverGoogleOAuthEnabled) gBtn.classList.remove("hidden");
           })
           .catch(() => {});
 
         const qs = new URLSearchParams(location.search);
+        const twoFactorChallengeParam = qs.get("twoFactorChallenge");
+        const twoFactorMethodParam = qs.get("twoFactorMethod");
+        const googleLinkRequired = qs.get("googleLinkRequired");
+        const googleLinked = qs.get("googleLinked");
+        const oauthError = qs.get("oauthError");
         const resetToken = qs.get("resetToken");
         if (resetToken) {
           const wrap = document.getElementById("resetPasswordWrap");
@@ -4261,6 +4385,10 @@
           if (meRes.ok && me.authenticated) {
             authMode = "cookie";
             await loadDashboard();
+            if (googleLinked === "1") {
+              if (window.openrideToast) window.openrideToast("Conta Google vinculada com sucesso!", "success");
+              history.replaceState({}, "", location.pathname + location.hash);
+            }
             if (rawHash === "privacyRightsCard") {
               setTimeout(() => {
                 const target = document.getElementById("privacyRightsCard");
@@ -4275,6 +4403,23 @@
             return;
           }
           showLoggedOut(me.mode || "real");
+          if (twoFactorChallengeParam) {
+            pendingTwoFaChallengeId = twoFactorChallengeParam;
+            document.getElementById("loginForm").classList.add("hidden");
+            document.getElementById("twofaLoginForm").classList.remove("hidden");
+            document.getElementById("twofaPromptMsg").textContent =
+              twoFactorMethodParam === "email"
+                ? "Login Google confirmado. Digite o código de 6 dígitos enviado para o seu e-mail (ou código de recuperação)."
+                : "Login Google confirmado. Digite o código de 6 dígitos do seu app autenticador (TOTP).";
+            document.getElementById("twofaCodeInput").focus();
+            history.replaceState({}, "", location.pathname);
+          } else if (googleLinkRequired === "1") {
+            document.getElementById("authMsg").innerHTML = `<span class="err">Já existe conta com este e-mail. Por segurança, faça login com senha e clique em "Vincular conta Google" na aba Conta.</span>`;
+            history.replaceState({}, "", location.pathname);
+          } else if (oauthError) {
+            document.getElementById("authMsg").innerHTML = `<span class="err">Falha no login Google (${escapeHtml(oauthError)}). Tente novamente.</span>`;
+            history.replaceState({}, "", location.pathname);
+          }
         } catch {
           // Offline resilience: allow opening Local-First Wallet from IndexedDB if driver logged in previously on this device!
           let cached = null;

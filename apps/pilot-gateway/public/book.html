@@ -254,7 +254,11 @@
             <strong id="paxAccountName" style="margin-left:6px;"></strong>
             <span class="muted" id="paxAccountStats" style="font-size:0.82rem;margin-left:6px;"></span>
           </div>
-          <button type="button" class="secondary small" style="width:auto;margin:0;" onclick="passengerLogout()">Sair</button>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <a href="/api/passenger/privacy/export?download=1" class="btn secondary small" style="width:auto;margin:0;">Exportar (LGPD)</a>
+            <button type="button" class="danger small" style="width:auto;margin:0;" onclick="deletePassengerAccountUi()">Excluir Conta</button>
+            <button type="button" class="secondary small" style="width:auto;margin:0;" onclick="passengerLogout()">Sair</button>
+          </div>
         </div>
         <details id="paxAuthDetails">
           <summary style="cursor:pointer;font-weight:700;font-size:0.9rem;">
@@ -2340,6 +2344,14 @@
         return output;
       }
 
+      function paxUint8Equals(a, b) {
+        if (!a || !b || a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) {
+          if (a[i] !== b[i]) return false;
+        }
+        return true;
+      }
+
       async function enablePassengerBookingPush() {
         const msg = document.getElementById("paxPushMsg");
         const btn = document.getElementById("paxPushBtn");
@@ -2357,13 +2369,23 @@
           }
           const keyRes = await fetch("/api/public/push/vapid-key");
           const keyData = await keyRes.json();
+          const expectedKey = paxUrlBase64ToUint8Array(keyData.publicKey);
           const reg = await navigator.serviceWorker.register("/sw.js");
           await navigator.serviceWorker.ready;
           let sub = await reg.pushManager.getSubscription();
+          if (sub) {
+            const currentKey = sub.options?.applicationServerKey
+              ? new Uint8Array(sub.options.applicationServerKey)
+              : null;
+            if (!currentKey || !paxUint8Equals(currentKey, expectedKey)) {
+              await sub.unsubscribe().catch(() => {});
+              sub = null;
+            }
+          }
           if (!sub) {
             sub = await reg.pushManager.subscribe({
               userVisibleOnly: true,
-              applicationServerKey: paxUrlBase64ToUint8Array(keyData.publicKey),
+              applicationServerKey: expectedKey,
             });
           }
           const saveRes = await fetch(
@@ -2633,6 +2655,27 @@
         loggedInPassenger = null;
         await refreshPassengerAuthState();
         if (window.openrideToast) window.openrideToast("Sessão encerrada.", "success");
+      }
+
+      async function deletePassengerAccountUi() {
+        if (!confirm("Deseja realmente excluir permanentemente sua conta de passageiro (LGPD Art. 18)? Seus pedidos em aberto serão cancelados e seus contatos/chat purgados.")) {
+          return;
+        }
+        const pw = prompt("Se sua conta usa senha, informe sua senha atual (deixe em branco se entrou apenas com Google):") ?? "";
+        const res = await fetch("/api/passenger/account", {
+          method: "DELETE",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirmText: "EXCLUIR", password: pw || undefined }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (window.openrideToast) window.openrideToast(data.error || "Não foi possível excluir a conta.", "error");
+          return;
+        }
+        loggedInPassenger = null;
+        await refreshPassengerAuthState();
+        if (window.openrideToast) window.openrideToast("Conta de passageiro excluída e dados purgados (LGPD).", "success");
       }
 
       async function loadVehicleCatalogUi() {

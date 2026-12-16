@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { assertSafeAgentUrlWithDns } from "@openride/directory";
 
 export type LiveActivityCategory =
   | "status_online"
@@ -73,13 +74,82 @@ export interface VapidKeyPair {
 
 export interface LiveNotificationServiceOptions {
   vapidSubject?: string;
+  /** Optional master secret used to encrypt vapid_keys.private_key_pem at rest (AES-256-GCM) */
+  vapidEncryptionSecret?: string;
   /** Optional custom fetch for deterministic Web Push tests */
   fetchImpl?: typeof fetch;
-  /** Allow non-HTTPS localhost endpoints ONLY in automated tests */
+  /** Allow non-HTTPS / arbitrary test endpoints ONLY in automated tests */
   allowInsecureEndpointsForTests?: boolean;
+  /** Allow public non-allowlisted HTTPS Push endpoints (still DNS-SSRF checked; default false = official Push vendors only) */
+  allowAnyPublicHttpsEndpoint?: boolean;
   /** Timeout per Web Push HTTP delivery (default 6000 ms) */
   pushTimeoutMs?: number;
   now?: () => Date;
+}
+
+const MAX_DRIVER_PUSH_SUBS = 5;
+const MAX_BOOKING_PUSH_SUBS = 3;
+const MAX_PUSH_CONCURRENCY = 5;
+const MAX_WEBPUSH_PAYLOAD_BYTES = 3800;
+const VAPID_ENC_PREFIX = "enc:v1:";
+const VAPID_ENC_AAD = Buffer.from("openride:vapid_keys:1", "utf8");
+
+const OFFICIAL_PUSH_EXACT_HOSTS = new Set([
+  "fcm.googleapis.com",
+  "android.googleapis.com",
+  "jmt17.google.com",
+  "updates.push.services.mozilla.com",
+  "web.push.apple.com",
+]);
+
+const OFFICIAL_PUSH_SUFFIXES = [
+  ".push.services.mozilla.com",
+  ".push.apple.com",
+  ".notify.windows.com",
+  ".push.samsungosp.com",
+  ".webpush.opera.com",
+  ".push.yandex.ru",
+];
+
+function isOfficialPushVendorHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/\.+$/, "");
+  if (OFFICIAL_PUSH_EXACT_HOSTS.has(h)) return true;
+  return OFFICIAL_PUSH_SUFFIXES.some((suffix) => h.endsWith(suffix) && h.length > suffix.length);
+}
+
+function deriveVapidAesKey(secret: string): Buffer {
+  return Buffer.from(
+    crypto.hkdfSync("sha256", Buffer.from(secret, "utf8"), Buffer.alloc(0), "openride:vapid-at-rest:v1", 32),
+  );
+}
+
+function encryptVapidPrivateKey(pem: string, key: Buffer): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(VAPID_ENC_AAD);
+  const ciphertext = Buffer.concat([cipher.update(pem, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${VAPID_ENC_PREFIX}${iv.toString("hex")}:${tag.toString("hex")}:${ciphertext.toString("hex")}`;
+}
+
+function decryptVapidPrivateKey(stored: string, key?: Buffer): string {
+  if (!stored.startsWith(VAPID_ENC_PREFIX)) {
+    return stored;
+  }
+  if (!key) {
+    throw new Error("Chave de descriptografia VAPID ausente.");
+  }
+  const parts = stored.slice(VAPID_ENC_PREFIX.length).split(":");
+  if (parts.length !== 3) {
+    throw new Error("Formato inválido de chave VAPID cifrada.");
+  }
+  const iv = Buffer.from(parts[0]!, "hex");
+  const tag = Buffer.from(parts[1]!, "hex");
+  const ciphertext = Buffer.from(parts[2]!, "hex");
+  const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+  decipher.setAAD(VAPID_ENC_AAD);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
 }
 
 function toBase64Url(buf: Buffer | Uint8Array): string {
@@ -93,12 +163,30 @@ function fromBase64Url(str: string): Buffer {
 function extractUncompressedP256PublicKeyFromSpki(publicKeyPem: string): Buffer {
   const keyObj = crypto.createPublicKey(publicKeyPem);
   const der = keyObj.export({ type: "spki", format: "der" }) as Buffer;
-  // Standard P-256 SPKI DER ends with the 65-byte uncompressed EC point (0x04 || X(32) || Y(32))
   const raw65 = der.subarray(der.length - 65);
   if (raw65.length !== 65 || raw65[0] !== 0x04) {
     throw new Error("Invalid P-256 uncompressed public key");
   }
   return Buffer.from(raw65);
+}
+
+function validateP256SubscriptionKeys(p256dh: string, auth: string): void {
+  const p256Buf = fromBase64Url(p256dh);
+  const authBuf = fromBase64Url(auth);
+  if (p256Buf.length !== 65 || p256Buf[0] !== 0x04) {
+    throw new Error("Chave p256dh da inscrição Web Push é inválida.");
+  }
+  if (authBuf.length !== 16) {
+    throw new Error("Chave auth da inscrição Web Push é inválida.");
+  }
+  // Cryptographically verify that p256dh is a valid point on prime256v1 (prevents silent runtime failure)
+  try {
+    const checkEcdh = crypto.createECDH("prime256v1");
+    checkEcdh.generateKeys();
+    checkEcdh.computeSecret(p256Buf);
+  } catch {
+    throw new Error("Chave p256dh fora da curva P-256.");
+  }
 }
 
 /**
@@ -154,6 +242,34 @@ export function buildVapidAuthorizationHeader(input: {
   };
 }
 
+function truncateUtf8ByCodePoints(text: string, maxChars: number): string {
+  const chars = [...text];
+  return chars.length <= maxChars ? text : `${chars.slice(0, Math.max(0, maxChars - 1)).join("")}…`;
+}
+
+function serializeWebPushPayloadSafe(payload: WebPushPayload): string {
+  let current: WebPushPayload = { ...payload };
+  let serialized = JSON.stringify(current);
+  if (Buffer.byteLength(serialized, "utf8") <= MAX_WEBPUSH_PAYLOAD_BYTES) {
+    return serialized;
+  }
+  current = {
+    ...current,
+    title: truncateUtf8ByCodePoints(current.title, 100),
+    body: truncateUtf8ByCodePoints(current.body, 320),
+  };
+  serialized = JSON.stringify(current);
+  if (Buffer.byteLength(serialized, "utf8") <= MAX_WEBPUSH_PAYLOAD_BYTES) {
+    return serialized;
+  }
+  return JSON.stringify({
+    title: truncateUtf8ByCodePoints(current.title, 80),
+    body: truncateUtf8ByCodePoints(current.body, 140),
+    url: current.url ?? "/",
+    nudge: Boolean(current.nudge),
+  });
+}
+
 /**
  * Encrypts a UTF-8 Web Push payload strictly according to RFC 8291 (aes128gcm) + RFC 8188.
  * Zero external dependencies — uses native Node 22 crypto (ECDH prime256v1 + HKDF-SHA256 + AES-128-GCM).
@@ -172,6 +288,11 @@ export function encryptWebPushPayloadAes128Gcm(input: {
   }
   if (authSecret.length !== 16) {
     throw new Error("Segredo auth inválido na inscrição Web Push.");
+  }
+
+  const payloadBuf = Buffer.from(input.payloadText, "utf8");
+  if (payloadBuf.length > MAX_WEBPUSH_PAYLOAD_BYTES) {
+    throw new Error(`Payload Web Push excede o limite seguro de ${MAX_WEBPUSH_PAYLOAD_BYTES} bytes.`);
   }
 
   // Ephemeral application server ECDH keypair
@@ -193,11 +314,6 @@ export function encryptWebPushPayloadAes128Gcm(input: {
     crypto.hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: nonce\0", "utf8"), 12),
   );
 
-  // Ensure single-record framing <= 4096 bytes (leaving plenty of margin for delimiter + 16-byte GCM tag)
-  let payloadBuf = Buffer.from(input.payloadText, "utf8");
-  if (payloadBuf.length > 3800) {
-    payloadBuf = payloadBuf.subarray(0, 3800);
-  }
   // RFC 8188 final-record padding delimiter 0x02
   const plaintext = Buffer.concat([payloadBuf, Buffer.from([0x02])]);
 
@@ -215,35 +331,62 @@ export function encryptWebPushPayloadAes128Gcm(input: {
   return Buffer.concat([header, encrypted, authTag]);
 }
 
-function isSafeWebPushEndpoint(rawUrl: string, allowInsecureForTests: boolean): URL {
+/**
+ * Hardened SSRF-safe validation for Web Push subscription endpoints.
+ * In production:
+ * - HTTPS only, default port 443, zero embedded credentials
+ * - Rejects single-label hostnames (Docker internal names like `evolution-api`, `caddy`)
+ * - Enforces official W3C Push vendor host allowlist by default
+ * - Resolves DNS (`assertSafeAgentUrlWithDns`) rejecting loopback, RFC1918, CGNAT, link-local,
+ *   IPv6 `[::1]`/`fe80::`/`fc00::`/`::ffff:127.0.0.1`, and cloud metadata `169.254.169.254`.
+ */
+export async function assertSafeWebPushEndpoint(
+  rawUrl: string,
+  options: { allowInsecureForTests?: boolean; allowAnyPublicHttps?: boolean } = {},
+): Promise<URL> {
+  if (typeof rawUrl !== "string" || rawUrl.trim().length < 10 || rawUrl.length > 2048) {
+    throw new Error("Endpoint Web Push inválido.");
+  }
   let parsed: URL;
   try {
-    parsed = new URL(rawUrl);
+    parsed = new URL(rawUrl.trim());
   } catch {
     throw new Error("Endpoint Web Push inválido.");
   }
-  if (parsed.protocol !== "https:" && !allowInsecureForTests) {
-    throw new Error("Endpoint Web Push deve usar HTTPS.");
+  if (parsed.username || parsed.password) {
+    throw new Error("Endpoint Web Push não pode conter credenciais na URL.");
   }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new Error("Protocolo de endpoint Web Push não permitido.");
   }
-  const host = parsed.hostname.toLowerCase();
-  if (!allowInsecureForTests) {
-    if (
-      host === "localhost" ||
-      host === "127.0.0.1" ||
-      host === "::1" ||
-      host.startsWith("10.") ||
-      host.startsWith("192.168.") ||
-      host.startsWith("169.254.") ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
-      host.endsWith(".local") ||
-      host.endsWith(".internal")
-    ) {
-      throw new Error("Endpoint Web Push privado/local bloqueado por segurança.");
-    }
+
+  if (options.allowInsecureForTests) {
+    return parsed;
   }
+
+  if (parsed.protocol !== "https:") {
+    throw new Error("Endpoint Web Push deve usar HTTPS.");
+  }
+  if (parsed.port !== "" && parsed.port !== "443") {
+    throw new Error("Endpoint Web Push deve usar a porta padrão HTTPS (443).");
+  }
+  const cleanHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (!cleanHost || !cleanHost.includes(".")) {
+    throw new Error("Hostname de endpoint Web Push interno/inválido bloqueado por segurança.");
+  }
+
+  if (!options.allowAnyPublicHttps && !isOfficialPushVendorHost(cleanHost)) {
+    throw new Error(
+      "Serviço de Web Push não reconhecido. Use um navegador compatível (Chrome/FCM, Firefox, Safari/Apple, Edge/Windows, Samsung ou Opera).",
+    );
+  }
+
+  try {
+    await assertSafeAgentUrlWithDns(parsed.toString(), { allowLoopback: false });
+  } catch {
+    throw new Error("Endpoint Web Push privado/local bloqueado por proteção anti-SSRF.");
+  }
+
   return parsed;
 }
 
@@ -257,8 +400,10 @@ export type LiveFeedListener = (record: LiveActivityLogRecord) => void;
 export class LiveNotificationService {
   private readonly db: DatabaseSync;
   private readonly vapid: VapidKeyPair;
+  private readonly vapidAesKey?: Buffer;
   private readonly fetchImpl: typeof fetch;
   private readonly allowInsecureForTests: boolean;
+  private readonly allowAnyPublicHttps: boolean;
   private readonly pushTimeoutMs: number;
   private readonly nowFn: () => Date;
   private readonly listeners = new Map<string, Set<LiveFeedListener>>();
@@ -267,8 +412,12 @@ export class LiveNotificationService {
   constructor(dbPath: string, options: LiveNotificationServiceOptions = {}) {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.allowInsecureForTests = Boolean(options.allowInsecureEndpointsForTests);
+    this.allowAnyPublicHttps = Boolean(options.allowAnyPublicHttpsEndpoint);
     this.pushTimeoutMs = options.pushTimeoutMs ?? 6000;
     this.nowFn = options.now ?? (() => new Date());
+    this.vapidAesKey = options.vapidEncryptionSecret
+      ? deriveVapidAesKey(options.vapidEncryptionSecret)
+      : undefined;
 
     if (dbPath !== ":memory:") {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -298,12 +447,13 @@ export class LiveNotificationService {
         sub_id TEXT PRIMARY KEY,
         owner_type TEXT NOT NULL CHECK (owner_type IN ('driver', 'passenger_booking')),
         owner_id TEXT NOT NULL,
-        endpoint TEXT NOT NULL UNIQUE,
+        endpoint TEXT NOT NULL,
         p256dh TEXT NOT NULL,
         auth TEXT NOT NULL,
         user_agent TEXT,
         created_at_iso TEXT NOT NULL,
-        updated_at_iso TEXT NOT NULL
+        updated_at_iso TEXT NOT NULL,
+        UNIQUE (owner_type, owner_id, endpoint)
       );
       CREATE INDEX IF NOT EXISTS idx_push_subs_owner
         ON push_subscriptions (owner_type, owner_id);
@@ -325,9 +475,47 @@ export class LiveNotificationService {
       CREATE INDEX IF NOT EXISTS idx_activity_feed_owner_time
         ON activity_feed_logs (owner_type, owner_id, created_at_iso DESC);
     `);
+
+    // Migrate legacy global UNIQUE(endpoint) -> UNIQUE(owner_type, owner_id, endpoint)
+    // Prevents cross-owner clobbering when same browser tests /meu-painel and /book
+    const subTableSql = this.db
+      .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'push_subscriptions'`)
+      .get() as { sql?: string } | undefined;
+    if (subTableSql?.sql && !subTableSql.sql.includes("UNIQUE (owner_type, owner_id, endpoint)")) {
+      this.db.exec("BEGIN IMMEDIATE;");
+      try {
+        this.db.exec(`
+          DROP TABLE IF EXISTS push_subscriptions_v2;
+          CREATE TABLE push_subscriptions_v2 (
+            sub_id TEXT PRIMARY KEY,
+            owner_type TEXT NOT NULL CHECK (owner_type IN ('driver', 'passenger_booking')),
+            owner_id TEXT NOT NULL,
+            endpoint TEXT NOT NULL,
+            p256dh TEXT NOT NULL,
+            auth TEXT NOT NULL,
+            user_agent TEXT,
+            created_at_iso TEXT NOT NULL,
+            updated_at_iso TEXT NOT NULL,
+            UNIQUE (owner_type, owner_id, endpoint)
+          );
+          INSERT OR IGNORE INTO push_subscriptions_v2
+            (sub_id, owner_type, owner_id, endpoint, p256dh, auth, user_agent, created_at_iso, updated_at_iso)
+          SELECT sub_id, owner_type, owner_id, endpoint, p256dh, auth, user_agent, created_at_iso, updated_at_iso
+          FROM push_subscriptions;
+          DROP TABLE push_subscriptions;
+          ALTER TABLE push_subscriptions_v2 RENAME TO push_subscriptions;
+          CREATE INDEX IF NOT EXISTS idx_push_subs_owner
+            ON push_subscriptions (owner_type, owner_id);
+        `);
+        this.db.exec("COMMIT;");
+      } catch (err) {
+        this.db.exec("ROLLBACK;");
+        throw err;
+      }
+    }
   }
 
-  private loadOrCreateVapidKeys(defaultSubject: string): VapidKeyPair {
+  private loadOrCreateVapidKeys(desiredSubject: string): VapidKeyPair {
     const existing = this.db
       .prepare(`SELECT public_key_b64url, private_key_pem, subject FROM vapid_keys WHERE id = 1`)
       .get() as
@@ -335,14 +523,31 @@ export class LiveNotificationService {
       | undefined;
 
     if (existing) {
+      const plainPem = decryptVapidPrivateKey(existing.private_key_pem, this.vapidAesKey);
+      const effectiveSubject = desiredSubject || existing.subject;
+      const needsEncrypt = Boolean(this.vapidAesKey && !existing.private_key_pem.startsWith(VAPID_ENC_PREFIX));
+      const needsSubjectUpdate = effectiveSubject !== existing.subject;
+
+      if (needsEncrypt || needsSubjectUpdate) {
+        const storedPem = this.vapidAesKey
+          ? encryptVapidPrivateKey(plainPem, this.vapidAesKey)
+          : existing.private_key_pem;
+        this.db
+          .prepare(`UPDATE vapid_keys SET private_key_pem = ?, subject = ? WHERE id = 1`)
+          .run(storedPem, effectiveSubject);
+      }
+
       return {
         publicKeyB64Url: existing.public_key_b64url,
-        privateKeyPem: existing.private_key_pem,
-        subject: existing.subject,
+        privateKeyPem: plainPem,
+        subject: effectiveSubject,
       };
     }
 
-    const generated = generateVapidKeyPair(defaultSubject);
+    const generated = generateVapidKeyPair(desiredSubject);
+    const storedPem = this.vapidAesKey
+      ? encryptVapidPrivateKey(generated.privateKeyPem, this.vapidAesKey)
+      : generated.privateKeyPem;
     this.db
       .prepare(
         `INSERT INTO vapid_keys (id, public_key_b64url, private_key_pem, subject, created_at_iso)
@@ -350,7 +555,7 @@ export class LiveNotificationService {
       )
       .run(
         generated.publicKeyB64Url,
-        generated.privateKeyPem,
+        storedPem,
         generated.subject,
         this.nowFn().toISOString(),
       );
@@ -381,56 +586,74 @@ export class LiveNotificationService {
     };
   }
 
-  savePushSubscription(input: {
+  async savePushSubscription(input: {
     ownerType: LiveOwnerType;
     ownerId: string;
     subscription: WebPushSubscriptionInput;
     userAgent?: string;
-  }): StoredPushSubscription {
-    const endpointUrl = isSafeWebPushEndpoint(input.subscription.endpoint, this.allowInsecureForTests);
+  }): Promise<StoredPushSubscription> {
+    const endpointUrl = await assertSafeWebPushEndpoint(input.subscription.endpoint, {
+      allowInsecureForTests: this.allowInsecureForTests,
+      allowAnyPublicHttps: this.allowAnyPublicHttps,
+    });
     const p256dh = String(input.subscription.keys?.p256dh ?? "").trim();
     const auth = String(input.subscription.keys?.auth ?? "").trim();
-    const p256Buf = fromBase64Url(p256dh);
-    const authBuf = fromBase64Url(auth);
-    if (p256Buf.length !== 65 || p256Buf[0] !== 0x04) {
-      throw new Error("Chave p256dh da inscrição Web Push é inválida.");
-    }
-    if (authBuf.length !== 16) {
-      throw new Error("Chave auth da inscrição Web Push é inválida.");
-    }
+    validateP256SubscriptionKeys(p256dh, auth);
 
     const nowIso = this.nowFn().toISOString();
     const subId = `psub_${crypto.randomBytes(10).toString("hex")}`;
     const cleanUa = input.userAgent ? input.userAgent.slice(0, 180) : null;
+    const maxSubs = input.ownerType === "driver" ? MAX_DRIVER_PUSH_SUBS : MAX_BOOKING_PUSH_SUBS;
 
-    this.db
-      .prepare(
-        `INSERT INTO push_subscriptions (
-          sub_id, owner_type, owner_id, endpoint, p256dh, auth, user_agent, created_at_iso, updated_at_iso
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(endpoint) DO UPDATE SET
-          owner_type = excluded.owner_type,
-          owner_id = excluded.owner_id,
-          p256dh = excluded.p256dh,
-          auth = excluded.auth,
-          user_agent = excluded.user_agent,
-          updated_at_iso = excluded.updated_at_iso`,
-      )
-      .run(
-        subId,
-        input.ownerType,
-        input.ownerId,
-        endpointUrl.toString(),
-        p256dh,
-        auth,
-        cleanUa,
-        nowIso,
-        nowIso,
-      );
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO push_subscriptions (
+            sub_id, owner_type, owner_id, endpoint, p256dh, auth, user_agent, created_at_iso, updated_at_iso
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(owner_type, owner_id, endpoint) DO UPDATE SET
+            p256dh = excluded.p256dh,
+            auth = excluded.auth,
+            user_agent = excluded.user_agent,
+            updated_at_iso = excluded.updated_at_iso`,
+        )
+        .run(
+          subId,
+          input.ownerType,
+          input.ownerId,
+          endpointUrl.toString(),
+          p256dh,
+          auth,
+          cleanUa,
+          nowIso,
+          nowIso,
+        );
+
+      // Prune oldest subscriptions beyond per-owner cap to prevent outbound amplification
+      this.db
+        .prepare(
+          `DELETE FROM push_subscriptions
+           WHERE owner_type = ? AND owner_id = ?
+             AND sub_id NOT IN (
+               SELECT sub_id FROM push_subscriptions
+               WHERE owner_type = ? AND owner_id = ?
+               ORDER BY updated_at_iso DESC, rowid DESC
+               LIMIT ?
+             )`,
+        )
+        .run(input.ownerType, input.ownerId, input.ownerType, input.ownerId, maxSubs);
+      this.db.exec("COMMIT;");
+    } catch (err) {
+      this.db.exec("ROLLBACK;");
+      throw err;
+    }
 
     const row = this.db
-      .prepare(`SELECT * FROM push_subscriptions WHERE endpoint = ?`)
-      .get(endpointUrl.toString()) as {
+      .prepare(
+        `SELECT * FROM push_subscriptions WHERE owner_type = ? AND owner_id = ? AND endpoint = ?`,
+      )
+      .get(input.ownerType, input.ownerId, endpointUrl.toString()) as {
       sub_id: string;
       owner_type: LiveOwnerType;
       owner_id: string;
@@ -674,11 +897,19 @@ export class LiveNotificationService {
       createdAtIso: record.createdAtIso,
     };
 
-    const results = await Promise.all(
-      subs.map((sub) => this.sendEncryptedWebPush(sub, pushPayload)),
-    );
-    const pushSent = results.filter((r) => r.ok).length;
-    const pushFailed = results.length - pushSent;
+    // Bounded concurrency chunks (prevents outbound fan-out / CPU spikes)
+    let pushSent = 0;
+    let pushFailed = 0;
+    for (let i = 0; i < subs.length; i += MAX_PUSH_CONCURRENCY) {
+      const batch = subs.slice(i, i + MAX_PUSH_CONCURRENCY);
+      const results = await Promise.all(
+        batch.map((sub) => this.sendEncryptedWebPush(sub, pushPayload)),
+      );
+      for (const r of results) {
+        if (r.ok) pushSent += 1;
+        else pushFailed += 1;
+      }
+    }
     return { record, pushSent, pushFailed };
   }
 
@@ -687,7 +918,10 @@ export class LiveNotificationService {
     payload: WebPushPayload,
   ): Promise<{ ok: boolean; status?: number }> {
     try {
-      const parsed = isSafeWebPushEndpoint(sub.endpoint, this.allowInsecureForTests);
+      const parsed = await assertSafeWebPushEndpoint(sub.endpoint, {
+        allowInsecureForTests: this.allowInsecureForTests,
+        allowAnyPublicHttps: this.allowAnyPublicHttps,
+      });
       const audience = `${parsed.protocol}//${parsed.host}`;
       const { authorization } = buildVapidAuthorizationHeader({
         audience,
@@ -699,11 +933,12 @@ export class LiveNotificationService {
       const encryptedBody = encryptWebPushPayloadAes128Gcm({
         userPublicKeyB64Url: sub.p256dh,
         userAuthB64Url: sub.auth,
-        payloadText: JSON.stringify(payload),
+        payloadText: serializeWebPushPayloadSafe(payload),
       });
 
       const res = await this.fetchImpl(sub.endpoint, {
         method: "POST",
+        redirect: "error",
         headers: {
           Authorization: authorization,
           "Content-Encoding": "aes128gcm",
@@ -738,6 +973,37 @@ export class LiveNotificationService {
     return {
       deletedSubs: Number(s.changes ?? 0),
       deletedLogs: Number(l.changes ?? 0),
+    };
+  }
+
+  /**
+   * Purges passenger_booking push subscriptions & logs for a specific finished/cancelled booking.
+   */
+  purgeByBooking(driverId: string, bookingId: string): { deletedSubs: number; deletedLogs: number } {
+    return this.purgeOwnerData("passenger_booking", `${driverId}:${bookingId}`);
+  }
+
+  /**
+   * Complete LGPD erasure for a driver: removes both driver records and any passenger_booking records
+   * scoped to `<driverId>:*`.
+   */
+  purgeDriverAndRelatedBookings(driverId: string): { deletedSubs: number; deletedLogs: number } {
+    const own = this.purgeOwnerData("driver", driverId);
+    const bookingPrefix = `${driverId}:%`;
+    const s2 = this.db
+      .prepare(`DELETE FROM push_subscriptions WHERE owner_type = 'passenger_booking' AND owner_id LIKE ?`)
+      .run(bookingPrefix);
+    const l2 = this.db
+      .prepare(`DELETE FROM activity_feed_logs WHERE owner_type = 'passenger_booking' AND owner_id LIKE ?`)
+      .run(bookingPrefix);
+    for (const key of [...this.listeners.keys()]) {
+      if (key.startsWith(`passenger_booking:${driverId}:`)) {
+        this.listeners.delete(key);
+      }
+    }
+    return {
+      deletedSubs: own.deletedSubs + Number(s2.changes ?? 0),
+      deletedLogs: own.deletedLogs + Number(l2.changes ?? 0),
     };
   }
 

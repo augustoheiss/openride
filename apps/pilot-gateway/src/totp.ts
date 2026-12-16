@@ -65,17 +65,19 @@ export function generateTotpCode(secretBase32: string, nowMs: number = Date.now(
 }
 
 /**
- * Verifies a 6-digit TOTP token using constant-time comparison across ±window steps (default ±1 = ±30s).
+ * Verifies a 6-digit TOTP token using constant-time comparison across ±window steps (default ±1 = ±30s)
+ * and returns the matched 30s time-step counter for RFC 6238 §5.2 anti-replay tracking.
  */
-export function verifyTotpCode(
+export function verifyTotpCodeWithStep(
   secretBase32: string,
   rawCode: string,
   nowMs: number = Date.now(),
   windowSteps = 1,
-): boolean {
+): { valid: true; matchedStep: number } | { valid: false } {
   const clean = rawCode.trim().replace(/\s+/g, "");
-  if (!/^\d{6}$/.test(clean)) return false;
+  if (!/^\d{6}$/.test(clean)) return { valid: false };
   const providedBuf = Buffer.from(clean, "utf-8");
+  const baseStep = Math.floor(nowMs / 1000 / 30);
 
   for (let delta = -windowSteps; delta <= windowSteps; delta++) {
     const candidate = generateTotpCode(secretBase32, nowMs + delta * 30_000);
@@ -84,10 +86,22 @@ export function verifyTotpCode(
       providedBuf.length === candidateBuf.length &&
       crypto.timingSafeEqual(providedBuf, candidateBuf)
     ) {
-      return true;
+      return { valid: true, matchedStep: baseStep + delta };
     }
   }
-  return false;
+  return { valid: false };
+}
+
+/**
+ * Verifies a 6-digit TOTP token using constant-time comparison across ±window steps (default ±1 = ±30s).
+ */
+export function verifyTotpCode(
+  secretBase32: string,
+  rawCode: string,
+  nowMs: number = Date.now(),
+  windowSteps = 1,
+): boolean {
+  return verifyTotpCodeWithStep(secretBase32, rawCode, nowMs, windowSteps).valid;
 }
 
 export function buildTotpOtpAuthUri(input: {
@@ -100,20 +114,27 @@ export function buildTotpOtpAuthUri(input: {
   return `otpauth://totp/${labelEnc}?secret=${encodeURIComponent(input.secretBase32)}&issuer=${issuerEnc}&algorithm=SHA1&digits=6&period=30`;
 }
 
+/**
+ * Generates 64-bit cryptographically random single-use recovery codes (16 hex chars, 4x4 groups).
+ */
 export function generateRecoveryCodes(count = 8): string[] {
   const codes: string[] = [];
   for (let i = 0; i < count; i++) {
-    const hex = crypto.randomBytes(4).toString("hex").toUpperCase();
-    codes.push(`${hex.slice(0, 4)}-${hex.slice(4, 8)}`);
+    const hex = crypto.randomBytes(8).toString("hex").toUpperCase();
+    codes.push(`${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}`);
   }
   return codes;
 }
 
-export function hashTwoFactorCode(raw: string): string {
-  return crypto
-    .createHash("sha256")
-    .update(raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, ""))
-    .digest("hex");
+/**
+ * Computes a keyed HMAC-SHA256 (preferred) or legacy SHA-256 digest of a 2FA code / recovery code.
+ */
+export function hashTwoFactorCode(raw: string, hmacKey?: Buffer): string {
+  const normalized = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (hmacKey) {
+    return crypto.createHmac("sha256", hmacKey).update(`openride:2fa:${normalized}`).digest("hex");
+  }
+  return crypto.createHash("sha256").update(normalized).digest("hex");
 }
 
 export function generateNumericEmailOtp(): string {

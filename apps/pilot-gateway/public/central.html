@@ -8,6 +8,7 @@
     <link rel="icon" href="/favicon.ico" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="stylesheet" href="/assets/openride-ui.css" />
+    <script src="/assets/openride-ui.js" defer></script>
     <style>
       body {
         margin: 0;
@@ -161,11 +162,11 @@
           <a href="/meu-painel" target="_blank" rel="noopener" class="cta-link" style="font-size:0.78rem;padding:6px 10px;">Painel Completo ↗</a>
         </div>
 
-        <div class="toolbar">
-          <button type="button" id="centralOnlineBtn" class="green small" style="width:auto;margin:0;" onclick="toggleCentralOnline()">🟢 Ficar Online</button>
-          <button type="button" id="centralPushBtn" class="secondary small" style="width:auto;margin:0;" onclick="enableCentralWebPush()">🔔 Ativar Push (Aba Fechada)</button>
-          <button type="button" id="centralSoundBtn" class="secondary small" style="width:auto;margin:0;" onclick="toggleCentralSound()">🔊 Som ON</button>
-          <button type="button" id="centralTestBtn" class="secondary small" style="width:auto;margin:0;" onclick="sendCentralTestNudge()">👋 Testar MSN</button>
+        <div id="centralToolbar" class="toolbar hidden">
+          <button type="button" id="centralOnlineBtn" class="green small" style="width:auto;margin:0;">🟢 Ficar Online</button>
+          <button type="button" id="centralPushBtn" class="secondary small" style="width:auto;margin:0;">🔔 Ativar Push (Aba Fechada)</button>
+          <button type="button" id="centralSoundBtn" class="secondary small" style="width:auto;margin:0;">🔊 Som ON</button>
+          <button type="button" id="centralTestBtn" class="secondary small" style="width:auto;margin:0;">👋 Testar MSN</button>
         </div>
         <div id="centralActionMsg" class="muted" style="font-size:0.78rem;margin-top:8px;"></div>
       </div>
@@ -207,6 +208,29 @@
           .replace(/>/g, "&gt;")
           .replace(/"/g, "&quot;")
           .replace(/'/g, "&#39;");
+      }
+
+      function sanitizeSafeUrl(raw, fallback = "/meu-painel") {
+        if (typeof raw !== "string") return fallback;
+        const trimmed = raw.trim();
+        if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\") || /[\r\n\0]/.test(trimmed)) {
+          return fallback;
+        }
+        try {
+          const u = new URL(trimmed, location.origin);
+          if (u.origin !== location.origin) return fallback;
+          return `${u.pathname}${u.search}${u.hash}`;
+        } catch {
+          return fallback;
+        }
+      }
+
+      function uint8ArrayEquals(a, b) {
+        if (!a || !b || a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) {
+          if (a[i] !== b[i]) return false;
+        }
+        return true;
       }
 
       function urlBase64ToUint8Array(base64String) {
@@ -266,11 +290,9 @@
           document.title = toggle ? alertTitle : BASE_TITLE;
           ticks += 1;
           if (ticks >= 16 || !document.hidden) {
-            if (ticks >= 16) {
-              clearInterval(titleFlashTimer);
-              titleFlashTimer = null;
-              document.title = BASE_TITLE;
-            }
+            clearInterval(titleFlashTimer);
+            titleFlashTimer = null;
+            document.title = BASE_TITLE;
           }
         }, 700);
       }
@@ -369,7 +391,7 @@
                 return `<span class="ch-tag ${cls}">${escapeHtml(chNames[c] || c)}</span>`;
               })
               .join("");
-            const actionHref = typeof rec.url === "string" && rec.url.startsWith("/") ? rec.url : "/meu-painel";
+            const actionHref = sanitizeSafeUrl(rec.url, "/meu-painel");
             return `
               <div class="log-item cat-${escapeHtml(rec.category)}">
                 <div class="log-meta">
@@ -392,10 +414,16 @@
         const msg = document.getElementById("centralActionMsg");
         if (onlineState.online) {
           msg.textContent = "Encerrando turno...";
-          const res = await fetch("/api/me/gps/offline", { method: "POST", credentials: "same-origin" });
-          if (res.ok) {
-            renderOnlineHeader({ online: false });
-            msg.textContent = "Você ficou Offline.";
+          try {
+            const res = await fetch("/api/me/gps/offline", { method: "POST", credentials: "same-origin" });
+            if (res.ok) {
+              renderOnlineHeader({ online: false });
+              msg.textContent = "Você ficou Offline.";
+            } else {
+              msg.innerHTML = `<span class="err">Não foi possível ficar Offline (HTTP ${res.status}).</span>`;
+            }
+          } catch {
+            msg.innerHTML = `<span class="err">Erro de rede ao encerrar turno.</span>`;
           }
           return;
         }
@@ -406,24 +434,28 @@
         msg.textContent = "Obtendo GPS para ficar Online...";
         navigator.geolocation.getCurrentPosition(
           async (pos) => {
-            const res = await fetch("/api/me/gps", {
-              method: "POST",
-              credentials: "same-origin",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                lat: pos.coords.latitude,
-                lng: pos.coords.longitude,
-                speedKmh: 0,
-                headingDeg: 0,
-              }),
-            });
-            const data = await res.json();
-            if (!res.ok) {
-              msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível ficar online.")}</span>`;
-              return;
+            try {
+              const res = await fetch("/api/me/gps", {
+                method: "POST",
+                credentials: "same-origin",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  lat: pos.coords.latitude,
+                  lng: pos.coords.longitude,
+                  speedKmh: 0,
+                  headingDeg: 0,
+                }),
+              });
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok) {
+                msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível ficar online.")}</span>`;
+                return;
+              }
+              renderOnlineHeader(data.onlineState || { online: true });
+              msg.innerHTML = `<span class="ok">Online! Você continua ativo mesmo se fechar esta aba.</span>`;
+            } catch {
+              msg.innerHTML = `<span class="err">Erro de rede ao enviar GPS.</span>`;
             }
-            renderOnlineHeader(data.onlineState || { online: true });
-            msg.innerHTML = `<span class="ok">Online! Você continua ativo mesmo se fechar esta aba.</span>`;
           },
           (err) => {
             msg.innerHTML = `<span class="err">Permissão de GPS indisponível (${escapeHtml(err.message || "negada")}).</span>`;
@@ -450,13 +482,23 @@
             const d = await r.json();
             vapidPublicKey = d.publicKey;
           }
+          const expectedKey = urlBase64ToUint8Array(vapidPublicKey);
           const reg = await navigator.serviceWorker.register("/sw.js");
           await navigator.serviceWorker.ready;
           let sub = await reg.pushManager.getSubscription();
+          if (sub) {
+            const currentKey = sub.options?.applicationServerKey
+              ? new Uint8Array(sub.options.applicationServerKey)
+              : null;
+            if (!currentKey || !uint8ArrayEquals(currentKey, expectedKey)) {
+              await sub.unsubscribe().catch(() => {});
+              sub = null;
+            }
+          }
           if (!sub) {
             sub = await reg.pushManager.subscribe({
               userVisibleOnly: true,
-              applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+              applicationServerKey: expectedKey,
             });
           }
           const saveRes = await fetch("/api/me/push/subscribe", {
@@ -465,7 +507,7 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ subscription: sub.toJSON() }),
           });
-          const saveData = await saveRes.json();
+          const saveData = await saveRes.json().catch(() => ({}));
           if (!saveRes.ok) {
             msg.innerHTML = `<span class="err">${escapeHtml(saveData.error || "Erro ao registrar Web Push.")}</span>`;
             return;
@@ -481,14 +523,23 @@
       async function sendCentralTestNudge() {
         const msg = document.getElementById("centralActionMsg");
         msg.textContent = "Disparando alerta de teste...";
-        const res = await fetch("/api/me/push/test", { method: "POST", credentials: "same-origin" });
-        const data = await res.json();
-        if (!res.ok) {
-          msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Falha no teste.")}</span>`;
-          return;
+        try {
+          const res = await fetch("/api/me/push/test", { method: "POST", credentials: "same-origin" });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Falha no teste.")}</span>`;
+            return;
+          }
+          msg.innerHTML = `<span class="ok">Teste enviado! (Web Push entregues: ${data.pushSent || 0})</span>`;
+        } catch {
+          msg.innerHTML = `<span class="err">Erro de rede ao disparar teste.</span>`;
         }
-        msg.innerHTML = `<span class="ok">Teste enviado! (Web Push entregues: ${data.pushSent || 0})</span>`;
       }
+
+      document.getElementById("centralOnlineBtn").addEventListener("click", () => { void toggleCentralOnline(); });
+      document.getElementById("centralPushBtn").addEventListener("click", () => { void enableCentralWebPush(); });
+      document.getElementById("centralSoundBtn").addEventListener("click", () => { toggleCentralSound(); });
+      document.getElementById("centralTestBtn").addEventListener("click", () => { void sendCentralTestNudge(); });
 
       document.getElementById("centralFilterBar").addEventListener("click", (ev) => {
         const btn = ev.target instanceof Element ? ev.target.closest("button[data-filter]") : null;
@@ -517,15 +568,36 @@
         const data = await res.json();
         vapidPublicKey = data.vapidPublicKey || null;
         allLogs = data.logs || [];
+        document.getElementById("centralToolbar").classList.remove("hidden");
         document.getElementById("centralMain").classList.remove("hidden");
         renderOnlineHeader(data.onlineState, data.pushSubscriptionsCount);
         renderFeed();
 
         feedEvt = new EventSource("/api/me/live-feed/stream");
+        let lastAuthProbeMs = 0;
+        feedEvt.onerror = async () => {
+          const nowMs = Date.now();
+          if (nowMs - lastAuthProbeMs < 5000) return;
+          lastAuthProbeMs = nowMs;
+          try {
+            const meRes = await fetch("/api/auth/me", { credentials: "same-origin" });
+            const me = await meRes.json().catch(() => ({}));
+            if (!meRes.ok || !me.authenticated) {
+              feedEvt?.close();
+              feedEvt = null;
+              document.getElementById("centralToolbar").classList.add("hidden");
+              document.getElementById("centralMain").classList.add("hidden");
+              document.getElementById("centralAuthBox").classList.remove("hidden");
+              document.getElementById("centralStatusLine").textContent = "Sessão expirada. Faça login novamente.";
+            }
+          } catch {
+            // network hiccup; EventSource retries automatically
+          }
+        };
         feedEvt.onmessage = (e) => {
           try {
             const ev = JSON.parse(e.data);
-            if (ev.onlineState) renderOnlineHeader(ev.onlineState);
+            if (ev.onlineState) renderOnlineHeader(ev.onlineState, ev.pushSubscriptionsCount);
             if (ev.type === "snapshot" && Array.isArray(ev.logs)) {
               allLogs = ev.logs;
               renderFeed();

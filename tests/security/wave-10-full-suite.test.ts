@@ -698,7 +698,7 @@ describe("Wave 10 — Discreet Profiles, Avatar EXIF Strip, Referenced/Trusted N
     const setupRes = await fetch(`${gw.url}/api/me/2fa/setup`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Cookie: drvCookie },
-      body: JSON.stringify({ method: "totp" }),
+      body: JSON.stringify({ method: "totp", currentPassword: "StrongPassword#10" }),
     });
     expect(setupRes.status).toBe(200);
     const setupData = (await setupRes.json()) as { secretBase32: string; qrSvgDataUri: string };
@@ -708,7 +708,7 @@ describe("Wave 10 — Discreet Profiles, Avatar EXIF Strip, Referenced/Trusted N
     const confirm2fa = await fetch(`${gw.url}/api/me/2fa/confirm-totp`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Cookie: drvCookie },
-      body: JSON.stringify({ secretBase32: setupData.secretBase32, code: validTotp }),
+      body: JSON.stringify({ code: validTotp, currentPassword: "StrongPassword#10" }),
     });
     expect(confirm2fa.status).toBe(200);
     const confirm2faData = (await confirm2fa.json()) as { recoveryCodes: string[] };
@@ -729,13 +729,17 @@ describe("Wave 10 — Discreet Profiles, Avatar EXIF Strip, Referenced/Trusted N
     expect(loginChallenge.twoFactorRequired).toBe(true);
     expect(getSetCookies(loginChallengeRes)).toHaveLength(0);
 
+    // Advance one 30s TOTP window (RFC 6238 anti-replay rejects reusing the setup code!)
+    fakeNowMs += 35_000;
+    const loginTotp = generateTotpCode(setupData.secretBase32, fakeNowMs);
+
     // Complete 2FA with trustDevice=true -> sets openride_session AND openride_trusted_device!
     const complete2faRes = await fetch(`${gw.url}/api/auth/login/2fa`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         challengeId: loginChallenge.challengeId,
-        code: validTotp,
+        code: loginTotp,
         trustDevice: true,
         deviceLabel: "Celular Principal",
       }),

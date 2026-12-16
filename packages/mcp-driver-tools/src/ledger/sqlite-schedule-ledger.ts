@@ -292,6 +292,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
     if (slotTableSql?.sql && !slotTableSql.sql.includes("'COMPLETED'")) {
       this.withImmediateTx(() => {
         this.db.exec(`
+          DROP TABLE IF EXISTS schedule_slots_v9;
           CREATE TABLE schedule_slots_v9 (
             slot_id TEXT PRIMARY KEY,
             driver_id TEXT NOT NULL,
@@ -323,44 +324,45 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
       });
     }
 
-    // Additive columns for Wave 9 economics & R$/h metrics on existing booking_settlements tables
-    const settlementCols = this.db
-      .prepare(`PRAGMA table_info(booking_settlements)`)
-      .all() as Array<{ name: string }>;
-    const existingSettlementCols = new Set(settlementCols.map((c) => c.name));
-    const additiveCols: Array<[string, string]> = [
-      ["started_at_iso", "TEXT"],
-      ["trip_km", "REAL"],
-      ["deadhead_km", "REAL"],
-      ["estimated_duration_min", "INTEGER"],
-      ["actual_duration_min", "INTEGER"],
-      ["operating_cost_cents", "INTEGER"],
-      ["referral_credit_cents", "INTEGER"],
-      ["via_handoff_from_driver_id", "TEXT"],
-    ];
-    for (const [colName, colType] of additiveCols) {
-      if (!existingSettlementCols.has(colName)) {
-        this.db.exec(`ALTER TABLE booking_settlements ADD COLUMN ${colName} ${colType};`);
+    // Additive columns for Wave 9 economics & Wave 10 boarding check-in (transactional)
+    this.withImmediateTx(() => {
+      const settlementCols = this.db
+        .prepare(`PRAGMA table_info(booking_settlements)`)
+        .all() as Array<{ name: string }>;
+      const existingSettlementCols = new Set(settlementCols.map((c) => c.name));
+      const additiveCols: Array<[string, string]> = [
+        ["started_at_iso", "TEXT"],
+        ["trip_km", "REAL"],
+        ["deadhead_km", "REAL"],
+        ["estimated_duration_min", "INTEGER"],
+        ["actual_duration_min", "INTEGER"],
+        ["operating_cost_cents", "INTEGER"],
+        ["referral_credit_cents", "INTEGER"],
+        ["via_handoff_from_driver_id", "TEXT"],
+      ];
+      for (const [colName, colType] of additiveCols) {
+        if (!existingSettlementCols.has(colName)) {
+          this.db.exec(`ALTER TABLE booking_settlements ADD COLUMN ${colName} ${colType};`);
+        }
       }
-    }
 
-    // Additive columns for Wave 10 bilateral boarding check-in & early-termination safety audit
-    const trackingCols = this.db
-      .prepare(`PRAGMA table_info(booking_live_tracking)`)
-      .all() as Array<{ name: string }>;
-    const existingTrackingCols = new Set(trackingCols.map((c) => c.name));
-    const additiveTrackingCols: Array<[string, string]> = [
-      ["passenger_boarding_confirmed_at_iso", "TEXT"],
-      ["driver_boarding_confirmed_at_iso", "TEXT"],
-      ["terminated_early_reason", "TEXT"],
-      ["terminated_at_lat", "REAL"],
-      ["terminated_at_lng", "REAL"],
-    ];
-    for (const [colName, colType] of additiveTrackingCols) {
-      if (!existingTrackingCols.has(colName)) {
-        this.db.exec(`ALTER TABLE booking_live_tracking ADD COLUMN ${colName} ${colType};`);
+      const trackingCols = this.db
+        .prepare(`PRAGMA table_info(booking_live_tracking)`)
+        .all() as Array<{ name: string }>;
+      const existingTrackingCols = new Set(trackingCols.map((c) => c.name));
+      const additiveTrackingCols: Array<[string, string]> = [
+        ["passenger_boarding_confirmed_at_iso", "TEXT"],
+        ["driver_boarding_confirmed_at_iso", "TEXT"],
+        ["terminated_early_reason", "TEXT"],
+        ["terminated_at_lat", "REAL"],
+        ["terminated_at_lng", "REAL"],
+      ];
+      for (const [colName, colType] of additiveTrackingCols) {
+        if (!existingTrackingCols.has(colName)) {
+          this.db.exec(`ALTER TABLE booking_live_tracking ADD COLUMN ${colName} ${colType};`);
+        }
       }
-    }
+    });
   }
 
   private withImmediateTx<T>(fn: () => T): T {
@@ -1567,6 +1569,19 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         .prepare(`SELECT * FROM booking_settlements WHERE booking_id = ?`)
         .get(input.bookingId) as unknown as SettlementRow;
       return rowToSettlement(updated);
+    });
+  }
+
+  /**
+   * LGPD Art. 18 erasure helper: deletes persisted GPS/route live tracking coordinates
+   * for a driver when deleting their account (settlements stay governed by Art. 16, I).
+   */
+  purgeLiveTrackingByDriver(driverId: string): number {
+    return this.withImmediateTx(() => {
+      const res = this.db
+        .prepare(`DELETE FROM booking_live_tracking WHERE driver_id = ?`)
+        .run(driverId);
+      return Number(res.changes ?? 0);
     });
   }
 

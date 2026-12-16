@@ -31,11 +31,23 @@ export interface PublicAnonymousRecommendation {
 
 export class RecommendationService {
   private readonly db: DatabaseSync;
+  private readonly hmacKey?: Buffer;
 
-  constructor(dbPath: string) {
+  constructor(dbPath: string, hmacSecret?: string) {
     if (dbPath !== ":memory:") {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
+    this.hmacKey = hmacSecret
+      ? Buffer.from(
+          crypto.hkdfSync(
+            "sha256",
+            Buffer.from(hmacSecret, "utf8"),
+            Buffer.alloc(0),
+            "openride:recommendations-pax-hash:v1",
+            32,
+          ),
+        )
+      : undefined;
     this.db = new DatabaseSync(dbPath);
     this.db.exec(`PRAGMA journal_mode = WAL;`);
     this.db.exec(`PRAGMA busy_timeout = 5000;`);
@@ -60,6 +72,29 @@ export class RecommendationService {
       CREATE INDEX IF NOT EXISTS idx_rec_driver_status
         ON ride_recommendations (driver_id, target_role, status);
     `);
+  }
+
+  private legacyPassengerHash(passengerId: string): string {
+    return crypto
+      .createHash("sha256")
+      .update(`pax-anon:${passengerId}`)
+      .digest("hex")
+      .slice(0, 24);
+  }
+
+  private hashPassengerId(passengerId: string): string {
+    if (!this.hmacKey) return this.legacyPassengerHash(passengerId);
+    return crypto
+      .createHmac("sha256", this.hmacKey)
+      .update(`pax-anon:${passengerId}`)
+      .digest("hex")
+      .slice(0, 24);
+  }
+
+  private passengerHashesForLookup(passengerId: string): [string, string] {
+    const primary = this.hashPassengerId(passengerId);
+    const legacy = this.legacyPassengerHash(passengerId);
+    return [primary, legacy];
   }
 
   submit(input: {
@@ -93,11 +128,7 @@ export class RecommendationService {
 
     const recId = `rec_${crypto.randomBytes(8).toString("hex")}`;
     const targetRole: RecommendationAuthorRole = input.authorRole === "passenger" ? "driver" : "passenger";
-    const passengerHash = crypto
-      .createHash("sha256")
-      .update(`pax-anon:${input.passengerId}`)
-      .digest("hex")
-      .slice(0, 24);
+    const passengerHash = this.hashPassengerId(input.passengerId);
     const createdAtIso = input.nowIso ?? new Date().toISOString();
 
     // ALWAYS starts as PENDING — never published without admin approval!
@@ -218,20 +249,16 @@ export class RecommendationService {
     avgRating: number | null;
     items: PublicAnonymousRecommendation[];
   } {
-    const passengerHash = crypto
-      .createHash("sha256")
-      .update(`pax-anon:${passengerId}`)
-      .digest("hex")
-      .slice(0, 24);
+    const [primary, legacy] = this.passengerHashesForLookup(passengerId);
     const rows = this.db
       .prepare(
         `SELECT rec_id, rating, comment, moderated_at_iso, created_at_iso
          FROM ride_recommendations
-         WHERE passenger_hash = ? AND target_role = 'passenger' AND status = 'APPROVED'
+         WHERE (passenger_hash = ? OR passenger_hash = ?) AND target_role = 'passenger' AND status = 'APPROVED'
          ORDER BY COALESCE(moderated_at_iso, created_at_iso) DESC
          LIMIT 50`,
       )
-      .all(passengerHash) as Array<{
+      .all(primary, legacy) as Array<{
       rec_id: string;
       rating: number;
       comment: string;
@@ -256,9 +283,39 @@ export class RecommendationService {
     };
   }
 
+  listByDriverForExport(driverId: string): RideRecommendationRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM ride_recommendations WHERE driver_id = ? ORDER BY created_at_iso DESC LIMIT 500`,
+      )
+      .all(driverId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapRow(r));
+  }
+
+  listByPassengerForExport(passengerId: string): RideRecommendationRecord[] {
+    const [primary, legacy] = this.passengerHashesForLookup(passengerId);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM ride_recommendations
+         WHERE passenger_hash = ? OR passenger_hash = ?
+         ORDER BY created_at_iso DESC LIMIT 500`,
+      )
+      .all(primary, legacy) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapRow(r));
+  }
+
   purgeByDriver(driverId: string): number {
     return Number(
       this.db.prepare(`DELETE FROM ride_recommendations WHERE driver_id = ?`).run(driverId).changes,
+    );
+  }
+
+  purgeByPassenger(passengerId: string): number {
+    const [primary, legacy] = this.passengerHashesForLookup(passengerId);
+    return Number(
+      this.db
+        .prepare(`DELETE FROM ride_recommendations WHERE passenger_hash = ? OR passenger_hash = ?`)
+        .run(primary, legacy).changes,
     );
   }
 

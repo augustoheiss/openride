@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -44,17 +45,20 @@ function detectImageType(buf: Buffer): { mimeType: AvatarMimeType; ext: string }
 }
 
 /**
- * Strips EXIF / XMP / comment metadata segments (APP1..APP15 except APP0 JFIF & APP2 ICC, and COM)
- * from JPEG buffers so smartphone GPS coordinates & device serials NEVER leak publicly (LGPD!).
+ * Strictly strips EXIF / XMP / IPTC / APP1..APP15 (except APP0 JFIF & APP2 ICC_PROFILE) and COM
+ * segments from JPEG buffers so smartphone GPS coordinates & device serials NEVER leak publicly (LGPD!).
+ * Rejects malformed/truncated pre-SOS headers instead of returning unstripped bytes.
  */
 export function stripJpegMetadata(buf: Buffer): Buffer {
-  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return buf;
+  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) {
+    throw new AvatarValidationError("Imagem JPEG inválida ou corrompida.", 400);
+  }
   const parts: Buffer[] = [buf.subarray(0, 2)];
   let pos = 2;
+  let reachedScanOrEnd = false;
   while (pos + 1 < buf.length) {
     if (buf[pos] !== 0xff) {
-      parts.push(buf.subarray(pos));
-      break;
+      throw new AvatarValidationError("Imagem JPEG malformada (segmento inválido antes do scan).", 400);
     }
     let markerPos = pos + 1;
     while (markerPos < buf.length && buf[markerPos] === 0xff) markerPos += 1;
@@ -63,6 +67,7 @@ export function stripJpegMetadata(buf: Buffer): Buffer {
     // SOS (Start of Scan, 0xDA) or EOI (0xD9): keep remainder verbatim
     if (marker === 0xda || marker === 0xd9) {
       parts.push(buf.subarray(pos));
+      reachedScanOrEnd = true;
       break;
     }
     // Standalone RST / TEM markers have no length field
@@ -72,72 +77,100 @@ export function stripJpegMetadata(buf: Buffer): Buffer {
       continue;
     }
     if (markerPos + 2 >= buf.length) {
-      parts.push(buf.subarray(pos));
-      break;
+      throw new AvatarValidationError("Imagem JPEG truncada.", 400);
     }
     const segLen = buf.readUInt16BE(markerPos + 1);
     const segEnd = markerPos + 1 + segLen;
     if (segLen < 2 || segEnd > buf.length) {
-      parts.push(buf.subarray(pos));
-      break;
+      throw new AvatarValidationError("Imagem JPEG truncada ou corrompida.", 400);
     }
-    // Drop APP1 (EXIF/XMP), APP13 (IPTC), COM (0xFE)
-    const isSensitiveMeta = marker === 0xe1 || marker === 0xed || marker === 0xfe;
+    const isAppMeta = marker >= 0xe1 && marker <= 0xef;
+    const isIccProfile =
+      marker === 0xe2 &&
+      segEnd - (markerPos + 3) >= 12 &&
+      buf.subarray(markerPos + 3, markerPos + 15).toString("ascii") === "ICC_PROFILE\0";
+    const isSensitiveMeta = (isAppMeta && !isIccProfile) || marker === 0xfe;
     if (!isSensitiveMeta) {
       parts.push(buf.subarray(pos, segEnd));
     }
     pos = segEnd;
   }
+  if (!reachedScanOrEnd) {
+    throw new AvatarValidationError("Imagem JPEG incompleta (sem marcador SOS/EOI).", 400);
+  }
   return Buffer.concat(parts);
 }
 
 /**
- * Strips eXIf / tEXt / zTXt / iTXt metadata chunks from PNG buffers (LGPD privacy).
+ * Strictly strips eXIf / tEXt / zTXt / iTXt metadata chunks from PNG buffers (LGPD privacy).
+ * Rejects truncated/corrupted PNG chunks instead of preserving unstripped tails.
  */
 export function stripPngMetadata(buf: Buffer): Buffer {
-  if (buf.length < 16) return buf;
+  if (buf.length < 16) {
+    throw new AvatarValidationError("Imagem PNG inválida ou corrompida.", 400);
+  }
   const parts: Buffer[] = [buf.subarray(0, 8)];
   let pos = 8;
   const dropTypes = new Set(["eXIf", "tEXt", "zTXt", "iTXt"]);
+  let sawIend = false;
   while (pos + 12 <= buf.length) {
     const length = buf.readUInt32BE(pos);
     const type = buf.subarray(pos + 4, pos + 8).toString("ascii");
     const chunkEnd = pos + 12 + length;
     if (chunkEnd > buf.length) {
-      parts.push(buf.subarray(pos));
-      break;
+      throw new AvatarValidationError("Imagem PNG truncada ou corrompida.", 400);
     }
     if (!dropTypes.has(type)) {
       parts.push(buf.subarray(pos, chunkEnd));
     }
     pos = chunkEnd;
-    if (type === "IEND") break;
+    if (type === "IEND") {
+      sawIend = true;
+      break;
+    }
+  }
+  if (!sawIend) {
+    throw new AvatarValidationError("Imagem PNG incompleta (sem chunk IEND).", 400);
   }
   return Buffer.concat(parts);
 }
 
 /**
- * Strips EXIF and XMP RIFF chunks from WebP buffers and updates RIFF container length.
+ * Strictly strips EXIF and XMP RIFF chunks from WebP buffers, clears EXIF/XMP flags in VP8X,
+ * and updates RIFF container length. Rejects truncated/malformed chunks instead of falling back.
  */
 export function stripWebpMetadata(buf: Buffer): Buffer {
-  if (buf.length < 16) return buf;
+  if (buf.length < 16) {
+    throw new AvatarValidationError("Imagem WebP inválida ou corrompida.", 400);
+  }
   const chunks: Buffer[] = [];
   let pos = 12;
-  let stripped = false;
+  let modified = false;
   while (pos + 8 <= buf.length) {
     const fourcc = buf.subarray(pos, pos + 4).toString("ascii");
     const chunkSize = buf.readUInt32LE(pos + 4);
     const paddedSize = chunkSize + (chunkSize % 2);
     const chunkEnd = pos + 8 + paddedSize;
-    if (chunkEnd > buf.length) return buf;
+    if (chunkEnd > buf.length) {
+      throw new AvatarValidationError("Imagem WebP truncada ou corrompida.", 400);
+    }
     if (fourcc === "EXIF" || fourcc === "XMP ") {
-      stripped = true;
+      modified = true;
+    } else if (fourcc === "VP8X" && chunkSize >= 10) {
+      const vp8xCopy = Buffer.from(buf.subarray(pos, chunkEnd));
+      const oldFlags = vp8xCopy[8]!;
+      const newFlags = oldFlags & ~(0x08 | 0x04); // Clear EXIF (bit 3) and XMP (bit 2)
+      if (newFlags !== oldFlags) {
+        vp8xCopy[8] = newFlags;
+        modified = true;
+      }
+      chunks.push(vp8xCopy);
     } else {
       chunks.push(buf.subarray(pos, chunkEnd));
     }
     pos = chunkEnd;
   }
-  if (!stripped) return buf;
+  if (!modified) return buf;
   const body = Buffer.concat(chunks);
   const header = Buffer.alloc(12);
   header.write("RIFF", 0, "ascii");
@@ -150,16 +183,24 @@ export class DriverAvatarStore {
   private readonly dir: string;
 
   constructor(dir: string) {
-    this.dir = dir;
-    fs.mkdirSync(dir, { recursive: true });
+    this.dir = path.resolve(dir);
+    fs.mkdirSync(this.dir, { recursive: true });
   }
 
   private safePrefix(driverId: string): string {
-    const clean = driverId.replace(/[^A-Za-z0-9._-]/g, "");
-    if (clean.length < 2) {
+    const clean = driverId.replace(/[^A-Za-z0-9_-]/g, "");
+    if (clean.length < 2 || clean.length > 80) {
       throw new AvatarValidationError("Identificador de motorista inválido.", 400);
     }
     return clean;
+  }
+
+  private resolveSafePath(filename: string): string {
+    const resolved = path.resolve(this.dir, filename);
+    if (!resolved.startsWith(`${this.dir}${path.sep}`)) {
+      throw new AvatarValidationError("Caminho de avatar bloqueado por segurança.", 400);
+    }
+    return resolved;
   }
 
   saveAvatar(driverId: string, rawBuffer: Buffer): { filename: string; mimeType: AvatarMimeType; byteSize: number } {
@@ -189,10 +230,18 @@ export class DriverAvatarStore {
     this.deleteAvatar(driverId);
 
     const filename = `${prefix}.${detected.ext}`;
-    const fullPath = path.join(this.dir, filename);
-    const tmpPath = `${fullPath}.tmp`;
-    fs.writeFileSync(tmpPath, sanitized);
-    fs.renameSync(tmpPath, fullPath);
+    const fullPath = this.resolveSafePath(filename);
+    const tmpPath = this.resolveSafePath(
+      `${filename}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`,
+    );
+    try {
+      fs.writeFileSync(tmpPath, sanitized);
+      fs.renameSync(tmpPath, fullPath);
+    } finally {
+      if (fs.existsSync(tmpPath)) {
+        fs.rmSync(tmpPath, { force: true });
+      }
+    }
     return {
       filename,
       mimeType: detected.mimeType,
@@ -200,7 +249,7 @@ export class DriverAvatarStore {
     };
   }
 
-  readAvatar(driverId: string): { buffer: Buffer; mimeType: AvatarMimeType } | null {
+  readAvatar(driverId: string): { buffer: Buffer; mimeType: AvatarMimeType; ext: string } | null {
     const prefix = this.safePrefix(driverId);
     const candidates: Array<{ ext: string; mimeType: AvatarMimeType }> = [
       { ext: "jpg", mimeType: "image/jpeg" },
@@ -208,9 +257,9 @@ export class DriverAvatarStore {
       { ext: "webp", mimeType: "image/webp" },
     ];
     for (const c of candidates) {
-      const fullPath = path.join(this.dir, `${prefix}.${c.ext}`);
+      const fullPath = this.resolveSafePath(`${prefix}.${c.ext}`);
       if (fs.existsSync(fullPath)) {
-        return { buffer: fs.readFileSync(fullPath), mimeType: c.mimeType };
+        return { buffer: fs.readFileSync(fullPath), mimeType: c.mimeType, ext: c.ext };
       }
     }
     return null;
@@ -218,14 +267,14 @@ export class DriverAvatarStore {
 
   hasAvatar(driverId: string): boolean {
     const prefix = this.safePrefix(driverId);
-    return ["jpg", "png", "webp"].some((ext) => fs.existsSync(path.join(this.dir, `${prefix}.${ext}`)));
+    return ["jpg", "png", "webp"].some((ext) => fs.existsSync(this.resolveSafePath(`${prefix}.${ext}`)));
   }
 
   deleteAvatar(driverId: string): boolean {
     const prefix = this.safePrefix(driverId);
     let deleted = false;
     for (const ext of ["jpg", "png", "webp"]) {
-      const fullPath = path.join(this.dir, `${prefix}.${ext}`);
+      const fullPath = this.resolveSafePath(`${prefix}.${ext}`);
       if (fs.existsSync(fullPath)) {
         fs.rmSync(fullPath, { force: true });
         deleted = true;

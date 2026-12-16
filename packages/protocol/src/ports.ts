@@ -250,6 +250,7 @@ export interface ScheduleLedgerPort {
   }): BookingLiveTrackingRecord;
   getBookingTracking(driverId: string, bookingId: string): BookingLiveTrackingRecord | undefined;
   listBookingTrackings(driverId: string): BookingLiveTrackingRecord[];
+  purgeLiveTrackingByDriver?(driverId: string): number;
   confirmPassengerBoarding?(
     driverId: string,
     bookingId: string,

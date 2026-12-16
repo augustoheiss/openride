@@ -198,8 +198,31 @@ jobs:
           printf '%s\n' "${VPS_SSH_KNOWN_HOSTS}" | tr -d '\r' > ~/.ssh/known_hosts
           chmod 644 ~/.ssh/known_hosts
 
-          cat <<'REMOTE' > /tmp/openride-vps-deploy.sh
+          umask 077
+          REVIEWER_EMAIL_B64="$(printf '%s' "${OPENRIDE_REVIEWER_ALERT_EMAIL:-}" | base64 | tr -d '\r\n')"
+          INVITE_CODE_B64="$(printf '%s' "${OPENRIDE_INVITE_CODE:-}" | base64 | tr -d '\r\n')"
+          TOMTOM_KEY_B64="$(printf '%s' "${OPENRIDE_TOMTOM_API_KEY:-}" | base64 | tr -d '\r\n')"
+          GEOAPIFY_KEY_B64="$(printf '%s' "${OPENRIDE_GEOAPIFY_API_KEY:-}" | base64 | tr -d '\r\n')"
+          LOCATIONIQ_KEY_B64="$(printf '%s' "${OPENRIDE_LOCATIONIQ_API_KEY:-}" | base64 | tr -d '\r\n')"
+          REVIEWER_PASS_B64="$(printf '%s' "${OPENRIDE_REVIEWER_PASSWORD:-}" | base64 | tr -d '\r\n')"
+
+          for M in "${REVIEWER_EMAIL_B64}" "${INVITE_CODE_B64}" "${TOMTOM_KEY_B64}" "${GEOAPIFY_KEY_B64}" "${LOCATIONIQ_KEY_B64}" "${REVIEWER_PASS_B64}"; do
+            if [ -n "${M}" ]; then
+              echo "::add-mask::${M}"
+            fi
+          done
+
+          # Prepend secret assignments inside the 0600 script piped via stdin (NEVER passed via /proc/cmdline!)
+          {
+            printf 'REVIEWER_EMAIL_B64=%q\n' "${REVIEWER_EMAIL_B64}"
+            printf 'INVITE_CODE_B64=%q\n' "${INVITE_CODE_B64}"
+            printf 'TOMTOM_KEY_B64=%q\n' "${TOMTOM_KEY_B64}"
+            printf 'GEOAPIFY_KEY_B64=%q\n' "${GEOAPIFY_KEY_B64}"
+            printf 'LOCATIONIQ_KEY_B64=%q\n' "${LOCATIONIQ_KEY_B64}"
+            printf 'REVIEWER_PASS_B64=%q\n' "${REVIEWER_PASS_B64}"
+            cat <<'REMOTE'
           set -euo pipefail
+          umask 077
           cd /srv/openride
 
           COMPOSE_ARGS=(
@@ -216,6 +239,14 @@ jobs:
             echo "Tagged previous image openride-app:rollback (commit ${PREV_SHA})"
           fi
 
+          # Preserve deploy/.env snapshot (0600) so automatic rollback restores both code and env
+          HAS_ENV_BACKUP=0
+          if [ -f deploy/.env ]; then
+            cp -p deploy/.env deploy/.env.bak
+            chmod 600 deploy/.env.bak
+            HAS_ENV_BACKUP=1
+          fi
+
           # Online atomic SQLite snapshot before pulling or running any DB migration
           if docker inspect -f '{{.State.Running}}' openride-app 2>/dev/null | grep -q '^true$'; then
             echo "Running pre-deploy atomic SQLite backup..."
@@ -227,62 +258,74 @@ jobs:
           git checkout main
           git pull --ff-only origin main
 
-          REVIEWER_EMAIL_B64="${1:-}"
-          INVITE_CODE_B64="${2:-}"
-          TOMTOM_KEY_B64="${3:-}"
-          GEOAPIFY_KEY_B64="${4:-}"
-          LOCATIONIQ_KEY_B64="${5:-}"
-          REVIEWER_PASS_B64="${6:-}"
           if [ -f deploy/.env ]; then
+            upsert_env_var() {
+              VAR_NAME="$1"
+              RAW_VAL="$2"
+              QUOTE_SINGLE="${3:-0}"
+              grep -v "^${VAR_NAME}=" deploy/.env > deploy/.env.tmp || true
+              # Ensure trailing newline before appending
+              if [ -s deploy/.env.tmp ] && [ -n "$(tail -c 1 deploy/.env.tmp)" ]; then
+                printf '\n' >> deploy/.env.tmp
+              fi
+              if [ "${QUOTE_SINGLE}" = "1" ]; then
+                printf "%s='%s'\n" "${VAR_NAME}" "${RAW_VAL}" >> deploy/.env.tmp
+              else
+                printf '%s=%s\n' "${VAR_NAME}" "${RAW_VAL}" >> deploy/.env.tmp
+              fi
+              chmod 600 deploy/.env.tmp
+              mv deploy/.env.tmp deploy/.env
+            }
+
             if [ -n "${REVIEWER_EMAIL_B64}" ]; then
               REVIEWER_EMAIL="$(printf '%s' "${REVIEWER_EMAIL_B64}" | base64 -d 2>/dev/null | tr -d '\r\n' || true)"
-              if printf '%s' "${REVIEWER_EMAIL}" | grep -Eq '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'; then
-                grep -v '^OPENRIDE_REVIEWER_ALERT_EMAIL=' deploy/.env > deploy/.env.tmp || true
-                printf 'OPENRIDE_REVIEWER_ALERT_EMAIL=%s\n' "${REVIEWER_EMAIL}" >> deploy/.env.tmp
-                mv deploy/.env.tmp deploy/.env
-                echo "Synced OPENRIDE_REVIEWER_ALERT_EMAIL into deploy/.env (masked)."
+              if ! printf '%s' "${REVIEWER_EMAIL}" | grep -Eq '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'; then
+                echo "::error::Invalid OPENRIDE_REVIEWER_ALERT_EMAIL secret format."
+                exit 1
               fi
+              upsert_env_var "OPENRIDE_REVIEWER_ALERT_EMAIL" "${REVIEWER_EMAIL}" 0
+              echo "Synced OPENRIDE_REVIEWER_ALERT_EMAIL into deploy/.env (masked)."
             fi
 
-            INVITE_CODE_VAL=""
+            # NEVER wipe OPENRIDE_INVITE_CODE when the GitHub secret is unset (preserves VPS-configured invite gate!)
             if [ -n "${INVITE_CODE_B64}" ]; then
               INVITE_CODE_VAL="$(printf '%s' "${INVITE_CODE_B64}" | base64 -d 2>/dev/null | tr -d '\r\n' || true)"
-            fi
-            grep -v '^OPENRIDE_INVITE_CODE=' deploy/.env > deploy/.env.tmp || true
-            if [ -n "${INVITE_CODE_VAL}" ] && printf '%s' "${INVITE_CODE_VAL}" | grep -Eq '^[A-Za-z0-9._:@/+=-]{3,128}$'; then
-              printf 'OPENRIDE_INVITE_CODE=%s\n' "${INVITE_CODE_VAL}" >> deploy/.env.tmp
+              if [ -z "${INVITE_CODE_VAL}" ] || ! printf '%s' "${INVITE_CODE_VAL}" | grep -Eq '^[A-Za-z0-9._:@/+=-]{3,128}$'; then
+                echo "::error::Invalid OPENRIDE_INVITE_CODE secret format."
+                exit 1
+              fi
+              upsert_env_var "OPENRIDE_INVITE_CODE" "${INVITE_CODE_VAL}" 0
               echo "Synced OPENRIDE_INVITE_CODE into deploy/.env (masked)."
-            else
-              printf 'OPENRIDE_INVITE_CODE=\n' >> deploy/.env.tmp
-              echo "Cleared OPENRIDE_INVITE_CODE in deploy/.env (open signup without invite code)."
             fi
-            mv deploy/.env.tmp deploy/.env
 
             sync_optional_key() {
               VAR_NAME="$1"
               RAW_B64="$2"
               if [ -n "${RAW_B64}" ]; then
                 VAL="$(printf '%s' "${RAW_B64}" | base64 -d 2>/dev/null | tr -d '\r\n' || true)"
-                if [ -n "${VAL}" ] && printf '%s' "${VAL}" | grep -Eq '^[A-Za-z0-9._:@/+=-]{6,256}$'; then
-                  grep -v "^${VAR_NAME}=" deploy/.env > deploy/.env.tmp || true
-                  printf '%s=%s\n' "${VAR_NAME}" "${VAL}" >> deploy/.env.tmp
-                  mv deploy/.env.tmp deploy/.env
-                  echo "Synced ${VAR_NAME} into deploy/.env (masked)."
+                if [ -z "${VAL}" ] || ! printf '%s' "${VAL}" | grep -Eq '^[A-Za-z0-9._:@/+=-]{6,256}$'; then
+                  echo "::error::Invalid ${VAR_NAME} secret format."
+                  exit 1
                 fi
+                upsert_env_var "${VAR_NAME}" "${VAL}" 0
+                echo "Synced ${VAR_NAME} into deploy/.env (masked)."
               fi
             }
             sync_optional_key "OPENRIDE_TOMTOM_API_KEY" "${TOMTOM_KEY_B64}"
             sync_optional_key "OPENRIDE_GEOAPIFY_API_KEY" "${GEOAPIFY_KEY_B64}"
             sync_optional_key "OPENRIDE_LOCATIONIQ_API_KEY" "${LOCATIONIQ_KEY_B64}"
+
             if [ -n "${REVIEWER_PASS_B64}" ]; then
               REV_PASS="$(printf '%s' "${REVIEWER_PASS_B64}" | base64 -d 2>/dev/null | tr -d '\r\n' || true)"
-              if [ -n "${REV_PASS}" ] && printf '%s' "${REV_PASS}" | grep -Eq '^[A-Za-z0-9._:@/+=-]{12,256}$'; then
-                grep -v '^OPENRIDE_REVIEWER_PASSWORD=' deploy/.env > deploy/.env.tmp || true
-                printf 'OPENRIDE_REVIEWER_PASSWORD=%s\n' "${REV_PASS}" >> deploy/.env.tmp
-                mv deploy/.env.tmp deploy/.env
-                echo "Synced OPENRIDE_REVIEWER_PASSWORD into deploy/.env (masked)."
+              # Support strong passwords with special symbols (!, $, #, %, &, *, ?, etc.), rejecting only single-quotes/control chars
+              if [ "${#REV_PASS}" -lt 12 ] || [ "${#REV_PASS}" -gt 256 ] || printf '%s' "${REV_PASS}" | grep -q "'"; then
+                echo "::error::Invalid OPENRIDE_REVIEWER_PASSWORD secret (must be 12-256 printable chars without single quotes)."
+                exit 1
               fi
+              upsert_env_var "OPENRIDE_REVIEWER_PASSWORD" "${REV_PASS}" 1
+              echo "Synced OPENRIDE_REVIEWER_PASSWORD into deploy/.env (masked)."
             fi
+            chmod 600 deploy/.env
           fi
 
           docker compose "${COMPOSE_ARGS[@]}" up -d --build openride backup
@@ -303,6 +346,12 @@ jobs:
           if [ "${HEALTHY}" -ne 1 ]; then
             echo "::error::openride-app failed healthcheck after deploy; recent logs:"
             docker logs --tail 80 openride-app 2>&1 || true
+
+            if [ "${HAS_ENV_BACKUP}" -eq 1 ] && [ -f deploy/.env.bak ]; then
+              mv deploy/.env.bak deploy/.env
+              chmod 600 deploy/.env
+              echo "Restored previous deploy/.env from deploy/.env.bak."
+            fi
 
             if [ "${HAS_ROLLBACK_IMAGE}" -eq 1 ]; then
               echo ">>> Initiating automatic rollback to ${PREV_SHA} (openride-app:rollback)..."
@@ -329,23 +378,20 @@ jobs:
             exit 1
           fi
 
+          rm -f deploy/.env.bak || true
           docker image prune -f >/dev/null 2>&1 || true
           echo "DEPLOY_COMMIT=$(git rev-parse --short HEAD)"
           docker ps --format "table {{.Names}}\t{{.Status}}"
           REMOTE
+          } > /tmp/openride-vps-deploy.sh
+          chmod 600 /tmp/openride-vps-deploy.sh
 
           trap 'rm -f ~/.ssh/id_ed25519 /tmp/openride-vps-deploy.sh' EXIT
 
-          REVIEWER_EMAIL_B64="$(printf '%s' "${OPENRIDE_REVIEWER_ALERT_EMAIL:-}" | base64 | tr -d '\r\n')"
-          INVITE_CODE_B64="$(printf '%s' "${OPENRIDE_INVITE_CODE:-}" | base64 | tr -d '\r\n')"
-          TOMTOM_KEY_B64="$(printf '%s' "${OPENRIDE_TOMTOM_API_KEY:-}" | base64 | tr -d '\r\n')"
-          GEOAPIFY_KEY_B64="$(printf '%s' "${OPENRIDE_GEOAPIFY_API_KEY:-}" | base64 | tr -d '\r\n')"
-          LOCATIONIQ_KEY_B64="$(printf '%s' "${OPENRIDE_LOCATIONIQ_API_KEY:-}" | base64 | tr -d '\r\n')"
-          REVIEWER_PASS_B64="$(printf '%s' "${OPENRIDE_REVIEWER_PASSWORD:-}" | base64 | tr -d '\r\n')"
           SSH_EXIT=0
           for attempt in 1 2 3; do
             set +e
-            ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15 "${SSH_USER}@${VPS_HOST}" "bash -s -- '${REVIEWER_EMAIL_B64}' '${INVITE_CODE_B64}' '${TOMTOM_KEY_B64}' '${GEOAPIFY_KEY_B64}' '${LOCATIONIQ_KEY_B64}' '${REVIEWER_PASS_B64}'" < /tmp/openride-vps-deploy.sh
+            ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15 "${SSH_USER}@${VPS_HOST}" 'bash -s' < /tmp/openride-vps-deploy.sh
             SSH_EXIT=$?
             set -e
             if [ "${SSH_EXIT}" -eq 0 ]; then

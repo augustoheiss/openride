@@ -1,4 +1,4 @@
-const CACHE_NAME = "openride-shell-v0.13.0";
+const CACHE_NAME = "openride-shell-v0.13.1";
 const SHELL_URLS = [
   "/meu-painel",
   "/central",
@@ -38,6 +38,37 @@ self.addEventListener("activate", (event) => {
   self.clients.claim();
 });
 
+function sanitizeSwPath(raw, fallback = "/central") {
+  if (typeof raw !== "string") return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\") || /[\r\n\0]/.test(trimmed)) {
+    return fallback;
+  }
+  try {
+    const parsed = new URL(trimmed, self.location.origin);
+    if (parsed.origin !== self.location.origin) return fallback;
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return fallback;
+  }
+}
+
+function shouldDeliverPushMessageToClient(clientUrlStr, targetPath) {
+  try {
+    const u = new URL(clientUrlStr);
+    if (u.origin !== self.location.origin) return false;
+    if (targetPath.startsWith("/book")) {
+      return u.pathname.startsWith("/book");
+    }
+    if (targetPath.startsWith("/meu-painel") || targetPath.startsWith("/central")) {
+      return u.pathname.startsWith("/meu-painel") || u.pathname.startsWith("/central");
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // Wave 13: W3C Web Push (works even when all OpenRide tabs are closed!)
 self.addEventListener("push", (event) => {
   let data = {
@@ -64,8 +95,8 @@ self.addEventListener("push", (event) => {
     }
   }
 
-  const targetUrl =
-    typeof data.url === "string" && data.url.startsWith("/") ? data.url : "/central";
+  const targetUrl = sanitizeSwPath(data.url, "/central");
+  data.url = targetUrl;
   const isNudge = Boolean(data.nudge);
 
   event.waitUntil(
@@ -88,6 +119,7 @@ self.addEventListener("push", (event) => {
         .matchAll({ type: "window", includeUncontrolled: true })
         .then((windowClients) => {
           for (const client of windowClients) {
+            if (!shouldDeliverPushMessageToClient(client.url, targetUrl)) continue;
             client.postMessage({
               type: "OPENRIDE_WEB_PUSH",
               payload: data,
@@ -101,18 +133,25 @@ self.addEventListener("push", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const rawUrl = event.notification?.data?.url;
-  const targetPath = typeof rawUrl === "string" && rawUrl.startsWith("/") ? rawUrl : "/central";
-  const targetAbsolute = new URL(targetPath, self.location.origin).toString();
+  const targetPath = sanitizeSwPath(event.notification?.data?.url, "/central");
+  const targetObj = new URL(targetPath, self.location.origin);
+  const targetAbsolute = targetObj.toString();
 
   event.waitUntil(
     self.clients
       .matchAll({ type: "window", includeUncontrolled: true })
-      .then((windowClients) => {
+      .then(async (windowClients) => {
         for (const client of windowClients) {
           try {
             const clientUrl = new URL(client.url);
-            if (clientUrl.origin === self.location.origin && clientUrl.pathname === targetPath) {
+            if (clientUrl.origin === self.location.origin && clientUrl.pathname === targetObj.pathname) {
+              if (clientUrl.search !== targetObj.search && typeof client.navigate === "function") {
+                try {
+                  await client.navigate(targetAbsolute);
+                } catch {
+                  // ignore navigate restriction and still focus
+                }
+              }
               return client.focus();
             }
           } catch {

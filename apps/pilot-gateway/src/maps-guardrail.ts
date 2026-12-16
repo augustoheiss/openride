@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { assertSafeAgentUrl } from "@openride/directory";
 import { normalizeZone, type GeocodedPlace, type GeocodingPort } from "@openride/protocol";
 
 export type NoCardMapsProviderId = "tomtom" | "geoapify" | "locationiq";
@@ -225,10 +226,21 @@ function normalizeBrUf(raw?: string): string | undefined {
   return BR_STATE_TO_UF[normalized];
 }
 
-function sanitizeSecretText(raw: string): string {
-  return raw
-    .replace(/(apiKey|api_key|key|token)=([^&\s]+)/gi, "$1=[REDACTED]")
-    .slice(0, 320);
+function sanitizeSecretText(raw: string, knownSecrets: readonly string[] = []): string {
+  let clean = raw
+    .replace(/(apiKey|api_key|key|token)(?:=|%3D)([^&\s"']+)/gi, "$1=[REDACTED]")
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[REDACTED]");
+  for (const secret of knownSecrets) {
+    const s = secret.trim();
+    if (s.length >= 6) {
+      clean = clean.split(s).join("[REDACTED]");
+      const enc = encodeURIComponent(s);
+      if (enc !== s) {
+        clean = clean.split(enc).join("[REDACTED]");
+      }
+    }
+  }
+  return clean.slice(0, 320);
 }
 
 function parsePositiveIntEnv(name: string): number | undefined {
@@ -433,6 +445,23 @@ export class MapsBudgetGovernor {
         created_at_iso TEXT NOT NULL
       );
     `);
+
+    // Cleanup any obsolete Tier-1 'here' cached rows from early Wave 12 builds
+    this.db.prepare(`DELETE FROM maps_geocode_cache WHERE provider = 'here'`).run();
+    this.db.prepare(`DELETE FROM maps_route_cache WHERE provider = 'here'`).run();
+  }
+
+  private getConfiguredSecrets(): string[] {
+    const secrets: string[] = [];
+    for (const p of NO_CARD_MAPS_PROVIDERS_PRIORITY) {
+      const k = this.cfg[p]?.apiKey?.trim();
+      if (k) secrets.push(k);
+    }
+    return secrets;
+  }
+
+  sanitizeText(raw: string): string {
+    return sanitizeSecretText(raw, this.getConfiguredSecrets());
   }
 
   private seedDefaults(): void {
@@ -444,6 +473,11 @@ export class MapsBudgetGovernor {
       this.db
         .prepare(`INSERT INTO maps_settings (key, value, updated_at_iso) VALUES ('global_free_only_mode', ?, ?)`)
         .run(this.cfg.globalFreeOnlyMode ? "true" : "false", nowIso);
+    } else if (this.cfg.globalFreeOnlyMode === true && existingFree.value !== "true") {
+      // Fail-closed emergency override: explicit OPENRIDE_MAPS_FREE_ONLY_MODE=true ALWAYS enforces free-only mode
+      this.db
+        .prepare(`UPDATE maps_settings SET value = 'true', updated_at_iso = ? WHERE key = 'global_free_only_mode'`)
+        .run(nowIso);
     }
 
     for (const providerId of NO_CARD_MAPS_PROVIDERS_PRIORITY) {
@@ -452,8 +486,8 @@ export class MapsBudgetGovernor {
       const dailyCap = provCfg?.dailyCap ?? desc.defaultDailyCap;
       const monthlyCap = provCfg?.monthlyCap ?? desc.defaultMonthlyCap;
       const existing = this.db
-        .prepare(`SELECT provider FROM maps_provider_state WHERE provider = ?`)
-        .get(providerId) as { provider: string } | undefined;
+        .prepare(`SELECT provider, daily_cap, monthly_cap FROM maps_provider_state WHERE provider = ?`)
+        .get(providerId) as { provider: string; daily_cap: number; monthly_cap: number } | undefined;
       if (!existing) {
         this.db
           .prepare(
@@ -462,6 +496,19 @@ export class MapsBudgetGovernor {
             ) VALUES (?, 'ACTIVE', ?, ?, 0, ?)`,
           )
           .run(providerId, dailyCap, monthlyCap, nowIso);
+      } else {
+        // Respect tighter env-configured caps on restart (fail-closed quota reduction)
+        const nextDaily = provCfg?.dailyCap ? Math.min(existing.daily_cap, provCfg.dailyCap) : existing.daily_cap;
+        const nextMonthly = provCfg?.monthlyCap
+          ? Math.min(existing.monthly_cap, provCfg.monthlyCap)
+          : existing.monthly_cap;
+        if (nextDaily !== existing.daily_cap || nextMonthly !== existing.monthly_cap) {
+          this.db
+            .prepare(
+              `UPDATE maps_provider_state SET daily_cap = ?, monthly_cap = ?, updated_at_iso = ? WHERE provider = ?`,
+            )
+            .run(nextDaily, nextMonthly, nowIso, providerId);
+        }
       }
     }
   }
@@ -841,74 +888,90 @@ export class MapsBudgetGovernor {
     const dayKey = getDayKey(now);
     const monthKey = getMonthKey(now);
     const desc = NO_CARD_PROVIDER_CATALOG[provider];
-    const cleanErr = sanitizeSecretText(detail.errorText || `HTTP ${detail.httpStatus ?? "erro"}`);
+    const cleanErr = this.sanitizeText(detail.errorText || `HTTP ${detail.httpStatus ?? "erro"}`);
 
-    this.incrementCounter(provider, "day", dayKey, { errors: 1 });
-    this.incrementCounter(provider, "month", monthKey, { errors: 1 });
+    let pendingAlert: MapsGuardrailAlertPayload | null = null;
+    let outcome: { locked: boolean; status: MapsProviderGuardStatus };
 
-    const state = this.getProviderRow(provider);
-    const nextFailures = (state.consecutive_failures ?? 0) + 1;
-    const billingSignal = isBillingOrPlanChangeSignal(detail.httpStatus, cleanErr);
-    const shouldLock = billingSignal || nextFailures >= this.consecutiveFailureThreshold;
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      this.incrementCounter(provider, "day", dayKey, { errors: 1 });
+      this.incrementCounter(provider, "month", monthKey, { errors: 1 });
 
-    if (!shouldLock) {
+      const state = this.getProviderRow(provider);
+      const nextFailures = (state.consecutive_failures ?? 0) + 1;
+      const billingSignal = isBillingOrPlanChangeSignal(detail.httpStatus, cleanErr);
+      const shouldLock = billingSignal || nextFailures >= this.consecutiveFailureThreshold;
+
+      if (!shouldLock) {
+        this.db
+          .prepare(
+            `UPDATE maps_provider_state
+             SET consecutive_failures = ?, updated_at_iso = ?
+             WHERE provider = ?`,
+          )
+          .run(nextFailures, nowIso, provider);
+        this.db.exec("COMMIT;");
+        return { locked: false, status: state.status };
+      }
+
+      const lockReason = billingSignal
+        ? `API retornou sinal de bloqueio/cobrança/mudança de plano (${detail.httpStatus ? `HTTP ${detail.httpStatus} — ` : ""}${cleanErr}). Provedor travado permanentemente até sua aprovação explícita em /admin/verificacao.`
+        : `Provedor falhou ${nextFailures}x consecutivas (${cleanErr}). Travado preventivamente até verificação do admin em /admin/verificacao.`;
+
+      const wasAlreadyLocked = state.status === "LOCKED_BILLING_OR_API_CHANGE";
+
       this.db
         .prepare(
           `UPDATE maps_provider_state
-           SET consecutive_failures = ?, updated_at_iso = ?
+           SET status = 'LOCKED_BILLING_OR_API_CHANGE',
+               locked_reason = ?,
+               locked_at_iso = ?,
+               consecutive_failures = ?,
+               last_block_alert_iso = ?,
+               updated_at_iso = ?
            WHERE provider = ?`,
         )
-        .run(nextFailures, nowIso, provider);
-      return { locked: false, status: state.status };
-    }
+        .run(lockReason, nowIso, nextFailures, nowIso, nowIso, provider);
 
-    const lockReason = billingSignal
-      ? `API retornou sinal de bloqueio/cobrança/mudança de plano (${detail.httpStatus ? `HTTP ${detail.httpStatus} — ` : ""}${cleanErr}). Provedor travado permanentemente até sua aprovação explícita em /admin/verificacao.`
-      : `Provedor falhou ${nextFailures}x consecutivas (${cleanErr}). Travado preventivamente até verificação do admin em /admin/verificacao.`;
-
-    const wasAlreadyLocked = state.status === "LOCKED_BILLING_OR_API_CHANGE";
-
-    this.db
-      .prepare(
-        `UPDATE maps_provider_state
-         SET status = 'LOCKED_BILLING_OR_API_CHANGE',
-             locked_reason = ?,
-             locked_at_iso = ?,
-             consecutive_failures = ?,
-             last_block_alert_iso = ?,
-             updated_at_iso = ?
-         WHERE provider = ?`,
-      )
-      .run(lockReason, nowIso, nextFailures, nowIso, nowIso, provider);
-
-    const dayUsage = this.getUsageForPeriod(provider, "day", dayKey);
-    const monthUsage = this.getUsageForPeriod(provider, "month", monthKey);
-    this.logEvent(
-      provider,
-      "BLOCKED_BILLING_OR_API_CHANGE",
-      lockReason,
-      dayUsage.callsCount,
-      state.daily_cap,
-      monthUsage.callsCount,
-      state.monthly_cap,
-    );
-
-    if (!wasAlreadyLocked) {
-      this.emitAlert({
-        kind: "blocked_billing_or_api_change",
+      const dayUsage = this.getUsageForPeriod(provider, "day", dayKey);
+      const monthUsage = this.getUsageForPeriod(provider, "month", monthKey);
+      this.logEvent(
         provider,
-        providerLabel: desc.displayName,
-        reason: lockReason,
-        dailyUsed: dayUsage.callsCount,
-        dailyCap: state.daily_cap,
-        monthlyUsed: monthUsage.callsCount,
-        monthlyCap: state.monthly_cap,
-        fallbackActive: this.describeNextFallback(provider),
-        occurredAtIso: nowIso,
-      });
+        "BLOCKED_BILLING_OR_API_CHANGE",
+        lockReason,
+        dayUsage.callsCount,
+        state.daily_cap,
+        monthUsage.callsCount,
+        state.monthly_cap,
+      );
+
+      if (!wasAlreadyLocked) {
+        pendingAlert = {
+          kind: "blocked_billing_or_api_change",
+          provider,
+          providerLabel: desc.displayName,
+          reason: lockReason,
+          dailyUsed: dayUsage.callsCount,
+          dailyCap: state.daily_cap,
+          monthlyUsed: monthUsage.callsCount,
+          monthlyCap: state.monthly_cap,
+          fallbackActive: this.describeNextFallback(provider),
+          occurredAtIso: nowIso,
+        };
+      }
+      outcome = { locked: true, status: "LOCKED_BILLING_OR_API_CHANGE" };
+      this.db.exec("COMMIT;");
+    } catch (err) {
+      this.db.exec("ROLLBACK;");
+      throw err;
     }
 
-    return { locked: true, status: "LOCKED_BILLING_OR_API_CHANGE" };
+    if (pendingAlert) {
+      this.emitAlert(pendingAlert);
+    }
+
+    return outcome;
   }
 
   /**
@@ -1510,6 +1573,7 @@ export class GuardedCascadeGeocoder implements GeocodingPort {
   private async fetchJsonStrict(url: string, headers: Record<string, string> = {}): Promise<unknown> {
     const res = await this.fetchImpl(url, {
       method: "GET",
+      redirect: "error",
       headers: {
         Accept: "application/json",
         "User-Agent": "OpenRide-Protocol/0.12 (+https://github.com/augustoheiss/openride)",
@@ -1519,13 +1583,14 @@ export class GuardedCascadeGeocoder implements GeocodingPort {
     });
 
     const text = await res.text();
+    const safeText = this.governor.sanitizeText(text);
     if (!res.ok) {
-      const err = new Error(`HTTP ${res.status}: ${sanitizeSecretText(text)}`) as Error & {
+      const err = new Error(`HTTP ${res.status}: ${safeText}`) as Error & {
         httpStatus?: number;
         bodyText?: string;
       };
       err.httpStatus = res.status;
-      err.bodyText = text;
+      err.bodyText = safeText;
       throw err;
     }
 
@@ -1535,7 +1600,7 @@ export class GuardedCascadeGeocoder implements GeocodingPort {
       const err = new Error("Resposta JSON inválida do provedor de mapas") as Error & {
         bodyText?: string;
       };
-      err.bodyText = text;
+      err.bodyText = safeText;
       throw err;
     }
   }
@@ -1748,9 +1813,30 @@ export class GuardedRoutePreviewService {
     timeoutMs?: number;
   }) {
     this.governor = options.governor;
-    this.osrmBaseUrl = (options.osrmBaseUrl || "https://router.project-osrm.org").replace(/\/+$/, "");
+    const rawOsrm = (options.osrmBaseUrl || "https://router.project-osrm.org").replace(/\/+$/, "");
+    // Allow loopback OSRM only for self-hosted localhost setups, while ALWAYS blocking cloud metadata / private SSRF in real network mode
+    if (!options.fetchImpl) {
+      assertSafeAgentUrl(rawOsrm, { allowLoopback: true });
+    } else {
+      const parsed = new URL(rawOsrm);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new Error(`Invalid OSRM base URL protocol: ${parsed.protocol}`);
+      }
+    }
+    this.osrmBaseUrl = rawOsrm;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = options.timeoutMs ?? 3000;
+  }
+
+  private downsampleRouteCoords(coords: Array<[number, number]>, maxPoints = 1200): Array<[number, number]> {
+    if (coords.length <= maxPoints) return coords;
+    const step = (coords.length - 1) / (maxPoints - 1);
+    const out: Array<[number, number]> = [];
+    for (let i = 0; i < maxPoints - 1; i++) {
+      out.push(coords[Math.round(i * step)]!);
+    }
+    out.push(coords[coords.length - 1]!);
+    return out;
   }
 
   async previewRoute(input: {
@@ -1765,10 +1851,11 @@ export class GuardedRoutePreviewService {
     const cached = this.governor.getCachedRoute(fromLat, fromLng, toLat, toLng);
     if (cached) return cached;
 
-    // 1. Primary 100% Free Road Routing: OSRM
+    // 1. Primary 100% Free Road Routing: OSRM (overview=simplified keeps SQLite cache compact)
     try {
-      const url = `${this.osrmBaseUrl}/route/v1/driving/${fromLng},${fromLat};${toLng},${toLat}?overview=full&geometries=geojson`;
+      const url = `${this.osrmBaseUrl}/route/v1/driving/${fromLng},${fromLat};${toLng},${toLat}?overview=simplified&geometries=geojson`;
       const resp = await this.fetchImpl(url, {
+        redirect: "error",
         headers: { "User-Agent": "OpenRide-Protocol/0.12 (+https://github.com/augustoheiss/openride)" },
         signal: AbortSignal.timeout(this.timeoutMs),
       });
@@ -1789,7 +1876,7 @@ export class GuardedRoutePreviewService {
             provider: "osrm",
             distanceKm: Number((route.distance / 1000).toFixed(2)),
             durationMin: Math.max(1, Math.round(route.duration / 60)),
-            coordinates: coords.map(([lng, lat]) => [lat, lng]),
+            coordinates: this.downsampleRouteCoords(coords.map(([lng, lat]) => [lat, lng])),
           };
           this.governor.setCachedRoute(fromLat, fromLng, toLat, toLng, result);
           return { ...result, cached: false };
@@ -1818,6 +1905,7 @@ export class GuardedRoutePreviewService {
           const resp = await this.fetchImpl(
             `${base}/routing/1/calculateRoute/${fromLat},${fromLng}:${toLat},${toLng}/json?${params.toString()}`,
             {
+              redirect: "error",
               headers: { Accept: "application/json" },
               signal: AbortSignal.timeout(this.timeoutMs),
             },
@@ -1853,11 +1941,15 @@ export class GuardedRoutePreviewService {
                 provider: "tomtom-routing",
                 distanceKm: Number(Math.max(0.1, distM / 1000).toFixed(2)),
                 durationMin: Math.max(1, Math.round(timeSec / 60)),
-                coordinates,
+                coordinates: this.downsampleRouteCoords(coordinates),
               };
               this.governor.setCachedRoute(fromLat, fromLng, toLat, toLng, result);
               return { ...result, cached: false };
             }
+            this.governor.recordProviderFailure("tomtom", {
+              httpStatus: 200,
+              errorText: "Resposta HTTP 200 sem rota válida do TomTom Routing.",
+            });
           }
         }
       } catch (err) {
@@ -1884,6 +1976,7 @@ export class GuardedRoutePreviewService {
             apiKey,
           });
           const resp = await this.fetchImpl(`${base}/v1/routing?${params.toString()}`, {
+            redirect: "error",
             headers: { Accept: "application/json" },
             signal: AbortSignal.timeout(this.timeoutMs),
           });
@@ -1923,11 +2016,15 @@ export class GuardedRoutePreviewService {
                 provider: "geoapify-routing",
                 distanceKm: Number(Math.max(0.1, distM / 1000).toFixed(2)),
                 durationMin: Math.max(1, Math.round(timeSec / 60)),
-                coordinates: flatLngLat.map(([lng, lat]) => [lat, lng]),
+                coordinates: this.downsampleRouteCoords(flatLngLat.map(([lng, lat]) => [lat, lng])),
               };
               this.governor.setCachedRoute(fromLat, fromLng, toLat, toLng, result);
               return { ...result, cached: false };
             }
+            this.governor.recordProviderFailure("geoapify", {
+              httpStatus: 200,
+              errorText: "Resposta HTTP 200 sem rota válida do Geoapify Routing.",
+            });
           }
         }
       } catch (err) {

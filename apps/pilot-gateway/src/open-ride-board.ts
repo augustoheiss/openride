@@ -1319,6 +1319,141 @@ export class OpenRideBoardService {
     }));
   }
 
+  listAlertsForDriver(driverId: string, limit = 200): OpenRideAlertLogEntry[] {
+    const clamped = Math.max(1, Math.min(500, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT request_id, driver_id, channel, anchor_source, distance_km, provider,
+                delivery_status, external_id, error_message, sent_at_iso
+         FROM open_request_alert_log
+         WHERE driver_id = ?
+         ORDER BY sent_at_iso DESC
+         LIMIT ?`,
+      )
+      .all(driverId, clamped) as Array<{
+      request_id: string;
+      driver_id: string;
+      channel: AlertDeliveryChannel;
+      anchor_source: "active_ride_dropoff" | "live_gps" | "base_location";
+      distance_km: number;
+      provider: string;
+      delivery_status: "pending" | "sent" | "failed" | "skipped_disabled";
+      external_id: string | null;
+      error_message: string | null;
+      sent_at_iso: string;
+    }>;
+    return rows.map((r) => ({
+      requestId: r.request_id,
+      driverId: r.driver_id,
+      channel: r.channel,
+      anchorSource: r.anchor_source,
+      distanceKm: r.distance_km,
+      provider: r.provider,
+      deliveryStatus: r.delivery_status,
+      externalId: r.external_id ?? undefined,
+      errorMessage: r.error_message ?? undefined,
+      sentAtIso: r.sent_at_iso,
+    }));
+  }
+
+  listRequestsByPassenger(passengerId: string, limit = 200): OpenRideRequestPublic[] {
+    const clamped = Math.max(1, Math.min(500, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM open_ride_requests
+         WHERE passenger_id = ?
+         ORDER BY created_at_iso DESC
+         LIMIT ?`,
+      )
+      .all(passengerId, clamped) as unknown as OpenRequestRow[];
+    return rows.map((r) => rowToPublic(r));
+  }
+
+  /**
+   * Returns the server-recorded passenger name for a claimed booking (used by chat/nudge
+   * without trusting client-supplied sender labels).
+   */
+  getPassengerNameByBooking(driverId: string, bookingId: string): string | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT passenger_name FROM open_ride_requests
+         WHERE claimed_by_driver_id = ? AND booking_id = ?
+         LIMIT 1`,
+      )
+      .get(driverId, bookingId) as { passenger_name?: string } | undefined;
+    const name = row?.passenger_name?.trim();
+    return name ? name : undefined;
+  }
+
+  /**
+   * LGPD Art. 18 erasure for a driver: purges open_request_alert_log rows and anonymizes
+   * driver display name references inside historical open_ride_requests.
+   */
+  purgeDriverData(driverId: string): { deletedAlertLogs: number; anonymizedRequests: number } {
+    return this.withImmediateTx(() => {
+      const a = this.db
+        .prepare(`DELETE FROM open_request_alert_log WHERE driver_id = ?`)
+        .run(driverId);
+      const r1 = this.db
+        .prepare(
+          `UPDATE open_ride_requests
+           SET claimed_by_display_name = 'Motorista removido (LGPD)'
+           WHERE claimed_by_driver_id = ? AND claimed_by_display_name IS NOT NULL`,
+        )
+        .run(driverId);
+      const r2 = this.db
+        .prepare(
+          `UPDATE open_ride_requests
+           SET target_driver_display_name = 'Motorista removido (LGPD)'
+           WHERE target_driver_id = ? AND target_driver_display_name IS NOT NULL`,
+        )
+        .run(driverId);
+      return {
+        deletedAlertLogs: Number(a.changes ?? 0),
+        anonymizedRequests: Number(r1.changes ?? 0) + Number(r2.changes ?? 0),
+      };
+    });
+  }
+
+  /**
+   * LGPD Art. 18 erasure for a passenger: scrubs encrypted phone contact, name, notes,
+   * cancels open requests and returns affected count + related (driverId, bookingId) pairs.
+   */
+  purgePassengerData(
+    passengerId: string,
+    nowIso: string = new Date().toISOString(),
+  ): { purgedRequests: number; relatedBookings: Array<{ driverId: string; bookingId: string }> } {
+    return this.withImmediateTx(() => {
+      const bookingRows = this.db
+        .prepare(
+          `SELECT claimed_by_driver_id, booking_id FROM open_ride_requests
+           WHERE passenger_id = ? AND claimed_by_driver_id IS NOT NULL AND booking_id IS NOT NULL`,
+        )
+        .all(passengerId) as Array<{ claimed_by_driver_id: string; booking_id: string }>;
+
+      const upd = this.db
+        .prepare(
+          `UPDATE open_ride_requests
+           SET passenger_name = 'Passageiro removido (LGPD)',
+               passenger_contact_enc = NULL,
+               notes = NULL,
+               claimed_payload_json = NULL,
+               status = CASE WHEN status = 'OPEN' THEN 'CANCELLED' ELSE status END,
+               updated_at_iso = ?
+           WHERE passenger_id = ?`,
+        )
+        .run(nowIso, passengerId);
+
+      return {
+        purgedRequests: Number(upd.changes ?? 0),
+        relatedBookings: bookingRows.map((r) => ({
+          driverId: r.claimed_by_driver_id,
+          bookingId: r.booking_id,
+        })),
+      };
+    });
+  }
+
   close(): void {
     this.db.close();
   }
