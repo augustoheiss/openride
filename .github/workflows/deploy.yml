@@ -42,6 +42,9 @@ jobs:
       - name: Run CLI simulator smoke check
         run: npm run sim:cli
 
+      - name: Lint & unit-test VPS deploy script (bash -n, shellcheck, env/umask)
+        run: bash scripts/ci-test-deploy-script.sh
+
       - name: Validate Caddyfile & production Docker Compose syntax
         run: |
           set -euo pipefail
@@ -57,8 +60,30 @@ jobs:
           OPENRIDE_KYC_VAULT_KEY=ci-validate-kyc-vault-key-32-chars-min \
           docker compose -f deploy/docker-compose.prod.yml config -q
 
-      - name: Validate production Docker image build
-        run: docker build -t openride-app:ci .
+      - name: Validate production Docker image build (including hostile 0600 host permissions)
+        run: |
+          set -euo pipefail
+          restore_perms() {
+            chmod 644 apps/pilot-gateway/public/index.html apps/pilot-gateway/public/termos.html 2>/dev/null || true
+          }
+          trap restore_perms EXIT
+          # Simulate restrictive host umask 077 (0600 files) so CI proves Dockerfile repairs permissions for USER node
+          chmod 600 apps/pilot-gateway/public/index.html apps/pilot-gateway/public/termos.html
+          docker build -t openride-app:ci .
+          restore_perms
+
+          # Prove non-root USER node inside the built image can read 100% of static public assets & packages
+          docker run --rm --entrypoint sh openride-app:ci -c '
+            set -e
+            test "$(id -u)" -ne 0
+            UNREADABLE=$(find /app/apps/pilot-gateway/public /app/packages -type f ! -readable)
+            if [ -n "${UNREADABLE}" ]; then
+              echo "Unreadable files for container user $(id -un):"
+              echo "${UNREADABLE}"
+              exit 1
+            fi
+            echo "Verified 100% readable files for container user $(id -un)."
+          '
 
       - name: Smoke-test production Docker container (fresh + v0.7/v0.8 SQLite upgrades)
         run: |
@@ -165,6 +190,9 @@ jobs:
       group: production-vps-deploy
       cancel-in-progress: false
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Deploy over SSH (with pre-deploy backup & automatic rollback)
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
@@ -212,7 +240,7 @@ jobs:
             fi
           done
 
-          # Prepend secret assignments inside the 0600 script piped via stdin (NEVER passed via /proc/cmdline!)
+          # Prepend secret assignments + versioned scripts/vps-deploy.sh into a 0600 temp file piped via stdin (NEVER argv!)
           {
             printf 'REVIEWER_EMAIL_B64=%q\n' "${REVIEWER_EMAIL_B64}"
             printf 'INVITE_CODE_B64=%q\n' "${INVITE_CODE_B64}"
@@ -220,181 +248,7 @@ jobs:
             printf 'GEOAPIFY_KEY_B64=%q\n' "${GEOAPIFY_KEY_B64}"
             printf 'LOCATIONIQ_KEY_B64=%q\n' "${LOCATIONIQ_KEY_B64}"
             printf 'REVIEWER_PASS_B64=%q\n' "${REVIEWER_PASS_B64}"
-            cat <<'REMOTE'
-          set -euo pipefail
-          umask 022
-          cd /srv/openride
-
-          COMPOSE_ARGS=(
-            -f deploy/docker-compose.prod.yml
-            -f deploy/docker-compose.vps.yml
-            --env-file deploy/.env
-          )
-
-          PREV_SHA=$(git rev-parse HEAD)
-          HAS_ROLLBACK_IMAGE=0
-          if docker image inspect openride-app:local >/dev/null 2>&1; then
-            docker tag openride-app:local openride-app:rollback
-            HAS_ROLLBACK_IMAGE=1
-            echo "Tagged previous image openride-app:rollback (commit ${PREV_SHA})"
-          fi
-
-          # Preserve deploy/.env snapshot (0600) so automatic rollback restores both code and env
-          HAS_ENV_BACKUP=0
-          if [ -f deploy/.env ]; then
-            (umask 077 && cp -p deploy/.env deploy/.env.bak && chmod 600 deploy/.env.bak)
-            HAS_ENV_BACKUP=1
-          fi
-
-          # Online atomic SQLite snapshot before pulling or running any DB migration
-          if docker inspect -f '{{.State.Running}}' openride-app 2>/dev/null | grep -q '^true$'; then
-            echo "Running pre-deploy atomic SQLite backup..."
-            docker exec openride-app ./node_modules/.bin/tsx scripts/backup-sqlite.ts --mode=real --data-dir=/app/data/pilot-real \
-              || echo "WARN: pre-deploy backup failed; continuing carefully"
-          fi
-
-          git fetch origin main
-          git checkout main
-          git pull --ff-only origin main
-          # Repair any restrictive permissions on static/app files before docker build (USER node needs a+rX)
-          chmod -R a+rX apps packages scripts
-
-          if [ -f deploy/.env ]; then
-            upsert_env_var() {
-              VAR_NAME="$1"
-              RAW_VAL="$2"
-              QUOTE_SINGLE="${3:-0}"
-              (
-                umask 077
-                grep -v "^${VAR_NAME}=" deploy/.env > deploy/.env.tmp || true
-                # Ensure trailing newline before appending
-                if [ -s deploy/.env.tmp ] && [ -n "$(tail -c 1 deploy/.env.tmp)" ]; then
-                  printf '\n' >> deploy/.env.tmp
-                fi
-                if [ "${QUOTE_SINGLE}" = "1" ]; then
-                  printf "%s='%s'\n" "${VAR_NAME}" "${RAW_VAL}" >> deploy/.env.tmp
-                else
-                  printf '%s=%s\n' "${VAR_NAME}" "${RAW_VAL}" >> deploy/.env.tmp
-                fi
-                chmod 600 deploy/.env.tmp
-                mv deploy/.env.tmp deploy/.env
-              )
-            }
-
-            if [ -n "${REVIEWER_EMAIL_B64}" ]; then
-              REVIEWER_EMAIL="$(printf '%s' "${REVIEWER_EMAIL_B64}" | base64 -d 2>/dev/null | tr -d '\r\n' || true)"
-              if ! printf '%s' "${REVIEWER_EMAIL}" | grep -Eq '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'; then
-                echo "::error::Invalid OPENRIDE_REVIEWER_ALERT_EMAIL secret format."
-                exit 1
-              fi
-              upsert_env_var "OPENRIDE_REVIEWER_ALERT_EMAIL" "${REVIEWER_EMAIL}" 0
-              echo "Synced OPENRIDE_REVIEWER_ALERT_EMAIL into deploy/.env (masked)."
-            fi
-
-            # NEVER wipe OPENRIDE_INVITE_CODE when the GitHub secret is unset (preserves VPS-configured invite gate!)
-            if [ -n "${INVITE_CODE_B64}" ]; then
-              INVITE_CODE_VAL="$(printf '%s' "${INVITE_CODE_B64}" | base64 -d 2>/dev/null | tr -d '\r\n' || true)"
-              if [ -z "${INVITE_CODE_VAL}" ] || ! printf '%s' "${INVITE_CODE_VAL}" | grep -Eq '^[A-Za-z0-9._:@/+=-]{3,128}$'; then
-                echo "::error::Invalid OPENRIDE_INVITE_CODE secret format."
-                exit 1
-              fi
-              upsert_env_var "OPENRIDE_INVITE_CODE" "${INVITE_CODE_VAL}" 0
-              echo "Synced OPENRIDE_INVITE_CODE into deploy/.env (masked)."
-            fi
-
-            sync_optional_key() {
-              VAR_NAME="$1"
-              RAW_B64="$2"
-              if [ -n "${RAW_B64}" ]; then
-                VAL="$(printf '%s' "${RAW_B64}" | base64 -d 2>/dev/null | tr -d '\r\n' || true)"
-                if [ -z "${VAL}" ] || ! printf '%s' "${VAL}" | grep -Eq '^[A-Za-z0-9._:@/+=-]{6,256}$'; then
-                  echo "::error::Invalid ${VAR_NAME} secret format."
-                  exit 1
-                fi
-                upsert_env_var "${VAR_NAME}" "${VAL}" 0
-                echo "Synced ${VAR_NAME} into deploy/.env (masked)."
-              fi
-            }
-            sync_optional_key "OPENRIDE_TOMTOM_API_KEY" "${TOMTOM_KEY_B64}"
-            sync_optional_key "OPENRIDE_GEOAPIFY_API_KEY" "${GEOAPIFY_KEY_B64}"
-            sync_optional_key "OPENRIDE_LOCATIONIQ_API_KEY" "${LOCATIONIQ_KEY_B64}"
-
-            if [ -n "${REVIEWER_PASS_B64}" ]; then
-              REV_PASS="$(printf '%s' "${REVIEWER_PASS_B64}" | base64 -d 2>/dev/null | tr -d '\r\n' || true)"
-              # Support strong passwords with special symbols (!, $, #, %, &, *, ?, etc.), rejecting only single-quotes/control chars
-              if [ "${#REV_PASS}" -lt 12 ] || [ "${#REV_PASS}" -gt 256 ] || printf '%s' "${REV_PASS}" | grep -q "'"; then
-                echo "::error::Invalid OPENRIDE_REVIEWER_PASSWORD secret (must be 12-256 printable chars without single quotes)."
-                exit 1
-              fi
-              upsert_env_var "OPENRIDE_REVIEWER_PASSWORD" "${REV_PASS}" 1
-              echo "Synced OPENRIDE_REVIEWER_PASSWORD into deploy/.env (masked)."
-            fi
-            chmod 600 deploy/.env
-          fi
-
-          docker compose "${COMPOSE_ARGS[@]}" up -d --build openride backup
-
-          echo "Waiting for openride-app healthcheck..."
-          HEALTHY=0
-          for i in $(seq 1 20); do
-            STATUS=$(docker inspect -f '{{.State.Health.Status}}' openride-app 2>/dev/null || echo "missing")
-            STATE=$(docker inspect -f '{{.State.Status}}' openride-app 2>/dev/null || echo "missing")
-            echo "Attempt ${i}/20: openride-app state=${STATE} health=${STATUS}"
-            if [ "${STATUS}" = "healthy" ]; then
-              HEALTHY=1
-              break
-            fi
-            sleep 3
-          done
-
-          if [ "${HEALTHY}" -eq 1 ]; then
-            echo "Verifying live HTML & API routes inside openride-app..."
-            if ! docker exec openride-app node -e 'const routes=["/","/book","/meu-painel","/central","/termos","/sw.js","/api/public/config"]; Promise.all(routes.map(async (r)=>{const res=await fetch("http://127.0.0.1:4100"+r); console.log("POST-DEPLOY",r,"->",res.status); if(res.status!==200) throw new Error(r+" returned HTTP "+res.status);})).catch((err)=>{console.error(err); process.exit(1);});'; then
-              echo "::error::Post-deploy HTML/API route verification failed!"
-              HEALTHY=0
-            fi
-          fi
-
-          if [ "${HEALTHY}" -ne 1 ]; then
-            echo "::error::openride-app failed healthcheck after deploy; recent logs:"
-            docker logs --tail 80 openride-app 2>&1 || true
-
-            if [ "${HAS_ENV_BACKUP}" -eq 1 ] && [ -f deploy/.env.bak ]; then
-              mv deploy/.env.bak deploy/.env
-              chmod 600 deploy/.env
-              echo "Restored previous deploy/.env from deploy/.env.bak."
-            fi
-
-            if [ "${HAS_ROLLBACK_IMAGE}" -eq 1 ]; then
-              echo ">>> Initiating automatic rollback to ${PREV_SHA} (openride-app:rollback)..."
-              git reset --hard "${PREV_SHA}"
-              docker tag openride-app:rollback openride-app:local
-              docker compose "${COMPOSE_ARGS[@]}" up -d --no-build openride backup
-
-              ROLLED_BACK=0
-              for r in $(seq 1 15); do
-                RB_STATUS=$(docker inspect -f '{{.State.Health.Status}}' openride-app 2>/dev/null || echo "missing")
-                echo "Rollback attempt ${r}/15: openride-app health=${RB_STATUS}"
-                if [ "${RB_STATUS}" = "healthy" ]; then
-                  ROLLED_BACK=1
-                  break
-                fi
-                sleep 3
-              done
-              if [ "${ROLLED_BACK}" -eq 1 ]; then
-                echo ">>> Automatic rollback SUCCEEDED: production restored to ${PREV_SHA}."
-              else
-                echo "::error::Automatic rollback ALSO failed healthcheck! Manual VPS check required."
-              fi
-            fi
-            exit 1
-          fi
-
-          rm -f deploy/.env.bak || true
-          docker image prune -f >/dev/null 2>&1 || true
-          echo "DEPLOY_COMMIT=$(git rev-parse --short HEAD)"
-          docker ps --format "table {{.Names}}\t{{.Status}}"
-          REMOTE
+            tr -d '\r' < scripts/vps-deploy.sh
           } > /tmp/openride-vps-deploy.sh
           chmod 600 /tmp/openride-vps-deploy.sh
 
@@ -416,3 +270,40 @@ jobs:
             fi
             exit "${SSH_EXIT}"
           done
+
+      - name: External HTTPS verification (Caddy + TLS + live HTML/API)
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          PUBLIC_DOMAIN: ${{ vars.OPENRIDE_PUBLIC_DOMAIN || 'openride.network' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${VPS_HOST}" ]; then
+            echo "Deploy secrets not configured; skipping external HTTPS verification."
+            exit 0
+          fi
+
+          BASE_URL="https://${PUBLIC_DOMAIN}"
+          echo "Verifying live public HTTPS endpoints on ${BASE_URL}..."
+          for ROUTE in "/" "/termos" "/central" "/api/public/config"; do
+            OK=0
+            HTTP_CODE="000"
+            for attempt in 1 2 3 4 5; do
+              HTTP_CODE="$(curl -sS --max-time 10 -o /tmp/ext-body.txt -w "%{http_code}" "${BASE_URL}${ROUTE}" || echo "000")"
+              echo "[ext ${attempt}/5] GET ${BASE_URL}${ROUTE} -> HTTP ${HTTP_CODE}"
+              if [ "${HTTP_CODE}" = "200" ]; then
+                OK=1
+                break
+              fi
+              sleep 3
+            done
+            if [ "${OK}" -ne 1 ]; then
+              echo "::error::External HTTPS verification failed on ${BASE_URL}${ROUTE} (last HTTP ${HTTP_CODE})"
+              head -c 400 /tmp/ext-body.txt || true
+              exit 1
+            fi
+          done
+          grep -q '"mode":"real"' /tmp/ext-body.txt || {
+            echo "::error::External /api/public/config did not report mode=real!"
+            exit 1
+          }
+          echo "External HTTPS verification PASSED on ${BASE_URL}!"

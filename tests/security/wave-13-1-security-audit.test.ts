@@ -819,11 +819,21 @@ describe("Wave 13.1 — Security Audit Regression Suite (Waves 10–13 Hardening
       path.resolve(process.cwd(), ".github", "workflows", "deploy.yml"),
       "utf8",
     );
-    expect(deployYml).toContain("chmod 600 deploy/.env");
-    expect(deployYml).toContain("deploy/.env.bak");
+    expect(deployYml).toContain("bash scripts/ci-test-deploy-script.sh");
+    expect(deployYml).toContain("chmod 600 apps/pilot-gateway/public/index.html");
+    expect(deployYml).toContain("scripts/vps-deploy.sh");
+    expect(deployYml).toContain("External HTTPS verification");
     expect(deployYml).not.toContain("--reviewer-password");
-    expect(deployYml).toContain("chmod -R a+rX apps packages scripts");
-    expect(deployYml).toContain("POST-DEPLOY");
+
+    const vpsDeploySh = fs.readFileSync(
+      path.resolve(process.cwd(), "scripts", "vps-deploy.sh"),
+      "utf8",
+    );
+    expect(vpsDeploySh).toContain("umask 022");
+    expect(vpsDeploySh).toContain("chmod 600");
+    expect(vpsDeploySh).toContain("deploy/.env.bak");
+    expect(vpsDeploySh).toContain("chmod -R a+rX apps packages scripts");
+    expect(vpsDeploySh).toContain("POST-DEPLOY");
 
     const dockerfile = fs.readFileSync(path.resolve(process.cwd(), "Dockerfile"), "utf8");
     expect(dockerfile).toContain("chmod -R a+rX /app/apps /app/packages /app/scripts");
