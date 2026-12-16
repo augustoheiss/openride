@@ -822,5 +822,10 @@ describe("Wave 13.1 — Security Audit Regression Suite (Waves 10–13 Hardening
     expect(deployYml).toContain("chmod 600 deploy/.env");
     expect(deployYml).toContain("deploy/.env.bak");
     expect(deployYml).not.toContain("--reviewer-password");
+    expect(deployYml).toContain("chmod -R a+rX apps packages scripts");
+    expect(deployYml).toContain("POST-DEPLOY");
+
+    const dockerfile = fs.readFileSync(path.resolve(process.cwd(), "Dockerfile"), "utf8");
+    expect(dockerfile).toContain("chmod -R a+rX /app/apps /app/packages /app/scripts");
   });
 });

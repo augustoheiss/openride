@@ -124,7 +124,7 @@ jobs:
               exit 1
             fi
 
-            for ROUTE in "/" "/api/telemetry/snapshot" "/api/public/config" "/api/public/drivers" "/.well-known/agent-card.json" "/termos" "/sw.js" "/favicon.ico"; do
+            for ROUTE in "/" "/book" "/meu-painel" "/central" "/api/telemetry/snapshot" "/api/public/config" "/api/public/drivers" "/.well-known/agent-card.json" "/termos" "/sw.js" "/favicon.ico"; do
               HTTP_CODE=$(curl -sS -o /tmp/smoke-body.txt -w "%{http_code}" "http://127.0.0.1:4199${ROUTE}")
               echo "[${SCENARIO}] GET ${ROUTE} -> HTTP ${HTTP_CODE}"
               if [ "${HTTP_CODE}" != "200" ]; then
@@ -222,7 +222,7 @@ jobs:
             printf 'REVIEWER_PASS_B64=%q\n' "${REVIEWER_PASS_B64}"
             cat <<'REMOTE'
           set -euo pipefail
-          umask 077
+          umask 022
           cd /srv/openride
 
           COMPOSE_ARGS=(
@@ -242,8 +242,7 @@ jobs:
           # Preserve deploy/.env snapshot (0600) so automatic rollback restores both code and env
           HAS_ENV_BACKUP=0
           if [ -f deploy/.env ]; then
-            cp -p deploy/.env deploy/.env.bak
-            chmod 600 deploy/.env.bak
+            (umask 077 && cp -p deploy/.env deploy/.env.bak && chmod 600 deploy/.env.bak)
             HAS_ENV_BACKUP=1
           fi
 
@@ -257,24 +256,29 @@ jobs:
           git fetch origin main
           git checkout main
           git pull --ff-only origin main
+          # Repair any restrictive permissions on static/app files before docker build (USER node needs a+rX)
+          chmod -R a+rX apps packages scripts
 
           if [ -f deploy/.env ]; then
             upsert_env_var() {
               VAR_NAME="$1"
               RAW_VAL="$2"
               QUOTE_SINGLE="${3:-0}"
-              grep -v "^${VAR_NAME}=" deploy/.env > deploy/.env.tmp || true
-              # Ensure trailing newline before appending
-              if [ -s deploy/.env.tmp ] && [ -n "$(tail -c 1 deploy/.env.tmp)" ]; then
-                printf '\n' >> deploy/.env.tmp
-              fi
-              if [ "${QUOTE_SINGLE}" = "1" ]; then
-                printf "%s='%s'\n" "${VAR_NAME}" "${RAW_VAL}" >> deploy/.env.tmp
-              else
-                printf '%s=%s\n' "${VAR_NAME}" "${RAW_VAL}" >> deploy/.env.tmp
-              fi
-              chmod 600 deploy/.env.tmp
-              mv deploy/.env.tmp deploy/.env
+              (
+                umask 077
+                grep -v "^${VAR_NAME}=" deploy/.env > deploy/.env.tmp || true
+                # Ensure trailing newline before appending
+                if [ -s deploy/.env.tmp ] && [ -n "$(tail -c 1 deploy/.env.tmp)" ]; then
+                  printf '\n' >> deploy/.env.tmp
+                fi
+                if [ "${QUOTE_SINGLE}" = "1" ]; then
+                  printf "%s='%s'\n" "${VAR_NAME}" "${RAW_VAL}" >> deploy/.env.tmp
+                else
+                  printf '%s=%s\n' "${VAR_NAME}" "${RAW_VAL}" >> deploy/.env.tmp
+                fi
+                chmod 600 deploy/.env.tmp
+                mv deploy/.env.tmp deploy/.env
+              )
             }
 
             if [ -n "${REVIEWER_EMAIL_B64}" ]; then
@@ -342,6 +346,14 @@ jobs:
             fi
             sleep 3
           done
+
+          if [ "${HEALTHY}" -eq 1 ]; then
+            echo "Verifying live HTML & API routes inside openride-app..."
+            if ! docker exec openride-app node -e 'const routes=["/","/book","/meu-painel","/central","/termos","/sw.js","/api/public/config"]; Promise.all(routes.map(async (r)=>{const res=await fetch("http://127.0.0.1:4100"+r); console.log("POST-DEPLOY",r,"->",res.status); if(res.status!==200) throw new Error(r+" returned HTTP "+res.status);})).catch((err)=>{console.error(err); process.exit(1);});'; then
+              echo "::error::Post-deploy HTML/API route verification failed!"
+              HEALTHY=0
+            fi
+          fi
 
           if [ "${HEALTHY}" -ne 1 ]; then
             echo "::error::openride-app failed healthcheck after deploy; recent logs:"

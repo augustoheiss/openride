@@ -25,7 +25,7 @@ COPY --from=builder /app/packages ./packages
 COPY --from=builder /app/apps ./apps
 COPY --from=builder /app/scripts ./scripts
 
-RUN mkdir -p /app/data && chown -R node:node /app/data
+RUN mkdir -p /app/data && chown -R node:node /app/data && chmod -R a+rX /app/apps /app/packages /app/scripts
 USER node
 
 EXPOSE 4100
