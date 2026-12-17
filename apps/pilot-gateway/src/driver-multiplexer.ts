@@ -266,7 +266,17 @@ export class DriverAgentMultiplexer {
    * AgentCards, and warm runtimes point to the live gateway origin (`http://host:port/a2a/:driverId`).
    */
   bindGatewayServer(baseUrl: string, port: number, httpServer: Server): void {
-    this.gatewayBaseUrl = baseUrl.replace(/\/+$/, "");
+    let normalizedBase = baseUrl.replace(/\/+$/, "");
+    try {
+      const parsed = new URL(normalizedBase);
+      if (parsed.hostname === "0.0.0.0" || parsed.hostname === "::" || parsed.hostname === "[::]") {
+        parsed.hostname = "127.0.0.1";
+        normalizedBase = parsed.origin;
+      }
+    } catch {
+      // Keep original string if unparseable
+    }
+    this.gatewayBaseUrl = normalizedBase;
     this.gatewayPort = port;
     this.gatewayHttpServer = httpServer;
 

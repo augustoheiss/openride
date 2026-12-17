@@ -201,6 +201,26 @@ describe("Wave 15 (Onda 3) — A2A Multiplexing, Encrypted Off-Site Backup, Stri
     const reHealthRes = await fetch(`${gw.url}/a2a/${encodeURIComponent(driverIds[0]!)}/health`);
     expect(reHealthRes.status).toBe(200);
     expect(gw.multiplexer.warmRuntimeCount).toBeLessThanOrEqual(2);
+
+    // 4. Docker / VPS wildcard bind (`host: "0.0.0.0"`) with pre-existing approved drivers must normalize
+    // internal A2A origins to 127.0.0.1 (never crashing SSRF guard on 0.0.0.0!)
+    await gw.close();
+    gateways.pop();
+    const gwWildcard = await startPilotGateway({
+      mode: "real",
+      requireKyc: false,
+      host: "0.0.0.0",
+      port: 0,
+      dataDir,
+    });
+    gateways.push(gwWildcard);
+    const bootedFirst = gwWildcard.drivers.get(driverIds[0]!);
+    expect(bootedFirst).toBeDefined();
+    expect(bootedFirst!.url).toBe(`http://127.0.0.1:${gwWildcard.port}/a2a/${encodeURIComponent(driverIds[0]!)}`);
+    const wildcardCardRes = await fetch(
+      `http://127.0.0.1:${gwWildcard.port}/a2a/${encodeURIComponent(driverIds[0]!)}/.well-known/agent-card.json`,
+    );
+    expect(wildcardCardRes.status).toBe(200);
   });
 
   it("creates AES-256-GCM ORBK1 backup bundles excluding kyc-vault, uploads via AWS SigV4 with SSRF guard, and alerts on failure", async () => {

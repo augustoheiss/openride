@@ -2396,14 +2396,17 @@ export async function startPilotGateway(
 
   const addr = server.address() as AddressInfo;
   const url = `http://${host}:${addr.port}`;
-  boundGatewayOrigin = new URL(url).origin;
+  const internalLoopbackHost =
+    host === "0.0.0.0" || host === "::" || host === "[::]" ? "127.0.0.1" : host;
+  const internalGatewayUrl = `http://${internalLoopbackHost}:${addr.port}`;
+  boundGatewayOrigin = new URL(internalGatewayUrl).origin;
   if (!explicitPublicBaseUrl) {
     resolvedPublicBaseUrl = url;
   }
 
-  // Bind multiplexed in-process driver handles to the live gateway origin, reconcile local peer URLs,
-  // and register all booted drivers into the Federated Directory cleanly!
-  multiplexer.bindGatewayServer(url, addr.port, server);
+  // Bind multiplexed in-process driver handles to the reachable loopback gateway origin
+  // (never wildcard bind addresses like 0.0.0.0 / :: which SSRF guards rightly block!)
+  multiplexer.bindGatewayServer(internalGatewayUrl, addr.port, server);
   gatewayListening = true;
   reconcileLocalTrustedPeerUrls();
   for (const srv of drivers.values()) {
