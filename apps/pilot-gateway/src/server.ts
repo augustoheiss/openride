@@ -111,6 +111,7 @@ import {
 } from "./maps-guardrail.js";
 import { DEFAULT_LANDMARKS, parseNaturalRideIntentAsync } from "./intent-parser.js";
 import { EncryptedKycVault, KycDocumentValidationError } from "./kyc-vault.js";
+import { extractCdtPdfMetadata } from "./cdt-pdf-parser.js";
 import { OpenRideBoardService, type OpenRideRequestPublic } from "./open-ride-board.js";
 import { SlidingWindowRateLimiter } from "./rate-limiter.js";
 import {
@@ -418,13 +419,29 @@ export async function startPilotGateway(
     process.env.OPENRIDE_REQUIRE_PASSENGER_AUTH?.toLowerCase() === "true";
   const googleOAuth =
     options.googleOAuth === null ? null : resolveGoogleOAuthConfigFromEnv(options.googleOAuth);
-  // LGPD housekeeping: purge any abandoned KYC documents older than 7 days on startup
-  kycVault.purgeExpiredFiles();
+  // LGPD housekeeping: purge any abandoned KYC documents older than 7 days on startup & periodically,
+  // keeping SQLite driver_verification_docs and UNDER_REVIEW status cleanly synchronized!
+  const runKycVaultPurgeSync = (nowMs: number = nowFn().getTime()) => {
+    const purgedIds = kycVault.purgeExpiredFiles(7 * 24 * 3_600_000, nowMs);
+    if (purgedIds.length > 0) {
+      auth.reconcilePurgedDocsFromVault(purgedIds, new Date(nowMs).toISOString());
+    }
+  };
+  runKycVaultPurgeSync();
+  const kycPurgeTimer = setInterval(() => {
+    try {
+      runKycVaultPurgeSync();
+    } catch {
+      // Best-effort periodic LGPD housekeeping
+    }
+  }, 6 * 3_600_000);
+  kycPurgeTimer.unref();
 
   const loginRateLimiter = new SlidingWindowRateLimiter(
     options.loginRateLimitMax ?? 5,
     options.loginRateLimitWindowMs ?? 15 * 60_000,
   );
+  const loginIpRateLimiter = new SlidingWindowRateLimiter(25, 15 * 60_000);
   const reviewerRateLimiter = new SlidingWindowRateLimiter(
     options.loginRateLimitMax ?? 5,
     options.loginRateLimitWindowMs ?? 15 * 60_000,
@@ -436,8 +453,10 @@ export async function startPilotGateway(
   const financeApiKeyRateLimiter = new SlidingWindowRateLimiter(20, 15 * 60_000);
   const kycUploadRateLimiter = new SlidingWindowRateLimiter(15, 15 * 60_000);
   const forgotPasswordRateLimiter = new SlidingWindowRateLimiter(5, 15 * 60_000);
+  const forgotIpRateLimiter = new SlidingWindowRateLimiter(10, 15 * 60_000);
   const publicGeocodeRateLimiter = new SlidingWindowRateLimiter(60, 60_000);
   const publicRouteRateLimiter = new SlidingWindowRateLimiter(60, 60_000);
+  const publicParseIntentRateLimiter = new SlidingWindowRateLimiter(30, 60_000);
   const publicQuoteRateLimiter = new SlidingWindowRateLimiter(30, 60_000);
   const publicConfirmRateLimiter = new SlidingWindowRateLimiter(20, 60_000);
   const chatRateLimiter = new SlidingWindowRateLimiter(30, 60_000);
@@ -446,6 +465,8 @@ export async function startPilotGateway(
   const twoFaRateLimiter = new SlidingWindowRateLimiter(8, 15 * 60_000);
   const perDriverTwoFaRateLimiter = new SlidingWindowRateLimiter(10, 15 * 60_000);
   const passengerAuthRateLimiter = new SlidingWindowRateLimiter(10, 15 * 60_000);
+  const paxLoginIpRateLimiter = new SlidingWindowRateLimiter(25, 15 * 60_000);
+  const alertTestIpRateLimiter = new SlidingWindowRateLimiter(6, 10 * 60_000);
   const pushSubRateLimiter = new SlidingWindowRateLimiter(15, 15 * 60_000);
   const oauthRateLimiter = new SlidingWindowRateLimiter(20, 15 * 60_000);
   const avatarUploadRateLimiter = new SlidingWindowRateLimiter(15, 15 * 60_000);
@@ -502,9 +523,21 @@ export async function startPilotGateway(
 
   // Allow any registered driver in this closed network to issue/verify peer JWTs
   const peerAuth = new HmacJwtPeerAuth(networkSecret);
+  const gatewayMandateKeys = await generateMandateKeyPair();
 
   const drivers = new Map<string, RunningDriverAgentServer>();
   const driverFinanceStores = new Map<string, SqliteDriverFinanceStore>();
+  const getLocalDriverOrigins = (): ReadonlySet<string> => {
+    const origins = new Set<string>();
+    for (const srv of drivers.values()) {
+      try {
+        origins.add(new URL(srv.url).origin);
+      } catch {
+        // Ignore malformed local url
+      }
+    }
+    return origins;
+  };
 
   const getOrCreateDriverFinanceStore = (driverId: string): SqliteDriverFinanceStore => {
     const existing = driverFinanceStores.get(driverId);
@@ -613,7 +646,9 @@ export async function startPilotGateway(
   const directory = new FederatedDirectoryService({
     nodeId: mode === "real" ? "openride-real-directory" : "openride-demo-directory",
     dbPath: path.join(dataDir, "db", "directory.sqlite"),
-    allowLoopback: true,
+    // SEC-C2: External directory sync/register MUST block loopback in real mode;
+    // trusted local gateway drivers pass allowLoopbackOverride: true explicitly.
+    allowLoopback: mode !== "real",
     defaultTtlSeconds: 600,
   });
 
@@ -625,6 +660,7 @@ export async function startPilotGateway(
         url: existing.url,
         baseLocation: existing.policy.baseLocation,
         ttlSeconds: 600,
+        allowLoopbackOverride: true,
       });
       reconcileLocalTrustedPeerUrls();
       return existing;
@@ -646,6 +682,14 @@ export async function startPilotGateway(
       peerAuth,
       paymentPort,
       routing: routingPort,
+      enforceFutureSchedule: mode === "real",
+      now: nowFn,
+      requirePassengerCancelToken: true,
+      trustedMandatePublicKeys: [gatewayMandateKeys.publicKeyJwk as Record<string, unknown>],
+      peerNetworkSecurity: {
+        allowLoopback: mode !== "real",
+        allowedOrigins: getLocalDriverOrigins,
+      },
       financeActionHandler: buildDriverFinanceActionHandler(
         policy.driverId,
         () => liveSrvRef?.policy ?? policy,
@@ -660,6 +704,7 @@ export async function startPilotGateway(
       url: srv.url,
       baseLocation: srv.policy.baseLocation,
       ttlSeconds: 600,
+      allowLoopbackOverride: true,
     });
     reconcileLocalTrustedPeerUrls();
     return srv;
@@ -683,12 +728,14 @@ export async function startPilotGateway(
   };
 
   const refreshLocalDriversInDirectory = async (): Promise<void> => {
+    await enforceAllApprovedCnhValidity();
     for (const srv of drivers.values()) {
       try {
         await directory.registerAgent({
           url: srv.url,
           baseLocation: srv.policy.baseLocation,
           ttlSeconds: 600,
+          allowLoopbackOverride: true,
         });
       } catch {
         // Keep refreshing remaining healthy drivers
@@ -821,7 +868,6 @@ export async function startPilotGateway(
     fleetSimulator.start(1500);
   }
 
-  const gatewayMandateKeys = await generateMandateKeyPair();
   const webhookLedger = new SqliteScheduleLedger(path.join(dataDir, "db", "gateway-webhooks.sqlite"));
   const openRideBoard = new OpenRideBoardService(
     path.join(dataDir, "db", "open-requests.sqlite"),
@@ -956,6 +1002,7 @@ export async function startPilotGateway(
             subject: emailPayload.subject,
             text: emailPayload.text,
             html: emailPayload.html,
+            priority: "transactional",
           });
         } catch {
           // Never interrupt live maps serving if alert email fails
@@ -1137,6 +1184,7 @@ export async function startPilotGateway(
                 subject: mail.subject,
                 text: mail.text,
                 html: mail.html,
+                priority: "broadcast",
               });
             })()
           : await (async () => {
@@ -1329,9 +1377,9 @@ export async function startPilotGateway(
         await Promise.allSettled([mirrorTask, digestTask]);
       };
 
-      // Concurrency cap (5 drivers at a time) so outbound alerts never overload the server
-      for (let i = 0; i < matches.length; i += 5) {
-        await Promise.allSettled(matches.slice(i, i + 5).map(sendOne));
+      // Paced sequential dispatch to respect provider rate limits (e.g. Resend 2 req/s free tier)
+      for (const m of matches) {
+        await sendOne(m);
       }
     } catch {
       // Never propagate outbound alert errors to passenger request creation
@@ -1399,6 +1447,7 @@ export async function startPilotGateway(
             subject: email.subject,
             text: email.text,
             html: email.html,
+            priority: "transactional",
           }),
         );
       }
@@ -1486,7 +1535,7 @@ export async function startPilotGateway(
   };
 
   const OpenRideCreateSchema = z.object({
-    passengerId: z.string().min(2).max(80),
+    passengerId: z.string().min(2).max(80).optional(),
     passengerName: z.string().min(2).max(80),
     passengerContact: z.string().max(40).optional(),
     pickup: z.object({
@@ -1512,7 +1561,10 @@ export async function startPilotGateway(
     preferredFeatures: z.array(z.string().max(40)).max(12).optional(),
     allowOtherVehiclesInRadius: z.boolean().optional(),
   });
-  const passenger = new PassengerAgentClient();
+  const passenger = new PassengerAgentClient({
+    allowLoopback: mode !== "real",
+    allowedOrigins: getLocalDriverOrigins,
+  });
   const MAX_RECENT_OFFERS = 2000;
   const recentOffers = new Map<
     string,
@@ -1763,7 +1815,7 @@ export async function startPilotGateway(
   if (trustProxy !== false && trustProxy !== 0) {
     app.set("trust proxy", trustProxy === true ? 1 : trustProxy);
   }
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
     res.setHeader("X-Frame-Options", "DENY");
@@ -1771,7 +1823,47 @@ export async function startPilotGateway(
       "Content-Security-Policy",
       "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https://*.tile.openstreetmap.org https://tile.openstreetmap.org; connect-src 'self'; font-src 'self' data: https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
     );
-    next();
+
+    // SEC-A6: Defense-in-depth CSRF Origin / Sec-Fetch-Site verification on browser mutating requests
+    // (exempts machine-to-machine webhooks, A2A JSON-RPC, and API-key finance endpoints)
+    const method = req.method.toUpperCase();
+    const isMutating = method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
+    if (
+      isMutating &&
+      !req.path.startsWith("/webhooks/") &&
+      !req.path.startsWith("/a2a/") &&
+      !req.path.startsWith("/api/v1/finance/")
+    ) {
+      const secFetchSite = String(req.headers["sec-fetch-site"] ?? "").trim().toLowerCase();
+      if (secFetchSite === "cross-site") {
+        return res.status(403).json({
+          code: "CROSS_SITE_REQUEST_BLOCKED",
+          error: "Requisição cross-site bloqueada por segurança.",
+        });
+      }
+      const originHeader = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+      if (originHeader && originHeader !== "null") {
+        try {
+          const parsedOrigin = new URL(originHeader).origin;
+          const expectedOrigin = new URL(getPublicBaseUrl(req)).origin;
+          const reqHost = (req.get("host") ?? "").trim();
+          const reqProto = req.secure || req.headers["x-forwarded-proto"] === "https" ? "https" : "http";
+          const directOrigin = reqHost ? `${reqProto}://${reqHost}` : expectedOrigin;
+          if (parsedOrigin !== expectedOrigin && parsedOrigin !== directOrigin) {
+            return res.status(403).json({
+              code: "ORIGIN_MISMATCH",
+              error: "Origem da requisição incompatível com o domínio desta instância.",
+            });
+          }
+        } catch {
+          return res.status(403).json({
+            code: "ORIGIN_MISMATCH",
+            error: "Cabeçalho Origin inválido.",
+          });
+        }
+      }
+    }
+    return next();
   });
 
   // Mount WhatsApp webhook BEFORE express.json() so raw Buffer is preserved for HMAC-SHA256
@@ -1839,7 +1931,14 @@ export async function startPilotGateway(
     }),
   );
 
-  app.use(express.json({ limit: "8mb" }));
+  // SEC-A2: Restrict global JSON body limit to 256kb; allow 8mb ONLY on explicit upload/import endpoints
+  const largeJsonParser = express.json({ limit: "8mb" });
+  app.use("/api/me/verification/documents", largeJsonParser);
+  app.use("/api/me/avatar", largeJsonParser);
+  app.use("/api/me/wallet/import", largeJsonParser);
+  app.use("/api/me/wallet/cloud-sync", largeJsonParser);
+  app.use("/api/v1/finance/transactions/batch-sync", largeJsonParser);
+  app.use(express.json({ limit: "256kb" }));
   const publicDir = path.resolve(import.meta.dirname, "../public");
   // Prevent serving raw *.html pages under /assets (ensures /admin/verificacao X-Robots-Tag cannot be bypassed)
   app.use("/assets", (req, res, next) => {
@@ -1946,9 +2045,73 @@ export async function startPilotGateway(
     return res.status(401).json({ error: "Unauthorized: faça login em /meu-painel." });
   };
 
+  // Lightweight liveness probe for Docker HEALTHCHECK & reverse proxy (zero SQLite/H3 scan!)
+  app.get("/healthz", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({
+      ok: true,
+      status: "healthy",
+      mode,
+      version: OPENRIDE_APP_VERSION,
+      uptimeSec: Math.round(process.uptime()),
+    });
+  });
+
+  // SEO Crawlers: /robots.txt & /sitemap.xml
+  app.get("/robots.txt", (req, res) => {
+    const pubBase = getPublicBaseUrl(req);
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    return res.send(
+      [
+        "User-agent: *",
+        "Allow: /",
+        "Disallow: /admin/",
+        "Disallow: /api/",
+        "Disallow: /meu-painel",
+        "Disallow: /central",
+        `Sitemap: ${pubBase}/sitemap.xml`,
+        "",
+      ].join("\n"),
+    );
+  });
+
+  app.get("/sitemap.xml", (req, res) => {
+    const pubBase = getPublicBaseUrl(req);
+    const urls = [
+      { loc: "/", priority: "1.0", changefreq: "daily" },
+      { loc: "/motoristas", priority: "0.95", changefreq: "daily" },
+      { loc: "/cadastro", priority: "0.9", changefreq: "weekly" },
+      { loc: "/book", priority: "0.85", changefreq: "daily" },
+      { loc: "/map", priority: "0.75", changefreq: "daily" },
+      { loc: "/protocolo", priority: "0.6", changefreq: "monthly" },
+      { loc: "/apoiar", priority: "0.5", changefreq: "monthly" },
+      { loc: "/termos", priority: "0.4", changefreq: "monthly" },
+      { loc: "/privacidade", priority: "0.4", changefreq: "monthly" },
+    ];
+    const xml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+      ...urls.map(
+        (u) =>
+          `  <url><loc>${pubBase}${u.loc}</loc><changefreq>${u.changefreq}</changefreq><priority>${u.priority}</priority></url>`,
+      ),
+      "</urlset>",
+    ].join("\n");
+    res.setHeader("Content-Type", "application/xml; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    return res.send(xml);
+  });
+
   // HTML Pages
   app.get("/", (_req, res) => {
     res.sendFile(path.join(publicDir, "index.html"));
+  });
+  app.get("/motoristas", (_req, res) => {
+    res.sendFile(path.join(publicDir, "index.html"));
+  });
+  app.get("/protocolo", (_req, res) => {
+    res.sendFile(path.join(publicDir, "protocolo.html"));
   });
   app.get("/map", (_req, res) => {
     res.sendFile(path.join(publicDir, "map.html"));
@@ -2017,6 +2180,7 @@ export async function startPilotGateway(
 
   // Permanent Stable A2A Proxy Routes (/a2a/:driverId/* — survives ephemeral driver port restarts!)
   app.get("/a2a/:driverId/.well-known/agent-card.json", async (req, res) => {
+    await enforceAllApprovedCnhValidity();
     const rawId = String(req.params.driverId ?? "").trim();
     const driverId = auth.resolveDriverIdBySlugOrId(rawId) ?? rawId;
     const srv = drivers.get(driverId);
@@ -2054,11 +2218,38 @@ export async function startPilotGateway(
     }
     a2aProxyRateLimiter.recordFailure(a2aRateKey);
 
+    await enforceAllApprovedCnhValidity();
+
     const rawId = String(req.params.driverId ?? "").trim();
     const driverId = auth.resolveDriverIdBySlugOrId(rawId) ?? rawId;
     const srv = drivers.get(driverId);
     if (!srv) {
       return res.status(404).json({ error: "Agente do motorista indisponível ou não verificado." });
+    }
+
+    // SEC-C1: When requirePassengerAuth is enabled, prevent unauthenticated A2A callers from bypassing it
+    if (requirePassengerAuth) {
+      const bearer = extractBearerToken(req.headers.authorization);
+      let hasPeerJwt = false;
+      if (bearer) {
+        try {
+          await peerAuth.verifyToken(bearer, driverId);
+          hasPeerJwt = true;
+        } catch {
+          hasPeerJwt = false;
+        }
+      }
+      const driverSess = resolveSessionDriver(req);
+      const paxSess = auth.verifyPassengerSessionFromCookieHeader(
+        req.headers.cookie,
+        nowFn().getTime(),
+      );
+      if (!hasPeerJwt && !driverSess && (!paxSess || !paxSess.emailVerified)) {
+        return res.status(401).json({
+          code: "PASSENGER_AUTH_REQUIRED",
+          error: "Autenticação de passageiro verificada (ou JWT peer autorizado) obrigatória para A2A.",
+        });
+      }
     }
     try {
       const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -2297,12 +2488,13 @@ export async function startPilotGateway(
         error: `Muitas tentativas de cadastro. Tente novamente em ${rateCheck.retryAfterSeconds}s.`,
       });
     }
+    // SEC-A1: Count EVERY registration attempt (including successful ones) to prevent mass account creation
+    registerRateLimiter.recordFailure(ipKey);
 
     try {
       if (inviteCode) {
         const providedInvite = String(req.body?.inviteCode ?? "").trim();
         if (!providedInvite || !timingSafeEqualString(providedInvite, inviteCode)) {
-          registerRateLimiter.recordFailure(ipKey);
           return res.status(403).json({
             code: "INVITE_CODE_REQUIRED",
             error: "Código de convite inválido ou ausente. Este piloto aceita apenas motoristas convidados.",
@@ -2453,7 +2645,6 @@ export async function startPilotGateway(
         },
       });
     } catch (err) {
-      registerRateLimiter.recordFailure(ipKey);
       return res.status(400).json({
         error: err instanceof Error ? err.message : String(err),
       });
@@ -2465,7 +2656,17 @@ export async function startPilotGateway(
     const password = String(req.body?.password ?? "");
     const rememberMe = req.body?.rememberMe !== false;
 
-    const rateKey = `login:${getClientIp(req)}:${email.trim().toLowerCase()}`;
+    const ip = getClientIp(req);
+    const ipBucketKey = `loginip:${ip}`;
+    const ipRateCheck = loginIpRateLimiter.check(ipBucketKey);
+    if (!ipRateCheck.allowed) {
+      res.setHeader("Retry-After", String(ipRateCheck.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas tentativas de login deste endereço. Aguarde ${Math.ceil(ipRateCheck.retryAfterSeconds / 60)} minuto(s) e tente novamente.`,
+      });
+    }
+
+    const rateKey = `login:${ip}:${email.trim().toLowerCase()}`;
     const rateCheck = loginRateLimiter.check(rateKey);
     if (!rateCheck.allowed) {
       res.setHeader("Retry-After", String(rateCheck.retryAfterSeconds));
@@ -2474,9 +2675,17 @@ export async function startPilotGateway(
       });
     }
 
+    // SEC-A2: Reject oversized passwords BEFORE invoking scryptSync
+    if (password.length > 128) {
+      loginRateLimiter.recordFailure(rateKey);
+      loginIpRateLimiter.recordFailure(ipBucketKey);
+      return res.status(401).json({ error: "E-mail ou senha inválidos." });
+    }
+
     const driver = auth.authenticateCredentials(email, password);
     if (!driver) {
       const afterFail = loginRateLimiter.recordFailure(rateKey);
+      loginIpRateLimiter.recordFailure(ipBucketKey);
       if (!afterFail.allowed) {
         res.setHeader("Retry-After", String(afterFail.retryAfterSeconds));
       }
@@ -2517,6 +2726,7 @@ export async function startPilotGateway(
               subject: mail.subject,
               text: mail.text,
               html: mail.html,
+              priority: "critical",
             })
             .catch(() => {});
         }
@@ -2801,6 +3011,7 @@ export async function startPilotGateway(
                   subject: mail.subject,
                   text: mail.text,
                   html: mail.html,
+                  priority: "critical",
                 })
                 .catch(() => {});
             }
@@ -2896,6 +3107,7 @@ export async function startPilotGateway(
           subject: mail.subject,
           text: mail.text,
           html: mail.html,
+          priority: "critical",
         })
         .catch(() => {});
     }
@@ -2971,7 +3183,16 @@ export async function startPilotGateway(
     const email = String(req.body?.email ?? "");
     const password = String(req.body?.password ?? "");
     const rememberMe = req.body?.rememberMe !== false;
-    const rateKey = `paxlogin:${getClientIp(req)}:${email.trim().toLowerCase()}`;
+    const ip = getClientIp(req);
+    const ipKey = `paxloginip:${ip}`;
+    const ipRate = paxLoginIpRateLimiter.check(ipKey);
+    if (!ipRate.allowed) {
+      res.setHeader("Retry-After", String(ipRate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas tentativas de login deste endereço. Aguarde ${Math.ceil(ipRate.retryAfterSeconds / 60)} min.`,
+      });
+    }
+    const rateKey = `paxlogin:${ip}:${email.trim().toLowerCase()}`;
     const rate = passengerAuthRateLimiter.check(rateKey);
     if (!rate.allowed) {
       res.setHeader("Retry-After", String(rate.retryAfterSeconds));
@@ -2980,9 +3201,16 @@ export async function startPilotGateway(
       });
     }
 
+    if (password.length > 128) {
+      passengerAuthRateLimiter.recordFailure(rateKey);
+      paxLoginIpRateLimiter.recordFailure(ipKey);
+      return res.status(401).json({ error: "E-mail ou senha inválidos." });
+    }
+
     const pax = auth.authenticatePassenger(email, password);
     if (!pax) {
       passengerAuthRateLimiter.recordFailure(rateKey);
+      paxLoginIpRateLimiter.recordFailure(ipKey);
       return res.status(401).json({ error: "E-mail ou senha inválidos." });
     }
     if (!pax.emailVerified) {
@@ -3003,6 +3231,136 @@ export async function startPilotGateway(
       ok: true,
       passenger: pax,
       requestedRidesCount: openRideBoard.countRequestsByPassenger(pax.passengerId),
+    });
+  });
+
+  app.post("/api/passenger/auth/resend-verification", async (req, res) => {
+    const ip = getClientIp(req);
+    const rawEmail = String(req.body?.email ?? "").trim();
+    const normEmail = normalizeEmailAddress(rawEmail);
+    const ipRate = forgotIpRateLimiter.check(`paxresendip:${ip}`);
+    if (!ipRate.allowed) {
+      res.setHeader("Retry-After", String(ipRate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas solicitações de reenvio. Aguarde ${Math.ceil(ipRate.retryAfterSeconds / 60)} min.`,
+      });
+    }
+    forgotIpRateLimiter.recordFailure(`paxresendip:${ip}`);
+
+    const rateKey = `paxresend:${ip}:${normEmail ?? "invalid"}`;
+    const rate = forgotPasswordRateLimiter.check(rateKey);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Aguarde ${Math.ceil(rate.retryAfterSeconds / 60)} min antes de reenviar o link.`,
+      });
+    }
+    forgotPasswordRateLimiter.recordFailure(rateKey);
+
+    if (!normEmail) {
+      return res.status(400).json({ error: "Informe um e-mail válido." });
+    }
+    const emailDeliveryConfigured = emailAlertNotifier.providerName !== "disabled";
+    const reissued = auth.reissuePassengerEmailVerificationToken(normEmail, nowFn().getTime());
+    if (reissued.ok && emailDeliveryConfigured) {
+      const verifyUrl = `${getPublicBaseUrl(req)}/api/passenger/auth/verify-email?token=${encodeURIComponent(reissued.verificationToken)}`;
+      const mail = formatPassengerEmailVerificationEmail({
+        displayName: reissued.passenger.displayName,
+        verifyUrl,
+      });
+      void emailAlertNotifier
+        .sendEmailAlert({
+          toEmail: reissued.passenger.email,
+          subject: mail.subject,
+          text: mail.text,
+          html: mail.html,
+          priority: "critical",
+        })
+        .catch(() => {});
+    }
+    return res.json({
+      ok: true,
+      emailDeliveryConfigured,
+      message: emailDeliveryConfigured
+        ? "Se existir uma conta pendente de confirmação com este e-mail, reenviamos um novo link agora."
+        : "O envio automático de e-mail não está configurado neste servidor no momento.",
+    });
+  });
+
+  app.post("/api/passenger/auth/forgot-password", async (req, res) => {
+    const ip = getClientIp(req);
+    const rawEmail = String(req.body?.email ?? "").trim();
+    const normEmail = normalizeEmailAddress(rawEmail);
+    const ipRate = forgotIpRateLimiter.check(`paxforgotip:${ip}`);
+    if (!ipRate.allowed) {
+      res.setHeader("Retry-After", String(ipRate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas solicitações de redefinição. Aguarde ${Math.ceil(ipRate.retryAfterSeconds / 60)} min.`,
+      });
+    }
+    forgotIpRateLimiter.recordFailure(`paxforgotip:${ip}`);
+
+    const rateKey = `paxforgot:${ip}:${normEmail ?? "invalid"}`;
+    const rate = forgotPasswordRateLimiter.check(rateKey);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas solicitações de redefinição. Aguarde ${Math.ceil(rate.retryAfterSeconds / 60)} min.`,
+      });
+    }
+    forgotPasswordRateLimiter.recordFailure(rateKey);
+
+    if (!normEmail) {
+      return res.status(400).json({ error: "Informe um e-mail válido." });
+    }
+    const emailDeliveryConfigured = emailAlertNotifier.providerName !== "disabled";
+    const resetData = auth.createPassengerPasswordResetToken(normEmail, 30, nowFn().getTime());
+    if (resetData && emailDeliveryConfigured) {
+      const resetUrl = `${getPublicBaseUrl(req)}/book?paxResetToken=${encodeURIComponent(resetData.rawToken)}`;
+      const mail = formatPasswordResetEmail({
+        displayName: resetData.displayName,
+        resetUrl,
+        expiresMinutes: 30,
+      });
+      void emailAlertNotifier
+        .sendEmailAlert({
+          toEmail: resetData.email,
+          subject: mail.subject,
+          text: mail.text,
+          html: mail.html,
+          priority: "critical",
+        })
+        .catch(() => {});
+    }
+    return res.json({
+      ok: true,
+      emailDeliveryConfigured,
+      message: emailDeliveryConfigured
+        ? "Se existir uma conta de passageiro com este e-mail, enviamos um link para criar uma nova senha."
+        : "O envio automático de e-mail não está configurado neste servidor no momento.",
+    });
+  });
+
+  app.post("/api/passenger/auth/reset-password", (req, res) => {
+    const rateKey = `paxreset:${getClientIp(req)}`;
+    const rate = forgotPasswordRateLimiter.check(rateKey);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas tentativas de redefinição. Aguarde ${Math.ceil(rate.retryAfterSeconds / 60)} min.`,
+      });
+    }
+    const token = String(req.body?.token ?? "").trim();
+    const newPassword = String(req.body?.newPassword ?? "");
+    const consumed = auth.consumePassengerPasswordResetToken(token, newPassword, nowFn().getTime());
+    if (!consumed.ok) {
+      forgotPasswordRateLimiter.recordFailure(rateKey);
+      return res.status(400).json({ error: consumed.error });
+    }
+    forgotPasswordRateLimiter.reset(rateKey);
+    return res.json({
+      ok: true,
+      message: "Senha da conta de passageiro atualizada! Agora você já pode entrar com a nova senha.",
     });
   });
 
@@ -3148,9 +3506,19 @@ export async function startPilotGateway(
   });
 
   app.post("/api/auth/forgot-password", async (req, res) => {
+    const ip = getClientIp(req);
+    const ipRate = forgotIpRateLimiter.check(`forgotip:${ip}`);
+    if (!ipRate.allowed) {
+      res.setHeader("Retry-After", String(ipRate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas solicitações de redefinição deste endereço. Aguarde ${Math.ceil(ipRate.retryAfterSeconds / 60)} minuto(s).`,
+      });
+    }
+    forgotIpRateLimiter.recordFailure(`forgotip:${ip}`);
+
     const rawEmail = String(req.body?.email ?? "").trim();
     const normEmail = normalizeEmailAddress(rawEmail);
-    const rateKey = `forgot:${getClientIp(req)}:${normEmail ?? "invalid"}`;
+    const rateKey = `forgot:${ip}:${normEmail ?? "invalid"}`;
     const rate = forgotPasswordRateLimiter.check(rateKey);
     if (!rate.allowed) {
       res.setHeader("Retry-After", String(rate.retryAfterSeconds));
@@ -3184,6 +3552,7 @@ export async function startPilotGateway(
           subject: mail.subject,
           text: mail.text,
           html: mail.html,
+          priority: "critical",
         })
         .catch(() => {});
     }
@@ -3218,6 +3587,8 @@ export async function startPilotGateway(
       forgotPasswordRateLimiter.recordFailure(rateKey);
       return res.status(400).json({ error: consumed.error });
     }
+    // SEC-A6: Immediately close any open SSE alert/live-feed streams for this driver on password reset
+    closeDriverSseStreams(consumed.driverId);
     forgotPasswordRateLimiter.reset(rateKey);
     return res.json({
       ok: true,
@@ -3238,7 +3609,7 @@ export async function startPilotGateway(
 
     const currentPassword = String(req.body?.currentPassword ?? "");
     const newPassword = String(req.body?.newPassword ?? "");
-    if (!auth.verifyDriverPassword(session.driverId, currentPassword)) {
+    if (currentPassword.length > 128 || !auth.verifyDriverPassword(session.driverId, currentPassword)) {
       loginRateLimiter.recordFailure(rateKey);
       return res.status(403).json({ error: "Senha atual incorreta." });
     }
@@ -3251,6 +3622,8 @@ export async function startPilotGateway(
 
     loginRateLimiter.reset(rateKey);
     auth.updatePassword(session.driverId, newPassword, true);
+    // SEC-A6: Close open SSE streams on other devices immediately
+    closeDriverSseStreams(session.driverId);
     const freshSession = auth.createSession(session.driverId, true, nowFn().getTime());
     const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
     res.setHeader(
@@ -3838,6 +4211,22 @@ export async function startPilotGateway(
 
   app.post("/api/me/alerts/test", requireOwnDriverSession, async (req, res) => {
     const session = getDriverSession(req);
+    // SEC-A1: Prevent open spam relay by unverified accounts + enforce per-IP rate limit
+    if (requireKyc && !drivers.has(session.driverId)) {
+      return res.status(403).json({
+        code: "KYC_REQUIRED_FOR_ALERT_TEST",
+        error:
+          "O disparo de alerta de teste é liberado automaticamente assim que sua verificação CNH+EAR e CRLV-e for aprovada. Suas preferências já estão salvas!",
+      });
+    }
+    const ipBucketKey = `alerttestip:${getClientIp(req)}`;
+    const ipRate = alertTestIpRateLimiter.check(ipBucketKey);
+    if (!ipRate.allowed) {
+      res.setHeader("Retry-After", String(ipRate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitos testes de alerta deste endereço. Aguarde ${ipRate.retryAfterSeconds}s.`,
+      });
+    }
     const channel = req.body?.channel === "email" ? "email" : "whatsapp";
     const bucketKey = channel === "email" ? `emailtest:${session.driverId}` : `watest:${session.driverId}`;
     const rate = alertTestRateLimiter.check(bucketKey);
@@ -3848,6 +4237,7 @@ export async function startPilotGateway(
       });
     }
     alertTestRateLimiter.recordFailure(bucketKey);
+    alertTestIpRateLimiter.recordFailure(ipBucketKey);
 
     const pref = auth.getDriverAlertPrefs(session.driverId);
 
@@ -3858,7 +4248,7 @@ export async function startPilotGateway(
       if (emailAlertNotifier.providerName === "disabled") {
         return res.status(503).json({
           error:
-            "Envio automático por e-mail ainda não foi ativado no servidor (configure OPENRIDE_EMAIL_PROVIDER no .env da Hostinger). Suas preferências já estão salvas!",
+            "Envio automático por e-mail ainda não está ativado neste servidor. Suas preferências já estão salvas!",
         });
       }
       const mail = formatTestAlertEmail(pref.alertRadiusKm, resolvedPublicBaseUrl);
@@ -3867,6 +4257,7 @@ export async function startPilotGateway(
         subject: mail.subject,
         text: mail.text,
         html: mail.html,
+        priority: "broadcast",
       });
       if (!result.ok) {
         return res.status(502).json({ error: result.error || "Falha ao enviar teste por e-mail." });
@@ -4240,6 +4631,40 @@ export async function startPilotGateway(
         kycVault.purgeDocument(oldDocId);
       }
 
+      // Wave 14 (Onda 2): Zero-dependency CDT PDF metadata extractor (auto-fills blank vehicle fields!)
+      let extractedMetadata: ReturnType<typeof extractCdtPdfMetadata> | undefined;
+      const autoFilledVehicleFields: string[] = [];
+      if (stored.mimeType === "application/pdf") {
+        extractedMetadata = extractCdtPdfMetadata(buffer, kind);
+        if (kind === "vehicle_crlv" && extractedMetadata.detectedAny) {
+          try {
+            const currentVeh = auth.getVehicleInfo(session.driverId);
+            const patch: { model?: string; color?: string; plate?: string; year?: number } = {};
+            if (!currentVeh.plate && extractedMetadata.vehiclePlate) {
+              patch.plate = extractedMetadata.vehiclePlate;
+              autoFilledVehicleFields.push("plate");
+            }
+            if (!currentVeh.model && extractedMetadata.vehicleModel) {
+              patch.model = extractedMetadata.vehicleModel;
+              autoFilledVehicleFields.push("model");
+            }
+            if (!currentVeh.color && extractedMetadata.vehicleColor) {
+              patch.color = extractedMetadata.vehicleColor;
+              autoFilledVehicleFields.push("color");
+            }
+            if (!currentVeh.year && extractedMetadata.vehicleYear) {
+              patch.year = extractedMetadata.vehicleYear;
+              autoFilledVehicleFields.push("year");
+            }
+            if (autoFilledVehicleFields.length > 0) {
+              auth.updateVehicleInfo(session.driverId, patch);
+            }
+          } catch {
+            // Best-effort auto-fill: never fail KYC upload if extracted plate/year doesn't match strict format
+          }
+        }
+      }
+
       onTrace({
         timestampIso: nowFn().toISOString(),
         agentId: session.driverId,
@@ -4267,6 +4692,7 @@ export async function startPilotGateway(
             subject: mail.subject,
             text: mail.text,
             html: mail.html,
+            priority: "transactional",
           })
           .catch(() => {});
       }
@@ -4277,6 +4703,8 @@ export async function startPilotGateway(
         verification,
         missingRequiredKinds,
         readyForReview,
+        extractedMetadata,
+        autoFilledVehicleFields,
       });
     } catch (err) {
       if (err instanceof KycDocumentValidationError) {
@@ -4471,8 +4899,22 @@ export async function startPilotGateway(
       nowIso: new Date(nowMs).toISOString(),
     });
 
-    // LGPD MINIMIZATION: zero-fill and unlink all uploaded CNH/CRLV/APP docs immediately upon decision!
-    const purgedDocIds = auth.markDriverDocsPurged(driverId, new Date(nowMs).toISOString());
+    // LGPD MINIMIZATION:
+    // - On APPROVED or SUSPENDED (or full REJECTED), zero-fill and unlink ALL active docs immediately.
+    // - On REJECTED with optional partial `rejectedKinds` (e.g. ["vehicle_crlv"]), purge ONLY the rejected
+    //   document(s) so the driver does not need to re-upload valid documents (e.g. CNH already OK)!
+    const rawRejectedKinds = Array.isArray(req.body?.rejectedKinds) ? req.body.rejectedKinds : [];
+    const validRejectedKinds = rawRejectedKinds.filter(
+      (k: unknown): k is KycDocumentKind =>
+        k === "cnh_ear" || k === "vehicle_crlv" || k === "app_insurance",
+    );
+    const partialKinds =
+      decision === "REJECTED" && validRejectedKinds.length > 0 ? validRejectedKinds : undefined;
+    const purgedDocIds = auth.markDriverDocsPurged(
+      driverId,
+      new Date(nowMs).toISOString(),
+      partialKinds,
+    );
     for (const id of purgedDocIds) {
       kycVault.purgeDocument(id);
     }
@@ -4520,6 +4962,7 @@ export async function startPilotGateway(
           subject: mail.subject,
           text: mail.text,
           html: mail.html,
+          priority: "transactional",
         })
         .catch(() => {});
     }
@@ -4529,6 +4972,8 @@ export async function startPilotGateway(
       ok: true,
       agentActive: drivers.has(driverId),
       purgedDocumentsCount: purgedDocIds.length,
+      partialRejectedKinds: partialKinds,
+      remainingActiveDocuments: auth.listVerificationDocs(driverId, true),
       verification: latestVerification,
     });
   });
@@ -4941,7 +5386,6 @@ export async function startPilotGateway(
       srv.ledger.markBookingStarted?.(session.driverId, bookingId, nowFn().toISOString());
     }
 
-    liveNotifications.purgeByBooking(session.driverId, bookingId);
     pushBookingTrackingUpdate(session.driverId, bookingId);
     onTrace({
       timestampIso: new Date().toISOString(),
@@ -5000,7 +5444,6 @@ export async function startPilotGateway(
       driverSpeedKmh: speedKmh,
     });
 
-    liveNotifications.purgeByBooking(session.driverId, bookingId);
     pushBookingTrackingUpdate(session.driverId, bookingId);
     return res.json({ ok: true, tracking });
   });
@@ -5159,16 +5602,21 @@ export async function startPilotGateway(
       typeof req.body?.message === "string" && req.body.message.trim()
         ? req.body.message.trim().slice(0, 120)
         : "chamou sua atenção na corrida!";
-    const chatMsg = rideChat.postMessage({
-      bookingId,
-      driverId: session.driverId,
-      passengerId: settlement?.passengerId ?? slot?.passengerId,
-      senderRole: "system",
-      senderName: srv.policy.displayName,
-      body: `👋 ${srv.policy.displayName} ${note}`,
-      nowIso,
-    });
-    pushBookingChatEvent(session.driverId, bookingId, chatMsg);
+    let chatMsg: ReturnType<RideChatService["postMessage"]> | null = null;
+    try {
+      chatMsg = rideChat.postMessage({
+        bookingId,
+        driverId: session.driverId,
+        passengerId: settlement?.passengerId ?? slot?.passengerId,
+        senderRole: "system",
+        senderName: srv.policy.displayName,
+        body: `👋 ${srv.policy.displayName} ${note}`,
+        nowIso,
+      });
+      pushBookingChatEvent(session.driverId, bookingId, chatMsg);
+    } catch {
+      // Keep nudge delivery functional even if chat reached the 200-message cap
+    }
     pushBookingNudgeEvent(session.driverId, bookingId, {
       fromRole: "driver",
       fromName: srv.policy.displayName,
@@ -5428,6 +5876,7 @@ export async function startPilotGateway(
           subject: mail.subject,
           text: mail.text,
           html: mail.html,
+          priority: "transactional",
         })
         .catch(() => {});
     }
@@ -5781,7 +6230,26 @@ export async function startPilotGateway(
     return res.json(telemetry.queryPointIntelligence({ lat, lng }, heading, radiusRings));
   });
 
+  const telemetrySseByIp = new Map<string, number>();
+  const MAX_GLOBAL_TELEMETRY_SSE = 250;
+  const MAX_PER_IP_TELEMETRY_SSE = 4;
+
   app.post("/api/telemetry/ping", (req, res) => {
+    // Viral/DoS defense: in real mode, disallow anonymous pings from exhausting maxActivePings=2000
+    // (real drivers publish authenticated GPS via /api/me/gps).
+    if (mode === "real") {
+      const driverSess = resolveSessionDriver(req);
+      const isAuthorized =
+        Boolean(driverSess) ||
+        auth.verifyReviewerSessionFromCookieHeader(req.headers.cookie) ||
+        isLegacyDevAdminToken(req);
+      if (!isAuthorized) {
+        return res.status(401).json({
+          code: "TELEMETRY_AUTH_REQUIRED",
+          error: "Telemetria anônima desabilitada em modo real. Motoristas autenticados usam /api/me/gps.",
+        });
+      }
+    }
     const pingKey = `ping:${getClientIp(req)}`;
     const rateCheck = telemetryPingRateLimiter.check(pingKey);
     if (!rateCheck.allowed) {
@@ -5821,17 +6289,35 @@ export async function startPilotGateway(
   });
 
   app.get("/api/telemetry/stream", (req, res) => {
+    const ip = getClientIp(req);
+    if (telemetrySseClients.size >= MAX_GLOBAL_TELEMETRY_SSE) {
+      return res.status(503).json({
+        error: "Limite temporário de conexões ao vivo no mapa atingido. Tente novamente em instantes.",
+      });
+    }
+    const perIpCount = telemetrySseByIp.get(ip) ?? 0;
+    if (perIpCount >= MAX_PER_IP_TELEMETRY_SSE) {
+      return res.status(429).json({
+        error: "Muitas abas do mapa abertas simultaneamente neste dispositivo.",
+      });
+    }
+    telemetrySseByIp.set(ip, perIpCount + 1);
+
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Connection", "keep-alive");
     res.flushHeaders();
 
     telemetrySseClients.add(res);
-    res.write(`data: ${JSON.stringify({ mode, ...telemetry.getSnapshot() })}\n\n`);
-
-    req.on("close", () => {
-      telemetrySseClients.delete(res);
-    });
+    const cleanup = () => {
+      if (telemetrySseClients.delete(res)) {
+        const cur = telemetrySseByIp.get(ip) ?? 1;
+        if (cur <= 1) telemetrySseByIp.delete(ip);
+        else telemetrySseByIp.set(ip, cur - 1);
+      }
+    };
+    safeWriteSse(res, `data: ${JSON.stringify({ mode, ...telemetry.getSnapshot() })}\n\n`, cleanup);
+    req.on("close", cleanup);
   });
 
   // ------------------------------------------------------------------
@@ -5976,7 +6462,8 @@ export async function startPilotGateway(
     return res.json(preview);
   });
 
-  app.get("/api/me/open-requests", requireOwnDriverSession, (req, res) => {
+  app.get("/api/me/open-requests", requireOwnDriverSession, async (req, res) => {
+    await enforceAllApprovedCnhValidity();
     const session = getDriverSession(req);
     const srv = drivers.get(session.driverId);
     if (!srv) {
@@ -6029,8 +6516,15 @@ export async function startPilotGateway(
         r.estimatedEndAtIso,
         nowIso,
       );
+      // SEC-C1: Mask real passengerId on the open board before a driver claims/accepts the ride
+      const maskedPassengerId = `anon_${crypto
+        .createHash("sha256")
+        .update(`${r.requestId}:${r.passengerId}`)
+        .digest("hex")
+        .slice(0, 8)}`;
       return {
         ...r,
+        passengerId: maskedPassengerId,
         deadheadKm,
         anchorSource: resolvedAnchor.source,
         anchorLabel: resolvedAnchor.label,
@@ -6049,6 +6543,7 @@ export async function startPilotGateway(
   });
 
   app.post("/api/me/open-requests/:requestId/accept", requireOwnDriverSession, async (req, res) => {
+    await enforceAllApprovedCnhValidity();
     const session = getDriverSession(req);
     const srv = drivers.get(session.driverId);
     if (!srv) {
@@ -6077,7 +6572,7 @@ export async function startPilotGateway(
     }
 
     const r = claim.request;
-    const bookingId = `bk_${srv.driverId}_${crypto.randomUUID().slice(0, 8)}`;
+    const bookingId = `bk_${srv.driverId}_${crypto.randomBytes(16).toString("hex")}`;
     const quoteId = `q_open_${r.requestId}`;
     const idempotencyKey = `idem_open_${r.requestId}_${srv.driverId}`;
 
@@ -6437,6 +6932,7 @@ export async function startPilotGateway(
     openRequestRateLimiter.recordFailure(limitKey);
 
     try {
+      await enforceAllApprovedCnhValidity();
       const paxSession = resolveSessionPassenger(req);
       if (requirePassengerAuth && (!paxSession || !paxSession.emailVerified)) {
         return res.status(401).json({
@@ -6533,7 +7029,10 @@ export async function startPilotGateway(
         scheduledMs + (estimatedDurationMin + 10) * 60_000,
       ).toISOString();
 
-      const effectivePassengerId = paxSession ? paxSession.passengerId : parsed.passengerId;
+      // SEC-A3: Never allow unauthenticated callers to spoof a registered pax_* passengerId
+      const effectivePassengerId = paxSession
+        ? paxSession.passengerId
+        : `guest_${crypto.randomBytes(8).toString("hex")}`;
       const effectivePassengerName = paxSession ? paxSession.displayName : parsed.passengerName;
 
       const created = openRideBoard.createRequest(
@@ -6728,7 +7227,16 @@ export async function startPilotGateway(
   });
 
   app.post("/api/public/parse-intent", async (req, res) => {
-    const text = String(req.body?.text ?? "");
+    const parseKey = `parseintent:${getClientIp(req)}`;
+    const parseRate = publicParseIntentRateLimiter.check(parseKey);
+    if (!parseRate.allowed) {
+      res.setHeader("Retry-After", String(parseRate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas interpretações de trajeto em sequência. Aguarde ${parseRate.retryAfterSeconds}s.`,
+      });
+    }
+    publicParseIntentRateLimiter.recordFailure(parseKey);
+    const text = String(req.body?.text ?? "").slice(0, 320);
     const driverId = typeof req.body?.driverId === "string" ? req.body.driverId : undefined;
     const srv = driverId ? drivers.get(driverId) : undefined;
     const parsed = await parseNaturalRideIntentAsync(text, geocoder, undefined, {
@@ -6823,12 +7331,14 @@ export async function startPilotGateway(
         });
       }
 
+      // SEC-A3: Always issue server-side guest_<random> for unauthenticated callers (never trust client pax_*)
+      const effectiveQuotePassengerId = paxSession
+        ? paxSession.passengerId
+        : `guest_${crypto.randomBytes(8).toString("hex")}`;
       const quoteReq = RideQuoteRequestSchema.parse({
         kind: "openride.quote_request",
         requestId: req.body?.requestId ?? `pub_${crypto.randomUUID().slice(0, 8)}`,
-        passengerId: paxSession
-          ? paxSession.passengerId
-          : (req.body?.passengerId ?? `pax_${crypto.randomUUID().slice(0, 8)}`),
+        passengerId: effectiveQuotePassengerId,
         pickup: sanitizePlace(req.body?.pickup),
         dropoff: sanitizePlace(req.body?.dropoff),
         scheduledAtIso: req.body?.scheduledAtIso,
@@ -6873,6 +7383,7 @@ export async function startPilotGateway(
 
       return res.json({
         response: result.response,
+        guestPassengerId: paxSession ? undefined : effectiveQuotePassengerId,
         taskId: result.taskId,
         contextId: result.contextId,
       });
@@ -6921,7 +7432,22 @@ export async function startPilotGateway(
         });
       }
       const rawBodyPassengerId = String(req.body?.passengerId ?? "").trim();
-      const passengerId = paxSession ? paxSession.passengerId : rawBodyPassengerId;
+      // SEC-A3: Reject any unauthenticated caller attempting to spoof a registered pax_* account ID
+      if (!paxSession && rawBodyPassengerId.toLowerCase().startsWith("pax_")) {
+        return res.status(403).json({
+          code: "PASSENGER_ID_SPOOF_BLOCKED",
+          error: "Identificador de conta de passageiro (pax_*) exige sessão autenticada.",
+        });
+      }
+      if (!paxSession && cached?.passengerId?.startsWith("pax_")) {
+        return res.status(403).json({
+          code: "QUOTE_PASSENGER_MISMATCH",
+          error: "Esta cotação pertence a uma conta de passageiro autenticada.",
+        });
+      }
+      const passengerId = paxSession
+        ? paxSession.passengerId
+        : rawBodyPassengerId || (cached?.passengerId?.startsWith("guest_") ? cached.passengerId : "");
       if (!passengerId) {
         return res.status(400).json({ error: "Identificador de passageiro ausente." });
       }
@@ -7453,16 +7979,21 @@ export async function startPilotGateway(
         ? req.body.message.trim().slice(0, 120)
         : "chamou sua atenção na corrida!";
     const nowIso = nowFn().toISOString();
-    const chatMsg = rideChat.postMessage({
-      bookingId,
-      driverId,
-      passengerId: paxSession?.passengerId ?? settlement?.passengerId,
-      senderRole: "system",
-      senderName: senderLabel,
-      body: `👋 ${senderLabel} ${note}`,
-      nowIso,
-    });
-    pushBookingChatEvent(driverId, bookingId, chatMsg);
+    let chatMsg: ReturnType<RideChatService["postMessage"]> | null = null;
+    try {
+      chatMsg = rideChat.postMessage({
+        bookingId,
+        driverId,
+        passengerId: paxSession?.passengerId ?? settlement?.passengerId,
+        senderRole: "system",
+        senderName: senderLabel,
+        body: `👋 ${senderLabel} ${note}`,
+        nowIso,
+      });
+      pushBookingChatEvent(driverId, bookingId, chatMsg);
+    } catch {
+      // Keep nudge delivery functional even if chat reached the 200-message cap
+    }
     pushDriverAlert({
       timestampIso: nowIso,
       agentId: driverId,
@@ -7548,6 +8079,7 @@ export async function startPilotGateway(
           subject: mail.subject,
           text: mail.text,
           html: mail.html,
+          priority: "transactional",
         })
         .catch(() => {});
     }
@@ -7801,6 +8333,43 @@ export async function startPilotGateway(
     }),
   );
 
+  // Global Express 5 JSON error handler (ensures 413/400/500 always return clean JSON, never HTML stack traces)
+  app.use(
+    (
+      err: Error & { status?: number; statusCode?: number; type?: string },
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction,
+    ) => {
+      if (res.headersSent) return;
+      if (err?.type === "entity.too.large" || err?.status === 413) {
+        return res.status(413).json({
+          code: "PAYLOAD_TOO_LARGE",
+          error: "Corpo da requisição excede o limite permitido.",
+        });
+      }
+      if (err?.type === "entity.parse.failed" || (err instanceof SyntaxError && err?.status === 400)) {
+        return res.status(400).json({
+          code: "INVALID_JSON",
+          error: "JSON malformado no corpo da requisição.",
+        });
+      }
+      const status =
+        typeof err?.statusCode === "number" && err.statusCode >= 400 && err.statusCode < 600
+          ? err.statusCode
+          : typeof err?.status === "number" && err.status >= 400 && err.status < 600
+            ? err.status
+            : 500;
+      return res.status(status).json({
+        code: status >= 500 ? "INTERNAL_ERROR" : "REQUEST_ERROR",
+        error:
+          status >= 500
+            ? "Erro interno temporário. Tente novamente em instantes."
+            : err?.message || "Erro ao processar requisição.",
+      });
+    },
+  );
+
   const server = await new Promise<Server>((resolve, reject) => {
     const srv = app.listen(requestedPort, host, () => resolve(srv));
     srv.on("error", reject);
@@ -7841,8 +8410,10 @@ export async function startPilotGateway(
       fleetSimulator.stop();
       clearInterval(telemetryBroadcastTimer);
       clearInterval(directoryRefreshTimer);
+      clearInterval(kycPurgeTimer);
       for (const res of telemetrySseClients) res.end();
       telemetrySseClients.clear();
+      telemetrySseByIp.clear();
       for (const bucket of liveFeedSseClients.values()) {
         for (const res of bucket) res.end();
         bucket.clear();
@@ -7926,6 +8497,16 @@ if (isDirectEntry) {
         console.log(`  • Token Admin Demo (dev only): ${gw.adminToken}`);
       } else {
         console.log(`  • MODO REAL: 0 motoristas fictícios, 0 carros simulados.`);
+        if (!process.env.OPENRIDE_PUBLIC_BASE_URL && !process.env.OPENRIDE_DOMAIN) {
+          console.warn(
+            "[OpenRide Warning] Defina OPENRIDE_PUBLIC_BASE_URL (ex.: https://openride.network) para evitar Host header poisoning.",
+          );
+        }
+        if (!process.env.OPENRIDE_OPERATOR_NAME || !process.env.OPENRIDE_LEGAL_CONTACT_EMAIL) {
+          console.warn(
+            "[OpenRide Warning] Defina OPENRIDE_OPERATOR_NAME e OPENRIDE_LEGAL_CONTACT_EMAIL no deploy/.env para exibir responsável legal/DPO em /termos e /privacidade.",
+          );
+        }
       }
       console.log("");
 

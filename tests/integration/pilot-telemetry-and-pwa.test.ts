@@ -103,7 +103,10 @@ describe("Onda 3 Fatia 3.3 — Live Map Telemetry, Federated Directory, PWA & AP
       }),
     });
     expect(quoteRes.status).toBe(200);
-    const quoteBody = (await quoteRes.json()) as { response: { quoteId: string } };
+    const quoteBody = (await quoteRes.json()) as {
+      guestPassengerId?: string;
+      response: { quoteId: string };
+    };
 
     const snapAfterQuote = (await (
       await fetch(`${gw.url}/api/telemetry/snapshot`)
@@ -115,7 +118,7 @@ describe("Onda 3 Fatia 3.3 — Live Map Telemetry, Federated Directory, PWA & AP
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         quoteId: quoteBody.response.quoteId,
-        passengerId: "pax-o3",
+        passengerId: quoteBody.guestPassengerId,
         paymentMethod: "pix_direct",
       }),
     });

@@ -56,7 +56,9 @@ TOMTOM_KEY_B64="$(printf '%s' 'tomtom_synthetic_key_123456' | base64 | tr -d '\r
 GEOAPIFY_KEY_B64=""
 LOCATIONIQ_KEY_B64=""
 REVIEWER_PASS_B64="$(printf '%s' 'Strong!Pass$2026#%&*?' | base64 | tr -d '\r\n')"
-export REVIEWER_EMAIL_B64 INVITE_CODE_B64 TOMTOM_KEY_B64 GEOAPIFY_KEY_B64 LOCATIONIQ_KEY_B64 REVIEWER_PASS_B64
+OPERATOR_NAME_B64="$(printf '%s' 'OpenRide Piloto Brasil' | base64 | tr -d '\r\n')"
+LEGAL_EMAIL_B64="$(printf '%s' 'dpo-ci@example.test' | base64 | tr -d '\r\n')"
+export REVIEWER_EMAIL_B64 INVITE_CODE_B64 TOMTOM_KEY_B64 GEOAPIFY_KEY_B64 LOCATIONIQ_KEY_B64 REVIEWER_PASS_B64 OPERATOR_NAME_B64 LEGAL_EMAIL_B64
 
 sync_env_secrets "${TMP_DIR}/deploy/.env"
 
@@ -69,6 +71,14 @@ grep -qx 'OPENRIDE_INVITE_CODE=KEEP-ME-123' "${TMP_DIR}/deploy/.env" || {
 # Verify special-char password stored single-quoted without expansion
 grep -Fqx "OPENRIDE_REVIEWER_PASSWORD='Strong!Pass\$2026#%&*?'" "${TMP_DIR}/deploy/.env" || {
   echo "::error::OPENRIDE_REVIEWER_PASSWORD was not safely single-quoted!"
+  exit 1
+}
+grep -Fqx "OPENRIDE_OPERATOR_NAME='OpenRide Piloto Brasil'" "${TMP_DIR}/deploy/.env" || {
+  echo "::error::OPENRIDE_OPERATOR_NAME was not synced cleanly!"
+  exit 1
+}
+grep -qx 'OPENRIDE_LEGAL_CONTACT_EMAIL=dpo-ci@example.test' "${TMP_DIR}/deploy/.env" || {
+  echo "::error::OPENRIDE_LEGAL_CONTACT_EMAIL was not synced cleanly!"
   exit 1
 }
 

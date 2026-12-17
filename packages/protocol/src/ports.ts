@@ -332,6 +332,11 @@ export interface VerifiedPeer {
 }
 
 export interface PeerAuthPort {
-  issueToken(agentId: string, scopes?: string[], ttlSeconds?: number): Promise<string>;
-  verifyToken(token: string): Promise<VerifiedPeer>;
+  issueToken(
+    agentId: string,
+    scopes?: string[],
+    ttlSeconds?: number,
+    audience?: string,
+  ): Promise<string>;
+  verifyToken(token: string, expectedAudience?: string): Promise<VerifiedPeer>;
 }

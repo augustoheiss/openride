@@ -28,22 +28,27 @@ export class HmacJwtPeerAuth implements PeerAuthPort {
     agentId: string,
     scopes: string[] = ["openride:quote", "openride:handoff"],
     ttlSeconds = 60,
+    audience: string = NETWORK_AUDIENCE,
   ): Promise<string> {
     return new SignJWT({ scopes })
       .setProtectedHeader({ alg: "HS256" })
       .setIssuer(agentId)
       .setSubject(agentId)
-      .setAudience(NETWORK_AUDIENCE)
+      .setAudience(audience)
       .setIssuedAt()
       .setExpirationTime(`${ttlSeconds}s`)
       .sign(this.secretKey);
   }
 
-  async verifyToken(token: string): Promise<VerifiedPeer> {
+  async verifyToken(token: string, expectedAudience?: string): Promise<VerifiedPeer> {
     try {
+      const allowedAudiences =
+        expectedAudience && expectedAudience !== NETWORK_AUDIENCE
+          ? [expectedAudience, NETWORK_AUDIENCE]
+          : NETWORK_AUDIENCE;
       const { payload } = await jwtVerify(token, this.secretKey, {
         algorithms: ["HS256"],
-        audience: NETWORK_AUDIENCE,
+        audience: allowedAudiences,
       });
 
       if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp)) {

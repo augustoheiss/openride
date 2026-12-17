@@ -57,13 +57,17 @@ export function normalizeBrazilWhatsAppE164(raw: string): string | null {
   return null;
 }
 
+import { assertSafeAgentUrl, classifyIpAddress } from "@openride/protocol";
+
 function assertSafeOutboundWebhookUrl(rawUrl: string): URL {
-  const parsed = new URL(rawUrl);
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error("URL do provedor WhatsApp deve usar http:// ou https://.");
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (host === "169.254.169.254" || host === "metadata.google.internal") {
+  // Allow private Docker internal network (e.g. http://evolution-api:8080) & local dev,
+  // while strictly blocking IPv4/IPv6 cloud metadata & link-local (169.254/16, fe80::/10, ::ffff:169.254.169.254, 0.0.0.0, ::)
+  const parsed = assertSafeAgentUrl(rawUrl, {
+    allowLoopback: true,
+    allowPrivateNetwork: true,
+  });
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (classifyIpAddress(host) === "metadata") {
     throw new Error("Endereço de metadata cloud bloqueado por segurança (anti-SSRF).");
   }
   return parsed;
@@ -135,6 +139,7 @@ export class MetaCloudWhatsAppNotifier implements WhatsAppAlertNotifierPort {
     try {
       const res = await fetch(endpoint, {
         method: "POST",
+        redirect: "error",
         headers: {
           Authorization: `Bearer ${this.cfg.accessToken}`,
           "Content-Type": "application/json",
@@ -191,6 +196,7 @@ export class EvolutionApiWhatsAppNotifier implements WhatsAppAlertNotifierPort {
     try {
       const res = await fetch(endpoint, {
         method: "POST",
+        redirect: "error",
         headers: {
           apikey: this.cfg.apiKey,
           "Content-Type": "application/json",

@@ -8,6 +8,8 @@ export interface OsmBrazilGeocoderOptions {
   timeoutMs?: number;
   /** Minimum interval between live Nominatim requests to respect OSM 1 req/s policy (default 1100 ms) */
   minNominatimIntervalMs?: number;
+  /** Maximum queued Nominatim calls before failing fast to Photon/local fallback (default 15) */
+  maxNominatimQueueDepth?: number;
   /** Disable remote HTTP calls (useful for deterministic offline unit tests) */
   offlineOnly?: boolean;
   fetchImpl?: typeof fetch;
@@ -394,12 +396,15 @@ export class OsmBrazilGeocoder implements GeocodingPort {
   private readonly userAgent: string;
   private readonly timeoutMs: number;
   private readonly minNominatimIntervalMs: number;
+  private readonly maxNominatimQueueDepth: number;
   private readonly offlineOnly: boolean;
   private readonly fetchImpl: typeof fetch;
 
   private static readonly MAX_CACHE_ENTRIES = 500;
   private readonly cache = new Map<string, { places: GeocodedPlace[]; expiresAtMs: number }>();
+  private readonly inFlightSearches = new Map<string, Promise<GeocodedPlace[]>>();
   private lastNominatimCallMs = 0;
+  private pendingNominatimCount = 0;
   private nominatimQueue: Promise<void> = Promise.resolve();
 
   constructor(options: OsmBrazilGeocoderOptions = {}) {
@@ -412,6 +417,7 @@ export class OsmBrazilGeocoder implements GeocodingPort {
       options.userAgent ?? "OpenRide-Protocol/0.4 (+https://github.com/augustoheiss/openride)";
     this.timeoutMs = options.timeoutMs ?? 3500;
     this.minNominatimIntervalMs = options.minNominatimIntervalMs ?? 1100;
+    this.maxNominatimQueueDepth = Math.max(1, options.maxNominatimQueueDepth ?? 15);
     this.offlineOnly = options.offlineOnly ?? false;
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
@@ -435,12 +441,20 @@ export class OsmBrazilGeocoder implements GeocodingPort {
   }
 
   private async throttleNominatim(): Promise<void> {
+    if (this.pendingNominatimCount >= this.maxNominatimQueueDepth) {
+      throw new Error("Nominatim queue saturated — falling back to Photon/local");
+    }
+    this.pendingNominatimCount += 1;
     const run = async () => {
-      const waitMs = this.minNominatimIntervalMs - (Date.now() - this.lastNominatimCallMs);
-      if (waitMs > 0) {
-        await new Promise((r) => setTimeout(r, waitMs));
+      try {
+        const waitMs = this.minNominatimIntervalMs - (Date.now() - this.lastNominatimCallMs);
+        if (waitMs > 0) {
+          await new Promise((r) => setTimeout(r, waitMs));
+        }
+        this.lastNominatimCallMs = Date.now();
+      } finally {
+        this.pendingNominatimCount = Math.max(0, this.pendingNominatimCount - 1);
       }
-      this.lastNominatimCallMs = Date.now();
     };
     const next = this.nominatimQueue.then(run, run);
     this.nominatimQueue = next;
@@ -704,6 +718,26 @@ export class OsmBrazilGeocoder implements GeocodingPort {
     if (cached && cached.expiresAtMs > Date.now()) {
       return cached.places;
     }
+
+    const existingInFlight = this.inFlightSearches.get(cacheKey);
+    if (existingInFlight) {
+      return existingInFlight;
+    }
+
+    const work = this.executeSearch(cleaned, limit, cacheKey);
+    this.inFlightSearches.set(cacheKey, work);
+    try {
+      return await work;
+    } finally {
+      this.inFlightSearches.delete(cacheKey);
+    }
+  }
+
+  private async executeSearch(
+    cleaned: string,
+    limit: number,
+    cacheKey: string,
+  ): Promise<GeocodedPlace[]> {
 
     // 1. Direct Latitude/Longitude input (e.g. "-23.561414, -46.655881")
     const directCoords = parseDirectCoordinates(cleaned);

@@ -7,6 +7,9 @@ import {
 } from "@a2a-js/sdk/client";
 import {
   OpenRideResponseSchema,
+  assertSafeAgentUrlWithDns,
+  assertSameOrigin,
+  createPinnedSafeFetch,
   type OpenRideAgentCardMetadata,
   type OpenRideResponse,
   type RideCancelCommand,
@@ -14,6 +17,7 @@ import {
   type RideCounterOffer,
   type RideQuoteOffer,
   type RideQuoteRequest,
+  type SafeUrlOptions,
 } from "@openride/protocol";
 import {
   Role,
@@ -35,31 +39,55 @@ export interface A2AActionResult {
   raw: Task | Message;
 }
 
-export class PassengerAgentClient {
-  private readonly factory: ClientFactory;
-  private readonly cardResolver: DefaultAgentCardResolver;
+export interface PassengerAgentClientOptions extends SafeUrlOptions {
+  timeoutMs?: number;
+}
 
-  constructor(options: { timeoutMs?: number } = {}) {
-    const timeoutMs = options.timeoutMs ?? 10_000;
-    const safeFetch: typeof fetch = (input, init) =>
-      fetch(input, {
-        ...init,
-        redirect: "error",
-        signal: init?.signal
-          ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)])
-          : AbortSignal.timeout(timeoutMs),
-      });
-    this.cardResolver = new DefaultAgentCardResolver({ fetchImpl: safeFetch });
-    this.factory = new ClientFactory(
+export class PassengerAgentClient {
+  private readonly timeoutMs: number;
+  private readonly securityOptions: SafeUrlOptions;
+
+  constructor(options: PassengerAgentClientOptions = {}) {
+    this.timeoutMs = options.timeoutMs ?? 10_000;
+    this.securityOptions = {
+      allowLoopback: options.allowLoopback ?? true,
+      allowedOrigins: options.allowedOrigins,
+    };
+  }
+
+  private createScopedClientDeps(expectedOrigin: string): {
+    cardResolver: DefaultAgentCardResolver;
+    factory: ClientFactory;
+  } {
+    // Pin IP + enforce same origin across /.well-known/agent-card.json and supportedInterfaces[0].url
+    const safeFetch = createPinnedSafeFetch({
+      ...this.securityOptions,
+      timeoutMs: this.timeoutMs,
+      requiredOrigin: expectedOrigin,
+    });
+    const cardResolver = new DefaultAgentCardResolver({ fetchImpl: safeFetch });
+    const factory = new ClientFactory(
       ClientFactoryOptions.createFrom(ClientFactoryOptions.default, {
-        cardResolver: this.cardResolver,
+        cardResolver,
         transports: [new JsonRpcTransportFactory({ fetchImpl: safeFetch })],
       }),
     );
+    return { cardResolver, factory };
   }
 
   async discoverDriver(driverBaseUrl: string): Promise<DiscoveredDriver> {
-    const agentCard = await this.cardResolver.resolve(driverBaseUrl);
+    const safeUrl = await assertSafeAgentUrlWithDns(driverBaseUrl, this.securityOptions);
+    const { cardResolver } = this.createScopedClientDeps(safeUrl.origin);
+    const agentCard = await cardResolver.resolve(safeUrl.toString());
+    const interfaces = Array.isArray(agentCard.supportedInterfaces)
+      ? agentCard.supportedInterfaces
+      : [];
+    for (const iface of interfaces) {
+      if (iface?.url) {
+        await assertSafeAgentUrlWithDns(iface.url, this.securityOptions);
+        assertSameOrigin(iface.url, safeUrl.toString(), "AgentCard.supportedInterfaces.url");
+      }
+    }
     return {
       url: driverBaseUrl,
       agentCard,
@@ -73,7 +101,9 @@ export class PassengerAgentClient {
     textSummary: string,
     taskRef?: { taskId?: string; contextId?: string },
   ): Promise<A2AActionResult> {
-    const client = await this.factory.createFromUrl(driverBaseUrl);
+    const safeUrl = await assertSafeAgentUrlWithDns(driverBaseUrl, this.securityOptions);
+    const { factory } = this.createScopedClientDeps(safeUrl.origin);
+    const client = await factory.createFromUrl(safeUrl.toString());
     const raw = await client.sendMessage({
       tenant: "",
       message: createOpenRideMessage({
@@ -146,7 +176,9 @@ export class PassengerAgentClient {
     driverBaseUrl: string,
     cmd: RideCancelCommand,
   ): Promise<{ raw: Task | Message }> {
-    const client = await this.factory.createFromUrl(driverBaseUrl);
+    const safeUrl = await assertSafeAgentUrlWithDns(driverBaseUrl, this.securityOptions);
+    const { factory } = this.createScopedClientDeps(safeUrl.origin);
+    const client = await factory.createFromUrl(safeUrl.toString());
     const raw = await client.sendMessage({
       tenant: "",
       message: createOpenRideMessage({

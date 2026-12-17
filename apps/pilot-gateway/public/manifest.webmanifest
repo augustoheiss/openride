@@ -1,7 +1,7 @@
 {
-  "name": "OpenRide — Mobilidade Segura 0% Taxa (A2A)",
+  "name": "OpenRide — Motoristas Particulares 0% Taxa",
   "short_name": "OpenRide",
-  "description": "Agendamento direto com motoristas verificados (CNH + EAR), Pix direto 0% taxa, Mapa Vivo H3 e interoperabilidade A2A + MCP.",
+  "description": "Agende corridas particulares direto com motoristas verificados (CNH + EAR e CRLV-e), com Pix direto e 0% de taxa de plataforma.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -10,10 +10,28 @@
   "lang": "pt-BR",
   "icons": [
     {
-      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='44' fill='%23070b14'/%3E%3Cpath d='M96 30L150 51V93C150 129 126 153 96 165C66 153 42 129 42 93V51L96 30Z' fill='%230e1525' stroke='%2310b981' stroke-width='10'/%3E%3Cpath d='M69 117C69 84 123 108 123 75' fill='none' stroke='%2338bdf8' stroke-width='10' stroke-linecap='round'/%3E%3Ccircle cx='69' cy='117' r='11' fill='%2310b981'/%3E%3Ccircle cx='123' cy='75' r='11' fill='%23f59e0b'/%3E%3C/svg%3E",
+      "src": "/assets/icons/icon-192.png",
       "sizes": "192x192",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/assets/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

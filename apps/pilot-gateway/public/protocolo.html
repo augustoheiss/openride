@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Protocolo Aberto OpenRide — Especificação Técnica (A2A v1.0 + MCP)</title>
+    <meta
+      name="description"
+      content="Documentação técnica do protocolo aberto OpenRide para desenvolvedores: A2A v1.0, MCP, mandatos Ed25519 AP2, PolicyGuard soberano, H3 e Handoff federado."
+    />
+    <meta name="theme-color" content="#070b14" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="pt_BR" />
+    <meta property="og:site_name" content="OpenRide" />
+    <meta property="og:title" content="Protocolo Aberto OpenRide — Especificação Técnica (A2A + MCP)" />
+    <meta property="og:description" content="Interoperabilidade aberta para mobilidade sem taxa de plataforma: A2A v1.0, MCP, Ed25519 AP2, H3 e SQLite WAL." />
+    <meta property="og:image" content="https://openride.network/assets/og-image.png" />
+    <meta property="og:url" content="https://openride.network/protocolo" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Protocolo Aberto OpenRide — A2A v1.0 + MCP" />
+    <meta name="twitter:description" content="Especificação técnica para desenvolvedores e integradores de agentes de mobilidade." />
+    <meta name="twitter:image" content="https://openride.network/assets/og-image.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/icon-180.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/assets/openride-ui.css" />
+    <script src="/assets/openride-ui.js"></script>
+  </head>
+  <body>
+    <header class="or-header">
+      <div class="or-header-inner">
+        <a href="/" class="or-brand" aria-label="OpenRide — Início">
+          <svg class="or-brand-logo" viewBox="0 0 64 64" aria-hidden="true">
+            <rect width="64" height="64" rx="16" fill="#0e1525" stroke="rgba(16,185,129,0.45)" stroke-width="2" />
+            <path d="M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z" fill="#070b14" stroke="#10b981" stroke-width="3.2" />
+            <path d="M23 39C23 28 41 36 41 25" fill="none" stroke="#38bdf8" stroke-width="3.5" stroke-linecap="round" />
+            <circle cx="23" cy="39" r="4" fill="#10b981" />
+            <circle cx="41" cy="25" r="4" fill="#f59e0b" />
+          </svg>
+          <span class="or-brand-text">
+            <span class="or-brand-name">OpenRide</span>
+            <span class="or-brand-sub">Protocolo Aberto (Devs)</span>
+          </span>
+        </a>
+        <div class="or-header-right">
+          <div class="theme-toggle" role="radiogroup" aria-label="Escolher tema">
+            <button type="button" class="theme-toggle-option" data-theme="light" role="radio" aria-checked="false">☀️ <span class="theme-label">Claro</span></button>
+            <button type="button" class="theme-toggle-option" data-theme="dark" role="radio" aria-checked="true">🌙 <span class="theme-label">Escuro</span></button>
+            <button type="button" class="theme-toggle-option" data-theme="system" role="radio" aria-checked="false">💻 <span class="theme-label">Auto</span></button>
+          </div>
+          <button type="button" class="or-menu-btn" aria-label="Abrir menu" aria-expanded="false" aria-controls="orMainNav">☰</button>
+        </div>
+        <nav class="or-nav" id="orMainNav" aria-label="Navegação principal">
+          <a href="/">Início</a>
+          <a href="/motoristas">Para Motoristas</a>
+          <a href="/book">Agendar Corrida</a>
+          <a href="/map">Mapa ao Vivo</a>
+          <a href="/meu-painel">Meu Painel</a>
+          <a href="/cadastro" class="highlight">Sou Motorista</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="or-main">
+      <section class="card">
+        <div class="or-eyebrow"><span class="or-eyebrow-dot"></span> Arquitetura Aberta · Licença Apache-2.0</div>
+        <h1 style="margin:10px 0 8px;">Protocolo OpenRide — Para Desenvolvedores &amp; Integradores</h1>
+        <p class="muted" style="max-width:72ch;line-height:1.6;">
+          O OpenRide é um protocolo aberto nativo em <strong>A2A v1.0</strong> e <strong>MCP</strong> projetado para redes federadas de motoristas particulares, com taxa de plataforma <strong>R$ 0,00</strong>, soberania de preços e privacidade por padrão (LGPD).
+        </p>
+        <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:14px;">
+          <a class="btn secondary small" href="/.well-known/agent-card.json" target="_blank" rel="noopener">/.well-known/agent-card.json ↗</a>
+          <a class="btn secondary small" href="/api/directory/discover" target="_blank" rel="noopener">/api/directory/discover ↗</a>
+          <a class="btn secondary small" href="/healthz" target="_blank" rel="noopener">/healthz ↗</a>
+          <a class="btn secondary small" href="/termos">Termos &amp; LGPD</a>
+        </div>
+      </section>
+
+      <section class="grid-2">
+        <article class="card">
+          <h2 style="margin-top:0;">1. Invariantes Arquiteturais</h2>
+          <ul style="margin:10px 0 0 18px;line-height:1.7;color:var(--text-soft);">
+            <li><strong>Regra 90/10 (0 tokens de IA no fluxo padrão):</strong> cotações dentro da política rodam 100% determinísticas via MCP.</li>
+            <li><strong>PolicyGuard soberano:</strong> nenhuma proposta externa ou de LLM viola <code>minFareCents</code>, <code>minNetPerKmCents</code>, <code>maxDeadheadKm</code> ou <code>avoidZones</code>.</li>
+            <li><strong>Aritmética em centavos inteiros:</strong> todos os cálculos financeiros evitam erro de ponto flutuante.</li>
+            <li><strong>Anti-double-booking atômico:</strong> transações <code>BEGIN IMMEDIATE</code> em SQLite WAL, holds com TTL e <code>idempotencyKey</code>.</li>
+            <li><strong>DAG acíclico no Handoff:</strong> todo repasse entre motoristas valida <code>hopCount &lt;= maxHops</code>, <code>visitedAgentIds</code>, <code>deadlineIso</code> e JWT com <code>aud</code> escopado por peer.</li>
+          </ul>
+        </article>
+
+        <article class="card">
+          <h2 style="margin-top:0;">2. Segurança, Pagamento &amp; Privacidade</h2>
+          <ul style="margin:10px 0 0 18px;line-height:1.7;color:var(--text-soft);">
+            <li><strong>Mandatos AP2 (Ed25519 JWS):</strong> autorização criptográfica de valor máximo por cotação com proteção anti-replay.</li>
+            <li><strong>Pix direto BCB (zero custódia):</strong> EMV BR Code estático/dinâmico e suporte a estorno via API Pix BCB v2 (<code>PUT /v2/pix/{e2eid}/devolucao/{id}</code> com ID alfanumérico e <code>UNIQUE(e2eid)</code>).</li>
+            <li><strong>Anti-SSRF de 1ª e 2ª ordem:</strong> IP pinning nativo contra DNS rebinding, bloqueio de redirecionamentos e validação de origem em <code>AgentCard.supportedInterfaces</code>.</li>
+            <li><strong>Telemetria H3 efêmera:</strong> posições em RAM com TTL de 60s; documentos KYC cifrados em AES-256-GCM e expurgados após revisão.</li>
+            <li><strong>Carteira Local-First:</strong> dados financeiros em IndexedDB no aparelho, com sincronização opt-in e API <code>/api/v1/finance/*</code> para integrações (ex.: Assistente Moeda).</li>
+          </ul>
+        </article>
+      </section>
+
+      <section class="card">
+        <h2 style="margin-top:0;">3. Endpoints Públicos de Descoberta &amp; Interoperabilidade</h2>
+        <div class="or-table-wrap" style="margin-top:10px;">
+          <table class="or-table">
+            <thead>
+              <tr>
+                <th>Método &amp; Rota</th>
+                <th>Finalidade</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><code>GET /.well-known/agent-card.json</code></td><td>AgentCard raiz do hub federado OpenRide (A2A v1.0).</td></tr>
+              <tr><td><code>GET /a2a/:driverId/.well-known/agent-card.json</code></td><td>AgentCard público zero-PII de um motorista verificado.</td></tr>
+              <tr><td><code>POST /a2a/:driverId/jsonrpc</code></td><td>Transporte A2A JSON-RPC (cotação, contra-oferta, confirmação, cancelamento com <code>cancelToken</code>).</td></tr>
+              <tr><td><code>GET /api/directory/discover</code></td><td>Diretório federado com filtros por cidade, UF, zona, categoria e célula H3.</td></tr>
+              <tr><td><code>GET /api/telemetry/snapshot</code></td><td>Snapshot anônimo de células H3 e corredores ativos.</td></tr>
+              <tr><td><code>GET /healthz</code></td><td>Liveness probe leve para Docker/Caddy.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <footer class="or-footer">
+      <div class="or-footer-inner">
+        <span>OpenRide · Protocolo Aberto (Apache-2.0) · 0% de taxa de plataforma</span>
+        <div class="or-footer-links">
+          <a href="/">Início</a>
+          <a href="/motoristas">Para Motoristas</a>
+          <a href="/termos">Termos &amp; Privacidade</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

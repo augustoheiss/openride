@@ -8,12 +8,16 @@ import {
 } from "@a2a-js/sdk/client";
 import {
   RideQuoteOfferSchema,
+  assertSafeAgentUrlWithDns,
+  assertSameOrigin,
+  createPinnedSafeFetch,
   type DriverPolicy,
   type PeerAuthPort,
   type RejectionCode,
   type RideHandoffRequest,
   type RideQuoteOffer,
   type RideQuoteRequest,
+  type SafeUrlOptions,
   type TrustedPeer,
 } from "@openride/protocol";
 import {
@@ -78,11 +82,16 @@ export class HandoffCoordinator {
   private readonly circuitFailureThreshold = 3;
   private readonly circuitCooldownMs = 60_000;
 
+  private readonly securityOptions: SafeUrlOptions;
+
   constructor(
     private readonly policy: DriverPolicy,
     private readonly peerAuth?: PeerAuthPort,
     private readonly onTrace?: (event: AgentTraceEvent) => void,
-  ) {}
+    securityOptions?: SafeUrlOptions,
+  ) {
+    this.securityOptions = securityOptions ?? { allowLoopback: true };
+  }
 
   getCircuitStatus(peerId: string, nowMs: number = Date.now()): { open: boolean; failures: number } {
     const state = this.circuits.get(peerId);
@@ -187,13 +196,19 @@ export class HandoffCoordinator {
       },
     });
 
-    const token = this.peerAuth
-      ? await this.peerAuth.issueToken(this.policy.driverId, ["openride:handoff"], 60)
-      : undefined;
-
     const settled = await Promise.allSettled(
-      eligiblePeers.map((peer) =>
-        this.queryPeer(
+      eligiblePeers.map(async (peer) => {
+        // Scope each peer's JWT strictly to aud = peer.agentId so a malicious peer cannot replay
+        // the networkSecret-signed token against another driver in the network.
+        const peerToken = this.peerAuth
+          ? await this.peerAuth.issueToken(
+              this.policy.driverId,
+              ["openride:handoff"],
+              60,
+              peer.agentId,
+            )
+          : undefined;
+        return this.queryPeer(
           peer,
           {
             kind: "openride.handoff_request",
@@ -207,9 +222,9 @@ export class HandoffCoordinator {
             rideRequest,
           },
           remainingMs,
-          token,
-        ),
-      ),
+          peerToken,
+        );
+      }),
     );
 
     const validOffers: RideQuoteOffer[] = [];
@@ -253,11 +268,18 @@ export class HandoffCoordinator {
     timeoutMs: number,
     bearerToken?: string,
   ): Promise<RideQuoteOffer | null> {
+    const safePeerUrl = await assertSafeAgentUrlWithDns(peer.url, this.securityOptions);
     const deadlineSignal = AbortSignal.timeout(timeoutMs);
+    // IP-pinned + origin-locked safe fetch blocks 2nd-order SSRF from malicious AgentCard
+    // supportedInterfaces[0].url AND prevents Bearer JWT exfiltration to foreign origins!
+    const pinnedOriginFetch = createPinnedSafeFetch({
+      ...this.securityOptions,
+      timeoutMs,
+      requiredOrigin: safePeerUrl.origin,
+    });
     const timedFetch: typeof fetch = (input, init) =>
-      fetch(input, {
+      pinnedOriginFetch(input, {
         ...init,
-        redirect: "error",
         signal: init?.signal
           ? AbortSignal.any([init.signal, deadlineSignal])
           : deadlineSignal,
@@ -277,7 +299,7 @@ export class HandoffCoordinator {
       }),
     );
 
-    const client = await factory.createFromUrl(peer.url);
+    const client = await factory.createFromUrl(safePeerUrl.toString());
     const result = await client.sendMessage(
       {
         tenant: "",
@@ -300,6 +322,13 @@ export class HandoffCoordinator {
     const parsedOffer = RideQuoteOfferSchema.safeParse(data);
     if (!parsedOffer.success) return null;
     const offer = parsedOffer.data;
+
+    // 2nd-order SSRF defense on returned offer.providerUrl
+    await assertSafeAgentUrlWithDns(offer.providerUrl, this.securityOptions);
+    if (offer.providerDriverId === peer.agentId) {
+      assertSameOrigin(offer.providerUrl, safePeerUrl.toString(), "offer.providerUrl");
+    }
+
     const visited = new Set(handoffPayload.visitedAgentIds);
     const expMs = Date.parse(offer.expiresAtIso);
     if (

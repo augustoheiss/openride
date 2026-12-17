@@ -1,10 +1,12 @@
-const CACHE_NAME = "openride-shell-v0.13.1";
+const CACHE_NAME = "openride-shell-v0.14.0";
 const SHELL_URLS = [
   "/meu-painel",
   "/central",
   "/assets/openride-ui.css",
   "/assets/openride-ui.js",
   "/assets/openride-local-wallet.js",
+  "/assets/icons/icon-192.png",
+  "/assets/icons/badge-96.png",
   "/vendor/finance-engine/browser.js",
   "/vendor/finance-engine/date-utils.js",
   "/vendor/finance-engine/metrics.js",
@@ -103,8 +105,8 @@ self.addEventListener("push", (event) => {
     Promise.all([
       self.registration.showNotification(String(data.title || "OpenRide"), {
         body: String(data.body || ""),
-        icon: "/favicon.ico",
-        badge: "/favicon.ico",
+        icon: "/assets/icons/icon-192.png",
+        badge: "/assets/icons/badge-96.png",
         tag: String(data.tag || "openride-live"),
         renotify: true,
         requireInteraction: isNudge,

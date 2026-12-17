@@ -82,6 +82,7 @@ describe("Onda 2 Fatia 2.2 — Pilot Gateway, Mobile Booking, Pix BR Code & What
     });
     expect(quoteHttp.status).toBe(200);
     const quoteBody = (await quoteHttp.json()) as {
+      guestPassengerId?: string;
       response: {
         kind: string;
         quoteId: string;
@@ -101,7 +102,7 @@ describe("Onda 2 Fatia 2.2 — Pilot Gateway, Mobile Booking, Pix BR Code & What
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         quoteId: quoteBody.response.quoteId,
-        passengerId: "pax-web-1",
+        passengerId: quoteBody.guestPassengerId,
         paymentMethod: "pix_direct",
       }),
     });

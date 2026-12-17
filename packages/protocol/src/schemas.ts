@@ -195,6 +195,8 @@ export const RideCancelCommandSchema = z.object({
   passengerId: z.string().min(2).max(64),
   actor: z.enum(["passenger", "driver"]).default("passenger"),
   reason: z.string().max(240).default("passenger_requested"),
+  /** Secret cancelToken issued at booking confirmation (required when actor === "passenger") */
+  cancelToken: z.string().min(8).max(128).optional(),
 });
 export type RideCancelCommand = z.infer<typeof RideCancelCommandSchema>;
 
@@ -333,6 +335,9 @@ export const RejectionCodeSchema = z.enum([
   "RIDE_ALREADY_ENDED",
   "DRIVER_NOT_VERIFIED",
   "DRIVER_CNH_EXPIRED",
+  "PAYMENT_MODE_REQUIRED",
+  "SCHEDULE_IN_PAST",
+  "INVALID_CANCEL_TOKEN",
   "UNAUTHORIZED_FINANCE_ACCESS",
   "INVALID_ACTION",
 ]);

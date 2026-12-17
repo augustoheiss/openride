@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import net from "node:net";
 import tls from "node:tls";
+import { assertSafeAgentUrl, classifyIpAddress } from "@openride/protocol";
 import {
   buildRideNavigationLinks,
   describeAnchorSourcePtBr,
@@ -10,12 +11,15 @@ import {
 import type { OpenRidePoint, OpenRideRequestPublic } from "./open-ride-board.js";
 
 export type EmailProviderName = "resend" | "brevo" | "smtp" | "disabled";
+export type EmailPriorityLevel = "critical" | "transactional" | "broadcast";
 
 export interface EmailAlertSendInput {
   toEmail: string;
   subject: string;
   text: string;
   html?: string;
+  /** Priority tier used to protect daily quota for 2FA/reset/verification ("critical") over bulk alerts ("broadcast") */
+  priority?: EmailPriorityLevel;
 }
 
 export interface EmailAlertSendResult {
@@ -74,12 +78,12 @@ function formatBrlCents(cents: number): string {
 }
 
 function assertSafeOutboundEmailUrl(rawUrl: string): URL {
-  const parsed = new URL(rawUrl);
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error("URL do provedor de e-mail deve usar http:// ou https://.");
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (host === "169.254.169.254" || host === "metadata.google.internal") {
+  const parsed = assertSafeAgentUrl(rawUrl, {
+    allowLoopback: true,
+    allowPrivateNetwork: false,
+  });
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (classifyIpAddress(host) === "metadata") {
     throw new Error("Endereço de metadata cloud bloqueado por segurança (anti-SSRF).");
   }
   return parsed;
@@ -90,11 +94,74 @@ function assertSafeSmtpHost(rawHost: string): string {
   if (!host || /[\r\n\s]/.test(host)) {
     throw new Error("Host SMTP inválido.");
   }
-  const lower = host.toLowerCase();
-  if (lower === "169.254.169.254" || lower === "metadata.google.internal") {
+  const lower = host.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (
+    lower === "169.254.169.254" ||
+    lower === "metadata.google.internal" ||
+    lower === "metadata.goog" ||
+    lower === "0.0.0.0" ||
+    lower === "::" ||
+    classifyIpAddress(lower) === "metadata"
+  ) {
     throw new Error("Host SMTP bloqueado por segurança (anti-SSRF).");
   }
   return host;
+}
+
+class EmailPacingAndQuotaGuard {
+  private lastSendMs = 0;
+  private queue: Promise<void> = Promise.resolve();
+  private dayKey = "";
+  private sentToday = 0;
+
+  constructor(
+    private readonly minIntervalMs: number,
+    private readonly dailyCap: number,
+    private readonly criticalReserve: number,
+  ) {}
+
+  private rolloverIfNeeded(nowMs: number): void {
+    const key = new Date(nowMs).toISOString().slice(0, 10);
+    if (key !== this.dayKey) {
+      this.dayKey = key;
+      this.sentToday = 0;
+    }
+  }
+
+  checkAndReserveQuota(priority: EmailPriorityLevel, nowMs: number = Date.now()): { ok: boolean; reason?: string } {
+    this.rolloverIfNeeded(nowMs);
+    if (this.dailyCap <= 0) return { ok: true };
+    if (priority === "broadcast") {
+      const broadcastCap = Math.max(1, this.dailyCap - this.criticalReserve);
+      if (this.sentToday >= broadcastCap) {
+        return {
+          ok: false,
+          reason: `Cota diária de alertas de e-mail pausada (${this.sentToday}/${this.dailyCap}) para preservar reserva de segurança (2FA/senha/verificação).`,
+        };
+      }
+    } else if (this.sentToday >= this.dailyCap) {
+      return {
+        ok: false,
+        reason: `Cota diária do provedor de e-mail atingida (${this.sentToday}/${this.dailyCap}).`,
+      };
+    }
+    this.sentToday += 1;
+    return { ok: true };
+  }
+
+  async waitTurn(): Promise<void> {
+    if (this.minIntervalMs <= 0) return;
+    const run = async () => {
+      const waitMs = this.minIntervalMs - (Date.now() - this.lastSendMs);
+      if (waitMs > 0) {
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+      this.lastSendMs = Date.now();
+    };
+    const next = this.queue.then(run, run);
+    this.queue = next;
+    await next;
+  }
 }
 
 function formatFromDisplayHeader(fromEmail: string, fromName?: string): string {
@@ -788,17 +855,30 @@ export interface ResendEmailConfig {
   fromName?: string;
   baseUrl?: string;
   timeoutMs?: number;
+  /** Minimum ms between Resend API calls (default 550ms ~= 1.8 req/s for external API; 0ms on loopback test servers) */
+  minIntervalMs?: number;
+  /** Daily quota cap (default 100 for Resend free tier) */
+  dailyCap?: number;
+  /** Reserved daily slots for critical auth emails (2FA, reset password, verification; default 30) */
+  criticalReserve?: number;
 }
 
 export class ResendEmailNotifier implements EmailAlertNotifierPort {
   readonly providerName = "resend" as const;
   private readonly cfg: ResendEmailConfig;
   private readonly safeBaseUrl: string;
+  private readonly guard: EmailPacingAndQuotaGuard;
 
   constructor(cfg: ResendEmailConfig) {
     const parsed = assertSafeOutboundEmailUrl(cfg.baseUrl || "https://api.resend.com");
     this.safeBaseUrl = parsed.toString().replace(/\/+$/, "");
     this.cfg = cfg;
+    const isLoopback = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost";
+    this.guard = new EmailPacingAndQuotaGuard(
+      cfg.minIntervalMs ?? (isLoopback ? 0 : 550),
+      cfg.dailyCap ?? 100,
+      cfg.criticalReserve ?? 30,
+    );
   }
 
   async sendEmailAlert(input: EmailAlertSendInput): Promise<EmailAlertSendResult> {
@@ -806,10 +886,16 @@ export class ResendEmailNotifier implements EmailAlertNotifierPort {
     if (!to) {
       return { ok: false, provider: "resend", error: "Endereço de e-mail de destino inválido." };
     }
+    const quota = this.guard.checkAndReserveQuota(input.priority ?? "transactional");
+    if (!quota.ok) {
+      return { ok: false, provider: "resend", error: quota.reason };
+    }
+    await this.guard.waitTurn();
     const endpoint = `${this.safeBaseUrl}/emails`;
     try {
       const res = await fetch(endpoint, {
         method: "POST",
+        redirect: "error",
         headers: {
           Authorization: `Bearer ${this.cfg.apiKey}`,
           "Content-Type": "application/json",
@@ -856,17 +942,27 @@ export interface BrevoEmailConfig {
   fromName?: string;
   baseUrl?: string;
   timeoutMs?: number;
+  minIntervalMs?: number;
+  dailyCap?: number;
+  criticalReserve?: number;
 }
 
 export class BrevoEmailNotifier implements EmailAlertNotifierPort {
   readonly providerName = "brevo" as const;
   private readonly cfg: BrevoEmailConfig;
   private readonly safeBaseUrl: string;
+  private readonly guard: EmailPacingAndQuotaGuard;
 
   constructor(cfg: BrevoEmailConfig) {
     const parsed = assertSafeOutboundEmailUrl(cfg.baseUrl || "https://api.brevo.com");
     this.safeBaseUrl = parsed.toString().replace(/\/+$/, "");
     this.cfg = cfg;
+    const isLoopback = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost";
+    this.guard = new EmailPacingAndQuotaGuard(
+      cfg.minIntervalMs ?? (isLoopback ? 0 : 250),
+      cfg.dailyCap ?? 300,
+      cfg.criticalReserve ?? 50,
+    );
   }
 
   async sendEmailAlert(input: EmailAlertSendInput): Promise<EmailAlertSendResult> {
@@ -874,10 +970,16 @@ export class BrevoEmailNotifier implements EmailAlertNotifierPort {
     if (!to) {
       return { ok: false, provider: "brevo", error: "Endereço de e-mail de destino inválido." };
     }
+    const quota = this.guard.checkAndReserveQuota(input.priority ?? "transactional");
+    if (!quota.ok) {
+      return { ok: false, provider: "brevo", error: quota.reason };
+    }
+    await this.guard.waitTurn();
     const endpoint = `${this.safeBaseUrl}/v3/smtp/email`;
     try {
       const res = await fetch(endpoint, {
         method: "POST",
+        redirect: "error",
         headers: {
           "api-key": this.cfg.apiKey,
           "Content-Type": "application/json",

@@ -3,14 +3,26 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>OpenRide — Mapa Vivo H3 &amp; Raio-X da Via</title>
+    <title>OpenRide — Mapa ao Vivo &amp; Motoristas na Região</title>
+    <meta
+      name="description"
+      content="Veja motoristas verificados disponíveis na sua região, pesquise endereços e consulte a movimentação das vias em tempo real no OpenRide."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="pt_BR" />
+    <meta property="og:site_name" content="OpenRide" />
+    <meta property="og:title" content="OpenRide — Mapa ao Vivo &amp; Motoristas Verificados" />
+    <meta property="og:description" content="Acompanhe motoristas particulares verificados e agende corridas sem taxa de plataforma." />
+    <meta property="og:image" content="https://openride.network/assets/og-image.png" />
+    <meta property="og:url" content="https://openride.network/map" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="OpenRide — Mapa ao Vivo" />
+    <meta name="twitter:description" content="Motoristas particulares verificados e acompanhamento ao vivo com taxa zero." />
+    <meta name="twitter:image" content="https://openride.network/assets/og-image.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#070b14" />
-    <link
-      rel="icon"
-      type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23070b14'/%3E%3Cpath d='M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z' fill='%230e1525' stroke='%2310b981' stroke-width='3.5'/%3E%3Cpath d='M23 39C23 28 41 36 41 25' fill='none' stroke='%2338bdf8' stroke-width='3.5' stroke-linecap='round'/%3E%3Ccircle cx='23' cy='39' r='4' fill='%2310b981'/%3E%3Ccircle cx='41' cy='25' r='4' fill='%23f59e0b'/%3E%3C/svg%3E"
-    />
+    <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/icon-180.png" />
     <script>
       (function () {
         try {
@@ -145,15 +157,16 @@
           </svg>
           <span class="or-brand-text">
             <span class="or-brand-name">OpenRide</span>
-            <span class="or-brand-sub">Mapa Vivo H3 &amp; Raio-X</span>
+            <span class="or-brand-sub">Mapa ao Vivo</span>
           </span>
         </a>
 
         <div class="or-header-right">
           <nav class="or-nav" id="orMainNav" aria-label="Navegação principal">
             <a href="/">Início</a>
+            <a href="/motoristas">Para Motoristas</a>
             <a href="/book">Agendar Corrida</a>
-            <a href="/map" class="active">Mapa Vivo</a>
+            <a href="/map" class="active">Mapa ao Vivo</a>
             <a href="/cadastro" class="highlight">Sou Motorista</a>
             <a href="/meu-painel">Meu Painel</a>
             <a href="/apoiar" id="navSupportLink" class="hidden support-nav">♥ Apoiar</a>
@@ -161,8 +174,8 @@
           </nav>
 
           <div class="theme-toggle" role="radiogroup" aria-label="Tema da interface">
-            <button type="button" class="theme-toggle-option" data-theme="light" role="radio" aria-checked="false">☀ Claro</button>
-            <button type="button" class="theme-toggle-option active" data-theme="dark" role="radio" aria-checked="true">🌙 Escuro</button>
+            <button type="button" class="theme-toggle-option" data-theme="light" role="radio" aria-checked="false">☀ <span class="theme-label">Claro</span></button>
+            <button type="button" class="theme-toggle-option active" data-theme="dark" role="radio" aria-checked="true">🌙 <span class="theme-label">Escuro</span></button>
             <button type="button" class="theme-toggle-option" data-theme="system" role="radio" aria-checked="false">Auto</button>
           </div>
 
@@ -180,21 +193,34 @@
     <div class="map-wrap-page">
       <div id="modeBanner" class="mode-banner hidden"></div>
 
-      <section class="kpi-bar" aria-label="Indicadores em tempo real">
+      <div id="coldStartMapBanner" class="card card--trust hidden" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 16px;">
+        <div>
+          <strong>🌱 Rede em expansão na sua região</strong>
+          <div class="muted" style="font-size:0.84rem;margin-top:2px;">
+            Motorista: crie seu link particular grátis (0% de taxa) para atender seus clientes no WhatsApp e aparecer aqui ao ficar online.
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <a href="/cadastro" class="cta-link">Criar meu Link Grátis →</a>
+          <a href="/book" class="btn secondary small" style="margin-top:0;">Pedir Corrida</a>
+        </div>
+      </div>
+
+      <section class="kpi-bar" id="mapKpiBar" aria-label="Indicadores em tempo real">
         <div class="kpi">
-          <div class="label">Carros ativos na rede agora</div>
+          <div class="label">Motoristas ativos agora</div>
           <div class="val" id="kpiActive">--</div>
         </div>
         <div class="kpi">
-          <div class="label">Livres para corrida agora</div>
+          <div class="label">Livres para corrida</div>
           <div class="val" style="color:var(--green);" id="kpiAvailable">--</div>
         </div>
         <div class="kpi">
-          <div class="label">Passagens hoje nas vias monitoradas</div>
+          <div class="label">Passagens hoje nas vias</div>
           <div class="val" style="color:var(--accent);" id="kpiPasses">--</div>
         </div>
         <div class="kpi">
-          <div class="label">Cotações de demanda (última hora · H3)</div>
+          <div class="label">Pedidos na última hora</div>
           <div class="val" style="color:var(--amber);" id="kpiDemand">--</div>
         </div>
       </section>
@@ -211,25 +237,25 @@
             <button type="button" class="secondary" onclick="openMapSearchInGoogleMaps()">Google Maps ↗</button>
           </form>
           <div id="mapSearchMsg" class="muted" style="margin-bottom:10px;font-size:0.83rem;">
-            OpenStreetMap + Uber H3 Res-9 (100% gratuito, sem chave de API). Cole endereço, CEP, <code>lat, lng</code> ou link do Google Maps — ou clique em qualquer ponto do mapa para ler as coordenadas.
+            Mapa gratuito do Brasil inteiro. Digite endereço, CEP, coordenadas ou cole um link do Google Maps — ou toque em qualquer ponto do mapa.
           </div>
           <div id="map"></div>
           <div class="map-legend">
             <span class="legend-item"><span class="legend-dot" style="background:#34d399;"></span> Motorista livre</span>
             <span class="legend-item"><span class="legend-dot" style="background:#38bdf8;"></span> Em corrida / Seu GPS local</span>
-            <span class="legend-item"><span class="legend-dot" style="background:#fbbf24;"></span> Célula H3 com demanda (1h)</span>
-            <span class="legend-item">🛡️ Telemetria em RAM (TTL 60s · zero histórico vendido)</span>
+            <span class="legend-item"><span class="legend-dot" style="background:#fbbf24;"></span> Área com pedidos recentes</span>
+            <span class="legend-item">🛡️ Localização temporária (zero histórico vendido)</span>
           </div>
         </section>
 
         <aside class="side">
           <section class="card card--trust">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
-              <h2 style="margin:0;">Diretório Federado A2A</h2>
-              <span class="pill" style="font-size:0.7rem;"><span class="live-dot" aria-hidden="true"></span> Descoberta Aberta</span>
+              <h2 style="margin:0;">Motoristas Verificados</h2>
+              <span class="pill" style="font-size:0.7rem;"><span class="live-dot" aria-hidden="true"></span> CNH + EAR</span>
             </div>
-            <div class="muted" style="margin-bottom:10px;font-size:0.82rem;">Agentes verificados via <code>/.well-known/agent-card.json</code> (heartbeat TTL ativo).</div>
-            <div id="directoryList" class="muted">Consultando diretório...</div>
+            <div class="muted" style="margin-bottom:10px;font-size:0.82rem;">Motoristas particulares com documentos conferidos e prontos para agendamento direto.</div>
+            <div id="directoryList" class="muted">Buscando motoristas verificados...</div>
           </section>
 
           <section class="card" id="xrayCard">
@@ -267,12 +293,14 @@
 
     <footer class="or-footer">
       <div class="or-footer-inner">
-        <div><strong style="color:var(--text);">OpenRide Protocol</strong> · Telemetria H3 anônima · GPS vivo em RAM (TTL 60s)</div>
+        <div><strong style="color:var(--text);">OpenRide</strong> · Mapa ao vivo anônimo · Zero venda de dados</div>
         <div class="or-footer-links">
           <a href="/">Início</a>
+          <a href="/motoristas">Para Motoristas</a>
           <a href="/book">Agendar Corrida</a>
           <a href="/termos">Termos de Uso</a>
           <a href="/privacidade">Privacidade &amp; LGPD</a>
+          <a href="/protocolo">Protocolo Aberto (Devs)</a>
         </div>
       </div>
     </footer>
@@ -504,13 +532,13 @@
               <div class="muted" style="font-size:0.76rem;">Ida: ${corridor.forwardNow} · Volta: ${corridor.reverseNow}</div>
             </div>
             <div class="xray-box">
-              <div class="muted" style="font-size:0.78rem;">Demanda de cotações (1h)</div>
+              <div class="muted" style="font-size:0.78rem;">Pedidos recentes (1h)</div>
               <div class="big">${corridor.demandLastHour}</div>
-              <div class="muted" style="font-size:0.76rem;">células H3 do corredor</div>
+              <div class="muted" style="font-size:0.76rem;">nesta região</div>
             </div>
           </div>
           <div style="margin-top:12px;">
-            <a class="cta-link" href="/book">Agendar corrida via A2A →</a>
+            <a class="cta-link" href="/book">Agendar corrida agora →</a>
           </div>
         `;
       }
@@ -549,10 +577,21 @@
         if (snap.mode) {
           renderModeBanner(snap.mode, snap.simulatorRunning);
         }
-        document.getElementById("kpiActive").textContent = snap.totals.activeVehicles;
-        document.getElementById("kpiAvailable").textContent = snap.totals.availableVehicles;
-        document.getElementById("kpiPasses").textContent = snap.totals.totalPassesToday;
-        document.getElementById("kpiDemand").textContent = snap.totals.quoteDemandLastHour;
+        const totalActive = Number(snap.totals.activeVehicles || 0);
+        const totalAvail = Number(snap.totals.availableVehicles || 0);
+        const totalPasses = Number(snap.totals.totalPassesToday || 0);
+        const totalDemand = Number(snap.totals.quoteDemandLastHour || 0);
+        document.getElementById("kpiActive").textContent = totalActive;
+        document.getElementById("kpiAvailable").textContent = totalAvail;
+        document.getElementById("kpiPasses").textContent = totalPasses;
+        document.getElementById("kpiDemand").textContent = totalDemand;
+
+        // Avoid depressing 0/0/0/0 ghost-town KPI bar during cold start in real mode
+        const isColdStart = totalActive === 0 && totalPasses === 0 && totalDemand === 0;
+        const kpiBar = document.getElementById("mapKpiBar");
+        const coldBanner = document.getElementById("coldStartMapBanner");
+        if (kpiBar) kpiBar.classList.toggle("hidden", isColdStart);
+        if (coldBanner) coldBanner.classList.toggle("hidden", !isColdStart);
 
         const listEl = document.getElementById("corridorsList");
         const corridorsCard = document.getElementById("corridorsCard");

@@ -301,7 +301,7 @@ describe("Onda 6.5 — Production Hardening Regression Suite (P0 + P1 + P2)", ()
           scheduledAtIso: "2026-12-15T14:00:00Z",
         }),
       })
-    ).json()) as { response: { quoteId: string } };
+    ).json()) as { guestPassengerId?: string; response: { quoteId: string } };
 
     const c1 = (await (
       await fetch(`${gw.url}/api/public/confirm`, {
@@ -309,7 +309,7 @@ describe("Onda 6.5 — Production Hardening Regression Suite (P0 + P1 + P2)", ()
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           quoteId: q1.response.quoteId,
-          passengerId: "pax_real_prepaid",
+          passengerId: q1.guestPassengerId,
           idempotencyKey: "idem-w65-prepaid-1",
           paymentMethod: "pix_api_prepaid",
         }),
@@ -326,7 +326,7 @@ describe("Onda 6.5 — Production Hardening Regression Suite (P0 + P1 + P2)", ()
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           quoteId: q1.response.quoteId,
-          passengerId: "pax_real_prepaid",
+          passengerId: q1.guestPassengerId,
           idempotencyKey: "idem-w65-prepaid-1",
           paymentMethod: "pix_api_prepaid",
         }),
@@ -387,14 +387,14 @@ describe("Onda 6.5 — Production Hardening Regression Suite (P0 + P1 + P2)", ()
           scheduledAtIso: "2026-12-16T14:00:00Z",
         }),
       })
-    ).json()) as { response: { quoteId: string } };
+    ).json()) as { guestPassengerId?: string; response: { quoteId: string } };
     const c2 = (await (
       await fetch(`${gw.url}/api/public/confirm`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           quoteId: q2.response.quoteId,
-          passengerId: "pax_gps_priv",
+          passengerId: q2.guestPassengerId,
           idempotencyKey: "idem-w65-gps-2",
         }),
       })

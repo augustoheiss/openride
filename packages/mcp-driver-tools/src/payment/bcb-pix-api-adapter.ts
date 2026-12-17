@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import dns from "node:dns/promises";
 import { isIP } from "node:net";
 import {
+  createPinnedSafeFetch,
   type PaymentMethod,
   type PaymentPort,
   type PaymentSettlementReceipt,
@@ -273,7 +274,7 @@ export class InMemoryBcbPixSimulator {
 export class BcbPixApiPaymentAdapter implements PaymentPort {
   private readonly brCodeAdapter: BrCodePixPaymentAdapter;
   readonly simulator: InMemoryBcbPixSimulator;
-  private readonly fetchImpl: typeof fetch;
+  private readonly customFetchImpl?: typeof fetch;
   private readonly timeoutMs: number;
   private readonly allowSimulatorFallback: boolean;
 
@@ -289,7 +290,7 @@ export class BcbPixApiPaymentAdapter implements PaymentPort {
   ) {
     this.brCodeAdapter = new BrCodePixPaymentAdapter(resolvePixConfig);
     this.simulator = options.simulator ?? new InMemoryBcbPixSimulator();
-    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.customFetchImpl = options.fetchImpl;
     this.timeoutMs = options.timeoutMs ?? 6000;
     this.allowSimulatorFallback = options.allowSimulatorFallback ?? true;
   }
@@ -332,9 +333,25 @@ export class BcbPixApiPaymentAdapter implements PaymentPort {
       }
 
       const cleanPath = safeBaseUrl.pathname.replace(/\/+$/, "");
-      const url = `${safeBaseUrl.origin}${cleanPath}/v2/pix/${encodeURIComponent(cmd.endToEndId)}/devolucao/${encodeURIComponent(cmd.refundId)}`;
+      // SEC-A4: Normalize/validate refundId against official BCB Pix v2 pattern ^[a-zA-Z0-9]{1,35}$
+      const safeRefundId = cmd.refundId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 35);
+      if (!safeRefundId) {
+        return {
+          ok: false,
+          code: "PROVIDER_ERROR",
+          reason: "Identificador de devolução Pix inválido para o padrão BCB v2.",
+        };
+      }
+      const url = `${safeBaseUrl.origin}${cleanPath}/v2/pix/${encodeURIComponent(cmd.endToEndId)}/devolucao/${encodeURIComponent(safeRefundId)}`;
+      const outboundFetch =
+        this.customFetchImpl ??
+        createPinnedSafeFetch({
+          allowLoopback: this.allowSimulatorFallback,
+          timeoutMs: this.timeoutMs,
+          requiredOrigin: safeBaseUrl.origin,
+        });
       try {
-        const res = await this.fetchImpl(url, {
+        const res = await outboundFetch(url, {
           method: "PUT",
           redirect: "error",
           headers: {

@@ -147,6 +147,8 @@ export class TelemetryEngine {
   private readonly h3Resolution: number;
   private readonly maxActivePings: number;
   private readonly activePings = new Map<string, ActivePingRecord>();
+  private readonly cellBoundaryCache = new Map<string, Array<[number, number]>>();
+  private static readonly MAX_CELL_BOUNDARY_CACHE = 4000;
 
   private lastPrunedDayKey = "";
 
@@ -375,7 +377,11 @@ export class TelemetryEngine {
 
       this.db.exec("COMMIT;");
     } catch (err) {
-      this.db.exec("ROLLBACK;");
+      try {
+        this.db.exec("ROLLBACK;");
+      } catch {
+        // Ignore if transaction was never opened (e.g. SQLITE_BUSY during backup)
+      }
       throw err;
     }
 
@@ -432,9 +438,25 @@ export class TelemetryEngine {
       }
       this.db.exec("COMMIT;");
     } catch (err) {
-      this.db.exec("ROLLBACK;");
+      try {
+        this.db.exec("ROLLBACK;");
+      } catch {
+        // Ignore if transaction was never opened
+      }
       throw err;
     }
+  }
+
+  private getCachedCellBoundary(cellId: string): Array<[number, number]> {
+    const cached = this.cellBoundaryCache.get(cellId);
+    if (cached) return cached;
+    const boundary = cellToBoundary(cellId).map(([lat, lng]) => [lat, lng] as [number, number]);
+    if (this.cellBoundaryCache.size >= TelemetryEngine.MAX_CELL_BOUNDARY_CACHE) {
+      const oldest = this.cellBoundaryCache.keys().next().value;
+      if (oldest !== undefined) this.cellBoundaryCache.delete(oldest);
+    }
+    this.cellBoundaryCache.set(cellId, boundary);
+    return boundary;
   }
 
   getSnapshot(nowMs: number = Date.now()): TelemetrySnapshot {
@@ -442,7 +464,41 @@ export class TelemetryEngine {
     const dayKey = getBrtDayKey(nowMs);
     const hourKey = getUtcHourKey(nowMs);
 
-    const activeVehicles = [...this.activePings.values()].map((r) => r.view);
+    const activeVehicles: ActiveVehicleView[] = [];
+    const vehiclesByCorridor = new Map<
+      string,
+      { total: number; available: number; forward: number; speedSum: number }
+    >();
+    const vehiclesByCell = new Map<string, { total: number; available: number }>();
+    let availableVehicles = 0;
+
+    // Single O(N) pass over active vehicles instead of O(|corridors|*N + |cells|*N)
+    for (const rec of this.activePings.values()) {
+      const v = rec.view;
+      activeVehicles.push(v);
+      const isAvail = v.status === "available";
+      if (isAvail) availableVehicles += 1;
+
+      if (v.corridorId) {
+        let cb = vehiclesByCorridor.get(v.corridorId);
+        if (!cb) {
+          cb = { total: 0, available: 0, forward: 0, speedSum: 0 };
+          vehiclesByCorridor.set(v.corridorId, cb);
+        }
+        cb.total += 1;
+        if (isAvail) cb.available += 1;
+        if (v.direction === "forward") cb.forward += 1;
+        cb.speedSum += v.speedKmh;
+      }
+
+      let cellBucket = vehiclesByCell.get(v.h3Cell);
+      if (!cellBucket) {
+        cellBucket = { total: 0, available: 0 };
+        vehiclesByCell.set(v.h3Cell, cellBucket);
+      }
+      cellBucket.total += 1;
+      if (isAvail) cellBucket.available += 1;
+    }
 
     const dailyRows = this.db
       .prepare(
@@ -482,19 +538,19 @@ export class TelemetryEngine {
     }
 
     const corridors: CorridorTelemetrySummary[] = this.corridors.map((c) => {
-      const carsOnCorridor = activeVehicles.filter((v) => v.corridorId === c.id);
-      const availableNow = carsOnCorridor.filter((v) => v.status === "available").length;
-      const onTripNow = carsOnCorridor.length - availableNow;
-      const forwardNow = carsOnCorridor.filter((v) => v.direction === "forward").length;
-      const reverseNow = carsOnCorridor.length - forwardNow;
+      const bucket = vehiclesByCorridor.get(c.id);
+      const activeNow = bucket?.total ?? 0;
+      const availableNow = bucket?.available ?? 0;
+      const onTripNow = activeNow - availableNow;
+      const forwardNow = bucket?.forward ?? 0;
+      const reverseNow = activeNow - forwardNow;
 
       const daily = dailyByCorridor.get(c.id);
       const passedToday = daily?.passed_count ?? 0;
 
       let avgSpeedKmh = c.freeFlowSpeedKmh;
-      if (carsOnCorridor.length > 0) {
-        avgSpeedKmh =
-          carsOnCorridor.reduce((acc, v) => acc + v.speedKmh, 0) / carsOnCorridor.length;
+      if (activeNow > 0 && bucket) {
+        avgSpeedKmh = bucket.speedSum / activeNow;
       } else if (daily && daily.speed_samples > 0) {
         avgSpeedKmh = daily.speed_sum / daily.speed_samples;
       }
@@ -511,7 +567,7 @@ export class TelemetryEngine {
         state: c.state,
         waypoints: c.waypoints,
         freeFlowSpeedKmh: c.freeFlowSpeedKmh,
-        activeNow: carsOnCorridor.length,
+        activeNow,
         availableNow,
         onTripNow,
         forwardNow,
@@ -523,17 +579,15 @@ export class TelemetryEngine {
       };
     });
 
-    // Aggregate H3 cells across all active vehicles & recent quote demand
-    const allCells = new Set<string>([
-      ...activeVehicles.map((v) => v.h3Cell),
-      ...demandByCell.keys(),
-    ]);
+    // Aggregate H3 cells across all active vehicles & recent quote demand in O(|cells|)
+    const allCells = new Set<string>([...vehiclesByCell.keys(), ...demandByCell.keys()]);
 
     const h3Cells: H3CellTelemetrySummary[] = [...allCells].map((cellId) => {
-      const carsInCell = activeVehicles.filter((v) => v.h3Cell === cellId);
-      const availableInCell = carsInCell.filter((v) => v.status === "available").length;
+      const cellBucket = vehiclesByCell.get(cellId);
+      const activeInCell = cellBucket?.total ?? 0;
+      const availableInCell = cellBucket?.available ?? 0;
       const quoteDemand = demandByCell.get(cellId) ?? 0;
-      const boundary = cellToBoundary(cellId).map(([lat, lng]) => [lat, lng] as [number, number]);
+      const boundary = this.getCachedCellBoundary(cellId);
       const demandSupplyRatio =
         availableInCell > 0
           ? Number((quoteDemand / availableInCell).toFixed(2))
@@ -542,14 +596,13 @@ export class TelemetryEngine {
       return {
         cellId,
         boundary,
-        activeVehicles: carsInCell.length,
+        activeVehicles: activeInCell,
         availableVehicles: availableInCell,
         quoteDemandLastHour: quoteDemand,
         demandSupplyRatio,
       };
     });
 
-    const availableVehicles = activeVehicles.filter((v) => v.status === "available").length;
     const totalPassesToday =
       this.corridors.length > 0
         ? corridors.reduce((sum, c) => sum + c.passedToday, 0)

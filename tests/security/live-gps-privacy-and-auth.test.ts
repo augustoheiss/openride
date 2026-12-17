@@ -83,7 +83,7 @@ describe("Onda 6 — GPS Ao Vivo Autenticado, Sincronização de Corrida Ativa &
     const blockedJson = (await blockedGps.json()) as { code: string };
     expect(blockedJson.code).toBe("DRIVER_NOT_VERIFIED");
 
-    // 4. Anti-spoofing: public /api/telemetry/ping in real mode MUST strip bookableDriverId
+    // 4. Anti-spoofing (Wave 14 SCALE-A2): public anonymous /api/telemetry/ping is strictly blocked (401) in real mode
     const spoofPing = await fetch(`${gw.url}/api/telemetry/ping`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -98,10 +98,7 @@ describe("Onda 6 — GPS Ao Vivo Autenticado, Sincronização de Corrida Ativa &
         bookableDriverId: driverId,
       }),
     });
-    expect(spoofPing.status).toBe(200);
-    const spoofJson = (await spoofPing.json()) as { vehicle: { bookableDriverId?: string } };
-    expect(spoofJson.vehicle.bookableDriverId).toBeUndefined();
-    gw.telemetry.removeVehicle("spoof-attempt-01");
+    expect(spoofPing.status).toBe(401);
 
     // 5. Upload mandatory CNH+EAR & CRLV-e docs and approve driver via reviewer console
     const syntheticPdfB64 = Buffer.from("%PDF-1.4\n1 0 obj\n(GPS_TEST_DOC)\nendobj\n%%EOF", "utf-8").toString("base64");
@@ -175,14 +172,17 @@ describe("Onda 6 — GPS Ao Vivo Autenticado, Sincronização de Corrida Ativa &
       }),
     });
     expect(quoteRes.status).toBe(200);
-    const quoteJson = (await quoteRes.json()) as { response: { quoteId: string } };
+    const quoteJson = (await quoteRes.json()) as {
+      guestPassengerId?: string;
+      response: { quoteId: string };
+    };
 
     const confirmRes = await fetch(`${gw.url}/api/public/confirm`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         quoteId: quoteJson.response.quoteId,
-        passengerId: "pax_gps_sp",
+        passengerId: quoteJson.guestPassengerId,
       }),
     });
     expect(confirmRes.status).toBe(200);

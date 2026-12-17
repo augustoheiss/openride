@@ -81,7 +81,8 @@ describe("Onda 3.5 — Modo Real, Auth Individual (Cookie HttpOnly), Isolamento 
     expect(beforeIntel.avgSpeedKmhInH3Disk).toBeNull();
     expect(beforeIntel.corridor).toBeNull();
 
-    const pingRes = await fetch(`${gw.url}/api/telemetry/ping`, {
+    // Wave 14 (SCALE-A2): Anonymous /api/telemetry/ping is strictly blocked (401) in real mode
+    const anonPingRes = await fetch(`${gw.url}/api/telemetry/ping`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -93,7 +94,18 @@ describe("Onda 3.5 — Modo Real, Auth Individual (Cookie HttpOnly), Isolamento 
         status: "available",
       }),
     });
-    expect(pingRes.status).toBe(200);
+    expect(anonPingRes.status).toBe(401);
+
+    // Direct telemetry engine ingestion still updates H3 traffic intelligence cleanly
+    gw.telemetry.ingestPing({
+      ephemeralId: "eph-real-sp-check",
+      lat: -23.5614,
+      lng: -46.6559,
+      speedKmh: 42,
+      headingDeg: 90,
+      status: "available",
+      vehicleClass: "sedan",
+    });
 
     const afterIntel = (await (
       await fetch(`${gw.url}/api/telemetry/point?lat=-23.5614&lng=-46.6559&radiusRings=3`)
@@ -151,7 +163,7 @@ describe("Onda 3.5 — Modo Real, Auth Individual (Cookie HttpOnly), Isolamento 
     const setCookieA = regA.headers.get("set-cookie");
     expect(setCookieA).toContain("openride_session=");
     expect(setCookieA).toContain("HttpOnly");
-    expect(setCookieA).toContain("SameSite=Strict");
+    expect(setCookieA).toContain("SameSite=Lax");
     const cookieA = extractSessionCookiePair(setCookieA);
     const bodyA = (await regA.json()) as { driver: { driverId: string } };
     const driverAId = bodyA.driver.driverId;
@@ -263,6 +275,7 @@ describe("Onda 3.5 — Modo Real, Auth Individual (Cookie HttpOnly), Isolamento 
     });
     expect(quoteRes.status).toBe(200);
     const quoteBody = (await quoteRes.json()) as {
+      guestPassengerId?: string;
       response: { kind: string; quoteId: string; providerDriverId: string; fareCents: number };
     };
     expect(quoteBody.response.kind).toBe("openride.quote_offer");
@@ -274,7 +287,7 @@ describe("Onda 3.5 — Modo Real, Auth Individual (Cookie HttpOnly), Isolamento 
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         quoteId: quoteBody.response.quoteId,
-        passengerId: "pax-synthetic-sp-01",
+        passengerId: quoteBody.guestPassengerId,
         paymentMethod: "pix_direct",
       }),
     });

@@ -7,6 +7,8 @@
     <title>OpenRide — Painel de Verificação CNH + EAR (LGPD)</title>
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#070b14" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/icon-180.png" />
     <link
       rel="icon"
       type="image/svg+xml"
@@ -99,8 +101,8 @@
           </nav>
 
           <div class="theme-toggle" role="radiogroup" aria-label="Tema da interface">
-            <button type="button" class="theme-toggle-option" data-theme="light" role="radio" aria-checked="false">☀ Claro</button>
-            <button type="button" class="theme-toggle-option active" data-theme="dark" role="radio" aria-checked="true">🌙 Escuro</button>
+            <button type="button" class="theme-toggle-option" data-theme="light" role="radio" aria-checked="false">☀ <span class="theme-label">Claro</span></button>
+            <button type="button" class="theme-toggle-option active" data-theme="dark" role="radio" aria-checked="true">🌙 <span class="theme-label">Escuro</span></button>
             <button type="button" class="theme-toggle-option" data-theme="system" role="radio" aria-checked="false">Auto</button>
           </div>
 
@@ -338,6 +340,20 @@
                 <label for="note-${safeId}">Observação / motivo (obrigatório para rejeitar ou suspender)</label>
                 <input id="note-${safeId}" placeholder="Ex.: CNH Digital com EAR e CRLV-e conferidos via App Vio SERPRO." />
 
+                ${
+                  item.activeDocuments.length > 0
+                    ? `<div style="margin-top:10px;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg);font-size:0.82rem;">
+                        <strong style="display:block;margin-bottom:4px;">Rejeição parcial (opcional — só ao clicar em Rejeitar):</strong>
+                        <span class="muted" style="display:block;margin-bottom:6px;">Marque apenas os documentos com problema para mantê-lo sem precisar reenviar o documento que já está correto. Se nada for marcado, todos os documentos são apagados na rejeição.</span>
+                        <div style="display:flex;gap:14px;flex-wrap:wrap;">
+                          ${hasCnh ? `<label class="check-row" style="margin:0;"><input id="rejectKind_cnh_ear-${safeId}" type="checkbox" /> <span>Rejeitar só CNH + EAR</span></label>` : ""}
+                          ${hasCrlv ? `<label class="check-row" style="margin:0;"><input id="rejectKind_vehicle_crlv-${safeId}" type="checkbox" /> <span>Rejeitar só CRLV-e</span></label>` : ""}
+                          ${hasAppDoc ? `<label class="check-row" style="margin:0;"><input id="rejectKind_app_insurance-${safeId}" type="checkbox" /> <span>Rejeitar só Seguro APP</span></label>` : ""}
+                        </div>
+                      </div>`
+                    : ""
+                }
+
                 ${!canApprove && v.status !== "APPROVED" ? `<div class="muted" style="margin-top:8px;color:var(--amber);">⚠️ Aprovação bloqueada até o motorista enviar ambos os documentos obrigatórios (CNH+EAR e CRLV-e).</div>` : ""}
 
                 <div class="action-row">
@@ -374,6 +390,14 @@
         const crlvExpDate = document.getElementById(`crlvExp-${driverId}`).value;
         const crlvExpiresAtIso = crlvExpDate ? `${crlvExpDate}T23:59:59Z` : undefined;
         const reviewerNote = document.getElementById(`note-${driverId}`).value.trim();
+        const rejectedKinds = [];
+        if (decision === "REJECTED") {
+          for (const kind of ["cnh_ear", "vehicle_crlv", "app_insurance"]) {
+            if (document.getElementById(`rejectKind_${kind}-${driverId}`)?.checked) {
+              rejectedKinds.push(kind);
+            }
+          }
+        }
 
         msg.className = "muted";
         msg.textContent = "Processando decisão e executando expurgo LGPD...";
@@ -393,6 +417,7 @@
             crlvExpiresAtIso,
             verificationMethod: "cdt_vio_manual",
             reviewerNote: reviewerNote || undefined,
+            rejectedKinds: rejectedKinds.length > 0 ? rejectedKinds : undefined,
           }),
         });
         const data = await res.json();
@@ -402,7 +427,11 @@
           return;
         }
         msg.className = "ok";
-        msg.textContent = `Decisão '${decision}' aplicada para ${driverId}! ${data.purgedDocumentsCount} documento(s) apagados do disco (LGPD).`;
+        const partialInfo =
+          Array.isArray(data.partialRejectedKinds) && data.partialRejectedKinds.length > 0
+            ? ` (rejeição parcial: ${data.partialRejectedKinds.join(", ")}; demais documentos mantidos no cofre)`
+            : "";
+        msg.textContent = `Decisão '${decision}' aplicada para ${driverId}! ${data.purgedDocumentsCount} documento(s) apagados do disco (LGPD)${partialInfo}.`;
         if (window.openrideToast) window.openrideToast(`Decisão '${decision}' registrada!`, "success");
         await loadQueue();
       }

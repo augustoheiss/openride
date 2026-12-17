@@ -1,11 +1,12 @@
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import express from "express";
-import type { AgentCard } from "@a2a-js/sdk";
+import type { AgentCard, ListTasksRequest, ListTasksResponse, Task } from "@a2a-js/sdk";
 import {
   DefaultRequestHandler,
-  InMemoryTaskStore,
   UnauthenticatedUser,
+  type ServerCallContext,
+  type TaskStore,
   type User,
 } from "@a2a-js/sdk/server";
 import {
@@ -22,6 +23,7 @@ import {
   type PaymentPort,
   type PeerAuthPort,
   type RoutingPort,
+  type SafeUrlOptions,
   type ScheduleLedgerPort,
 } from "@openride/protocol";
 import {
@@ -39,6 +41,193 @@ export interface AuthenticatedPeerUser extends User {
   scopes?: string[];
 }
 
+interface StoredTaskEntry {
+  task: Task;
+  expiresAtMs: number;
+}
+
+/**
+ * Bounded LRU + TTL replacement for @a2a-js/sdk's unbounded InMemoryTaskStore.
+ * Prevents unbounded RAM growth under sustained or viral A2A traffic while preserving
+ * tenant/owner scoping, structuredClone isolation, and cursor pagination.
+ */
+export class BoundedInMemoryTaskStore implements TaskStore {
+  private readonly scopes = new Map<string, Map<string, StoredTaskEntry>>();
+  private totalEntries = 0;
+
+  constructor(
+    private readonly maxTasks: number = 500,
+    private readonly ttlMs: number = 2 * 3_600_000,
+  ) {}
+
+  private scopeKey(context: ServerCallContext): string {
+    const tenant = context.tenant ?? "";
+    const owner = context.user?.userName || "unknown";
+    return `${tenant}\0${owner}`;
+  }
+
+  private pruneExpired(nowMs: number = Date.now()): void {
+    for (const [sKey, bucket] of this.scopes.entries()) {
+      for (const [taskId, entry] of bucket.entries()) {
+        if (entry.expiresAtMs <= nowMs) {
+          bucket.delete(taskId);
+          this.totalEntries -= 1;
+        }
+      }
+      if (bucket.size === 0) {
+        this.scopes.delete(sKey);
+      }
+    }
+  }
+
+  private evictOldestIfNeeded(): void {
+    while (this.totalEntries > this.maxTasks) {
+      let oldestScopeKey: string | null = null;
+      let oldestTaskId: string | null = null;
+      for (const [sKey, bucket] of this.scopes.entries()) {
+        const firstKey = bucket.keys().next().value;
+        if (firstKey !== undefined) {
+          oldestScopeKey = sKey;
+          oldestTaskId = firstKey;
+          break;
+        }
+      }
+      if (!oldestScopeKey || !oldestTaskId) break;
+      const bucket = this.scopes.get(oldestScopeKey);
+      if (bucket?.delete(oldestTaskId)) {
+        this.totalEntries -= 1;
+        if (bucket.size === 0) {
+          this.scopes.delete(oldestScopeKey);
+        }
+      } else {
+        break;
+      }
+    }
+  }
+
+  async save(task: Task, context: ServerCallContext): Promise<void> {
+    const nowMs = Date.now();
+    this.pruneExpired(nowMs);
+    const sKey = this.scopeKey(context);
+    let bucket = this.scopes.get(sKey);
+    if (!bucket) {
+      bucket = new Map();
+      this.scopes.set(sKey, bucket);
+    }
+    if (bucket.has(task.id)) {
+      bucket.delete(task.id);
+      this.totalEntries -= 1;
+    }
+    bucket.set(task.id, {
+      task: structuredClone(task),
+      expiresAtMs: nowMs + this.ttlMs,
+    });
+    this.totalEntries += 1;
+    // Refresh scope insertion order for LRU across scopes
+    this.scopes.delete(sKey);
+    this.scopes.set(sKey, bucket);
+    this.evictOldestIfNeeded();
+  }
+
+  async load(taskId: string, context: ServerCallContext): Promise<Task | undefined> {
+    const nowMs = Date.now();
+    const sKey = this.scopeKey(context);
+    const bucket = this.scopes.get(sKey);
+    if (!bucket) return undefined;
+    const entry = bucket.get(taskId);
+    if (!entry) return undefined;
+    if (entry.expiresAtMs <= nowMs) {
+      bucket.delete(taskId);
+      this.totalEntries -= 1;
+      if (bucket.size === 0) this.scopes.delete(sKey);
+      return undefined;
+    }
+    // Touch for LRU
+    bucket.delete(taskId);
+    bucket.set(taskId, entry);
+    return structuredClone(entry.task);
+  }
+
+  async list(params: ListTasksRequest, context: ServerCallContext): Promise<ListTasksResponse> {
+    const nowMs = Date.now();
+    this.pruneExpired(nowMs);
+    const sKey = this.scopeKey(context);
+    const bucket = this.scopes.get(sKey);
+    const allTasks = bucket ? [...bucket.values()].map((e) => e.task) : [];
+
+    let filtered = allTasks;
+    if (params.contextId) {
+      filtered = filtered.filter((t) => t.contextId === params.contextId);
+    }
+    if (params.status !== undefined && params.status !== 0) {
+      filtered = filtered.filter((t) => t.status?.state === params.status);
+    }
+    if (params.statusTimestampAfter) {
+      const afterMs = Date.parse(params.statusTimestampAfter);
+      if (Number.isFinite(afterMs)) {
+        filtered = filtered.filter((t) => {
+          const ts = Date.parse(t.status?.timestamp ?? "");
+          return Number.isFinite(ts) && ts > afterMs;
+        });
+      }
+    }
+
+    filtered.sort((a, b) => {
+      const ta = a.status?.timestamp ?? "";
+      const tb = b.status?.timestamp ?? "";
+      if (tb !== ta) return tb.localeCompare(ta);
+      return b.id.localeCompare(a.id);
+    });
+
+    const totalSize = filtered.length;
+    let startIndex = 0;
+    if (params.pageToken) {
+      try {
+        const decoded = Buffer.from(params.pageToken, "base64").toString("utf8");
+        const sep = decoded.indexOf("|");
+        if (sep > -1) {
+          const cursorTs = decoded.slice(0, sep);
+          const cursorId = decoded.slice(sep + 1);
+          const idx = filtered.findIndex(
+            (t) => (t.status?.timestamp ?? "") === cursorTs && t.id === cursorId,
+          );
+          if (idx >= 0) startIndex = idx + 1;
+        }
+      } catch {
+        // Ignore malformed cursor
+      }
+    }
+
+    const pageSize = Math.max(1, Math.min(100, params.pageSize ?? 50));
+    const slice = filtered.slice(startIndex, startIndex + pageSize);
+    const hasMore = startIndex + slice.length < totalSize;
+    const last = slice[slice.length - 1];
+    const nextPageToken =
+      hasMore && last
+        ? Buffer.from(`${last.status?.timestamp ?? ""}|${last.id}`, "utf8").toString("base64")
+        : "";
+
+    const tasks = slice.map((t) => {
+      const copy = structuredClone(t);
+      if (!params.includeArtifacts) {
+        copy.artifacts = [];
+      }
+      return copy;
+    });
+
+    return {
+      tasks,
+      nextPageToken,
+      pageSize,
+      totalSize,
+    };
+  }
+
+  get size(): number {
+    return this.totalEntries;
+  }
+}
+
 export interface StartDriverAgentServerOptions {
   policy: DriverPolicy;
   port?: number;
@@ -50,6 +239,13 @@ export interface StartDriverAgentServerOptions {
   llmNegotiationPort?: LlmNegotiationPort;
   peerAuth?: PeerAuthPort;
   requirePeerAuthForHandoff?: boolean;
+  enforceFutureSchedule?: boolean;
+  now?: () => Date;
+  requirePassengerCancelToken?: boolean;
+  trustedMandatePublicKeys?: ReadonlyArray<Record<string, unknown>>;
+  peerNetworkSecurity?: SafeUrlOptions;
+  maxTasksInMemory?: number;
+  taskTtlMs?: number;
   financeActionHandler?: DriverFinanceActionHandler;
   onTrace?: (event: AgentTraceEvent) => void;
 }
@@ -91,7 +287,12 @@ export async function startDriverAgentServer(
   let boundUrl = `http://${host}:${requestedPort || 80}`;
   const agentCard = buildDriverAgentCard(policy, boundUrl);
 
-  const handoffCoordinator = new HandoffCoordinator(policy, options.peerAuth, options.onTrace);
+  const handoffCoordinator = new HandoffCoordinator(
+    policy,
+    options.peerAuth,
+    options.onTrace,
+    options.peerNetworkSecurity,
+  );
   const executor = new DriverAgentExecutor({
     policy,
     getPublicUrl: () => boundUrl,
@@ -102,11 +303,18 @@ export async function startDriverAgentServer(
     handoffCoordinator,
     requirePeerAuthForHandoff:
       options.requirePeerAuthForHandoff ?? Boolean(options.peerAuth),
+    enforceFutureSchedule: options.enforceFutureSchedule,
+    now: options.now,
+    requirePassengerCancelToken: options.requirePassengerCancelToken,
+    trustedMandatePublicKeys: options.trustedMandatePublicKeys,
     financeActionHandler: options.financeActionHandler,
     onTrace: options.onTrace,
   });
 
-  const taskStore = new InMemoryTaskStore();
+  const taskStore = new BoundedInMemoryTaskStore(
+    options.maxTasksInMemory ?? 500,
+    options.taskTtlMs ?? 2 * 3_600_000,
+  );
   const requestHandler = new DefaultRequestHandler(agentCard, taskStore, executor);
 
   const userBuilder: UserBuilder = options.peerAuth
@@ -116,7 +324,7 @@ export async function startDriverAgentServer(
           return new UnauthenticatedUser();
         }
         try {
-          const verified = await options.peerAuth!.verifyToken(token);
+          const verified = await options.peerAuth!.verifyToken(token, policy.driverId);
           return {
             isAuthenticated: true,
             userName: verified.agentId,

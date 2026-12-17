@@ -31,7 +31,7 @@ services:
       DATABASE_CONNECTION_URI: "postgresql://evolution:${EVOLUTION_DB_PASSWORD:?Defina EVOLUTION_DB_PASSWORD no deploy/.env}@evolution-postgres:5432/evolution?schema=public"
       DATABASE_CLIENT_CERT: "false"
       CACHE_REDIS_ENABLED: "true"
-      CACHE_REDIS_URI: "redis://evolution-redis:6379/1"
+      CACHE_REDIS_URI: "redis://:${EVOLUTION_REDIS_PASSWORD:?Defina EVOLUTION_REDIS_PASSWORD no deploy/.env}@evolution-redis:6379/1"
       CACHE_REDIS_PREFIX_KEY: "openride_evo"
       CACHE_REDIS_SAVE_INSTANCES: "false"
       CACHE_LOCAL_ENABLED: "false"
@@ -40,6 +40,12 @@ services:
       LOG_LEVEL: "ERROR,WARN"
     volumes:
       - evolution_instances:/evolution/instances
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
       - openride_net
 
@@ -58,6 +64,12 @@ services:
       retries: 5
     volumes:
       - evolution_postgres_data:/var/lib/postgresql/data
+    mem_limit: 384m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
       - openride_net
 
@@ -65,9 +77,26 @@ services:
     container_name: openride-evolution-redis
     image: redis:7-alpine
     restart: unless-stopped
-    command: ["redis-server", "--port", "6379", "--appendonly", "yes"]
+    command:
+      - "redis-server"
+      - "--port"
+      - "6379"
+      - "--appendonly"
+      - "yes"
+      - "--requirepass"
+      - "${EVOLUTION_REDIS_PASSWORD:?Defina EVOLUTION_REDIS_PASSWORD no deploy/.env}"
+      - "--maxmemory"
+      - "256mb"
+      - "--maxmemory-policy"
+      - "allkeys-lru"
     volumes:
       - evolution_redis_data:/data
+    mem_limit: 320m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
       - openride_net
 

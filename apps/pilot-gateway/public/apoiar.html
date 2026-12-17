@@ -6,11 +6,20 @@
     <meta name="theme-color" content="#070b14" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <title>OpenRide — Apoie o Projeto (Pix Voluntário)</title>
-    <link
-      rel="icon"
-      type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23070b14'/%3E%3Cpath d='M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z' fill='%230e1525' stroke='%2310b981' stroke-width='3.5'/%3E%3Cpath d='M23 39C23 28 41 36 41 25' fill='none' stroke='%2338bdf8' stroke-width='3.5' stroke-linecap='round'/%3E%3Ccircle cx='23' cy='39' r='4' fill='%2310b981'/%3E%3Ccircle cx='41' cy='25' r='4' fill='%23f59e0b'/%3E%3C/svg%3E"
-    />
+    <meta name="description" content="O OpenRide cobra 0% de comissão nas corridas. Se o app te ajuda, apoie voluntariamente a manter os servidores e mapas gratuitos no ar." />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="pt_BR" />
+    <meta property="og:site_name" content="OpenRide" />
+    <meta property="og:title" content="OpenRide — Apoie o Projeto (0% de Taxa nas Corridas)" />
+    <meta property="og:description" content="Contribuição 100% voluntária via Pix para manter o OpenRide gratuito para motoristas e passageiros." />
+    <meta property="og:image" content="https://openride.network/assets/og-image.png" />
+    <meta property="og:url" content="https://openride.network/apoiar" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="OpenRide — Apoie o Projeto" />
+    <meta name="twitter:description" content="Ajude a manter o OpenRide livre de taxas de intermediação." />
+    <meta name="twitter:image" content="https://openride.network/assets/og-image.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/icon-180.png" />
     <script>
       (function () {
         try {
@@ -150,9 +159,9 @@
           À medida que novos motoristas e clientes entram na rede, existem custos reais de infraestrutura e evolução técnica. Se o aplicativo está sendo útil para você, qualquer contribuição voluntária ajuda a manter o projeto vivo e crescendo:
         </p>
         <ul class="impact-list">
-          <li>Servidor em nuvem, domínio com HTTPS automático e backups diários seguros;</li>
-          <li>Servidores próprios de mapas e rotas (OSRM/Valhalla) para suportar mais carros simultâneos;</li>
-          <li>Novos recursos de segurança, handoff entre motoristas e integrações abertas A2A.</li>
+          <li>Servidor em nuvem, domínio seguro (HTTPS) e backups diários;</li>
+          <li>Serviços gratuitos de mapas, busca de endereços e cálculo de rotas para mais motoristas simultâneos;</li>
+          <li>Novos recursos de segurança, indicação entre colegas de confiança e melhorias no aplicativo.</li>
         </ul>
         <div class="notice-voluntary">
           <strong>100% voluntário — nunca obrigatório:</strong> contribuir não é necessário para dirigir nem para agendar corridas.
@@ -163,7 +172,7 @@
       <section class="card hidden" id="disabledCard">
         <h2>Canal de apoio não configurado nesta instância</h2>
         <p class="muted" style="margin:0;">
-          O operador desta instância do OpenRide ainda não definiu <code>OPENRIDE_SUPPORT_PIX_KEY</code> no arquivo <code>.env</code>.
+          O responsável por esta instância do OpenRide ainda não ativou a chave Pix de apoio voluntário.
         </p>
       </section>
 

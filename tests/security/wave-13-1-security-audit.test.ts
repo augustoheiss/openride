@@ -807,7 +807,7 @@ describe("Wave 13.1 — Security Audit Regression Suite (Waves 10–13 Hardening
     const swRes = await fetch(`${gw.url}/sw.js`);
     expect(swRes.headers.get("cache-control")).toContain("no-cache");
     const swText = await swRes.text();
-    expect(swText).toContain("openride-shell-v0.13.1");
+    expect(swText).toContain("openride-shell-v0.14.0");
     expect(swText).toContain("sanitizeSwPath");
 
     const centralRes = await fetch(`${gw.url}/central`);

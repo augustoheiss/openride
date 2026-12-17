@@ -267,13 +267,16 @@ describe("Wave 9.5 — Critical Audit Fixes (Dual-Doc KYC, Auth/Refund, SSRF, Al
         scheduledAtIso: "2026-12-16T14:00:00Z",
       }),
     });
-    const quoteJson = (await quoteRes.json()) as { response: { quoteId: string } };
+    const quoteJson = (await quoteRes.json()) as {
+      guestPassengerId?: string;
+      response: { quoteId: string };
+    };
     const confirmRes = await fetch(`${gw.url}/api/public/confirm`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         quoteId: quoteJson.response.quoteId,
-        passengerId: "pax_w95_veh",
+        passengerId: quoteJson.guestPassengerId,
       }),
     });
     expect(confirmRes.status).toBe(200);
@@ -333,13 +336,16 @@ describe("Wave 9.5 — Critical Audit Fixes (Dual-Doc KYC, Auth/Refund, SSRF, Al
         scheduledAtIso: "2026-12-22T15:00:00Z",
       }),
     });
-    const quoteJson = (await quoteRes.json()) as { response: { quoteId: string; fareCents: number } };
+    const quoteJson = (await quoteRes.json()) as {
+      guestPassengerId?: string;
+      response: { quoteId: string; fareCents: number };
+    };
     const confirmRes = await fetch(`${gw.url}/api/public/confirm`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         quoteId: quoteJson.response.quoteId,
-        passengerId: "pax_c1_test",
+        passengerId: quoteJson.guestPassengerId,
         paymentMethod: "pix_api_prepaid",
       }),
     });

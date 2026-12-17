@@ -223,6 +223,169 @@
     });
   };
 
+  /**
+   * Accessible modal with text/password input (replaces native window.prompt(),
+   * which breaks on iOS PWA and Instagram/WhatsApp/X in-app WebViews and converts Cancel to null).
+   * Resolves to the entered string on Confirm, or null strictly on Cancel/Esc/backdrop.
+   */
+  window.openridePromptModal = function (opts) {
+    const title = String(opts?.title || "Confirmar");
+    const message = String(opts?.message || "");
+    const inputLabel = String(opts?.inputLabel || "Informe o valor");
+    const inputType = String(opts?.inputType || "text");
+    const placeholder = String(opts?.placeholder || "");
+    const defaultValue = String(opts?.defaultValue || "");
+    const confirmLabel = String(opts?.confirmLabel || "Confirmar");
+    const cancelLabel = String(opts?.cancelLabel || "Cancelar");
+    const danger = opts?.danger === true;
+    const minLength = Number(opts?.minLength || 0);
+
+    return new Promise((resolve) => {
+      let dialog = document.getElementById("orPromptDialog");
+      if (!dialog) {
+        dialog = document.createElement("dialog");
+        dialog.id = "orPromptDialog";
+        dialog.className = "or-dialog";
+        dialog.setAttribute("aria-modal", "true");
+        dialog.innerHTML = `
+          <div class="or-dialog-head">
+            <h2 id="orPromptTitle" style="margin:0;font-size:1.05rem;"></h2>
+            <button type="button" class="secondary small" id="orPromptCloseX" aria-label="Fechar">✕</button>
+          </div>
+          <p id="orPromptMessage" class="muted" style="margin:10px 0 12px;line-height:1.5;"></p>
+          <label for="orPromptInput" id="orPromptLabel" style="margin-top:4px;"></label>
+          <input id="orPromptInput" autocomplete="off" />
+          <p id="orPromptError" class="err hidden" style="font-size:0.82rem;margin:6px 0 0;"></p>
+          <div class="or-confirm-actions" style="margin-top:16px;">
+            <button type="button" class="secondary" id="orPromptCancelBtn"></button>
+            <button type="button" id="orPromptOkBtn"></button>
+          </div>
+        `;
+        document.body.appendChild(dialog);
+      }
+
+      const titleEl = dialog.querySelector("#orPromptTitle");
+      const msgEl = dialog.querySelector("#orPromptMessage");
+      const labelEl = dialog.querySelector("#orPromptLabel");
+      const inputEl = dialog.querySelector("#orPromptInput");
+      const errEl = dialog.querySelector("#orPromptError");
+      const cancelBtn = dialog.querySelector("#orPromptCancelBtn");
+      const okBtn = dialog.querySelector("#orPromptOkBtn");
+      const closeX = dialog.querySelector("#orPromptCloseX");
+
+      titleEl.textContent = title;
+      msgEl.textContent = message;
+      msgEl.classList.toggle("hidden", !message);
+      labelEl.textContent = inputLabel;
+      inputEl.type = inputType;
+      inputEl.placeholder = placeholder;
+      inputEl.value = defaultValue;
+      errEl.textContent = "";
+      errEl.classList.add("hidden");
+      cancelBtn.textContent = cancelLabel;
+      okBtn.textContent = confirmLabel;
+      okBtn.className = danger ? "danger" : "green";
+
+      let settled = false;
+      const finish = (val) => {
+        if (settled) return;
+        settled = true;
+        cancelBtn.removeEventListener("click", onCancel);
+        closeX.removeEventListener("click", onCancel);
+        okBtn.removeEventListener("click", onOk);
+        inputEl.removeEventListener("keydown", onKeyDown);
+        dialog.removeEventListener("cancel", onDialogCancel);
+        dialog.removeEventListener("click", onBackdrop);
+        if (dialog.open) dialog.close();
+        resolve(val);
+      };
+
+      const onCancel = () => finish(null);
+      const onOk = () => {
+        const val = inputEl.value;
+        if (minLength > 0 && val.trim().length < minLength) {
+          errEl.textContent = `Informe pelo menos ${minLength} caracteres para continuar.`;
+          errEl.classList.remove("hidden");
+          inputEl.focus();
+          return;
+        }
+        finish(val);
+      };
+      const onKeyDown = (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          onOk();
+        }
+      };
+      const onDialogCancel = (ev) => {
+        ev.preventDefault();
+        finish(null);
+      };
+      const onBackdrop = (ev) => {
+        if (ev.target === dialog) finish(null);
+      };
+
+      cancelBtn.addEventListener("click", onCancel);
+      closeX.addEventListener("click", onCancel);
+      okBtn.addEventListener("click", onOk);
+      inputEl.addEventListener("keydown", onKeyDown);
+      dialog.addEventListener("cancel", onDialogCancel);
+      dialog.addEventListener("click", onBackdrop);
+
+      if (typeof dialog.showModal === "function") {
+        if (dialog.open) {
+          finish(null);
+          return;
+        }
+        dialog.showModal();
+        setTimeout(() => inputEl.focus(), 20);
+      } else {
+        const res = window.prompt(`${title}\n\n${message}`, defaultValue);
+        finish(res === null ? null : res);
+      }
+    });
+  };
+
+  /**
+   * Detects Instagram, Facebook, X/Twitter, LinkedIn, TikTok and WhatsApp in-app WebViews
+   * where Google OAuth is blocked by Google's disallowed_useragent policy.
+   */
+  window.openrideIsInAppWebView = function () {
+    const ua = navigator.userAgent || "";
+    return /Instagram|FBAN|FBAV|FB_IAB|Twitter|LinkedInApp|TikTok|BytedanceWebview|Line\/|Snapchat|WhatsApp|; wv\)/i.test(
+      ua,
+    );
+  };
+
+  function maybeMountWebViewBanner() {
+    if (!window.openrideIsInAppWebView()) return;
+    if (document.getElementById("orWebViewBanner")) return;
+    const banner = document.createElement("div");
+    banner.id = "orWebViewBanner";
+    banner.className = "or-webview-banner";
+    banner.setAttribute("role", "status");
+    banner.innerHTML = `
+      <div class="or-webview-banner-inner">
+        <span>📱 <strong>Você abriu pelo navegador interno de um app.</strong> Para usar login com Google, GPS ao vivo e notificações sem bloqueios, toque nos <strong>3 pontinhos (⋮)</strong> e escolha <strong>"Abrir no Chrome / Safari"</strong>.</span>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button type="button" class="secondary small" id="orWebViewCopyUrlBtn">Copiar link</button>
+          <button type="button" class="secondary small" id="orWebViewDismissBtn" aria-label="Fechar aviso">✕</button>
+        </div>
+      </div>
+    `;
+    document.body.insertBefore(banner, document.body.firstChild);
+    const copyBtn = banner.querySelector("#orWebViewCopyUrlBtn");
+    const dismissBtn = banner.querySelector("#orWebViewDismissBtn");
+    if (copyBtn) {
+      copyBtn.addEventListener("click", () => {
+        window.openrideCopyText(window.location.href, "Link copiado! Cole no Chrome ou Safari.");
+      });
+    }
+    if (dismissBtn) {
+      dismissBtn.addEventListener("click", () => banner.remove());
+    }
+  }
+
   // Apply immediately
   applyTheme(getStoredTheme());
 
@@ -236,6 +399,7 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     updateToggleUI(getStoredTheme());
+    maybeMountWebViewBanner();
 
     document.addEventListener("click", (e) => {
       const target = e.target instanceof Element ? e.target : null;

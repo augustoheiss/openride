@@ -12,6 +12,7 @@
   --bg-subtle: #090e1a;
   --bg-glass: rgba(7, 11, 20, 0.84);
   --panel: #0e1525;
+  --card: #0e1525;
   --panel-hover: #131c31;
   --input-bg: #070b14;
 
@@ -72,6 +73,7 @@ html[data-resolved-theme="light"] {
   --bg-subtle: #f1f5f9;
   --bg-glass: rgba(248, 250, 252, 0.88);
   --panel: #ffffff;
+  --card: #ffffff;
   --panel-hover: #f8fafc;
   --input-bg: #ffffff;
 
@@ -417,15 +419,28 @@ a {
 
 @media (max-width: 520px) {
   .or-header-inner {
-    padding: 10px 14px;
+    padding: 9px 12px;
     gap: 8px;
+  }
+  .or-header-right {
+    flex-wrap: nowrap;
+    gap: 6px;
   }
   .or-brand-sub {
     display: none;
   }
   .theme-toggle-option {
-    padding: 4px 7px;
-    font-size: 0.7rem;
+    padding: 4px 6px;
+    font-size: 0.68rem;
+  }
+}
+
+@media (max-width: 390px) {
+  .or-brand-name {
+    font-size: 0.96rem;
+  }
+  .theme-toggle-option span.theme-label {
+    display: none;
   }
 }
 
@@ -527,7 +542,7 @@ main.or-main--wide {
    Buttons & Interactive Controls
    ========================================================================== */
 
-button, .btn {
+button, .btn, .button-link {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -550,14 +565,16 @@ button, .btn {
 }
 
 button:hover:not(:disabled),
-.btn:hover {
+.btn:hover,
+.button-link:hover {
   filter: brightness(1.06);
   transform: translateY(-1px);
   box-shadow: var(--shadow-sm);
 }
 
 button:active:not(:disabled),
-.btn:active {
+.btn:active,
+.button-link:active {
   transform: translateY(0);
 }
 
@@ -568,21 +585,24 @@ button:disabled {
 }
 
 button.green,
-.btn.green {
+.btn.green,
+.button-link.green {
   background: var(--green-strong);
   border-color: var(--green);
   color: #ffffff;
 }
 
 button.secondary,
-.btn.secondary {
+.btn.secondary,
+.button-link.secondary {
   background: var(--bg-subtle);
   border-color: var(--border-strong);
   color: var(--accent);
 }
 
 button.danger,
-.btn.danger {
+.btn.danger,
+.button-link.danger {
   background: rgba(185, 28, 28, 0.9);
   border-color: var(--red);
   color: #ffffff;
@@ -611,7 +631,9 @@ button.inline-btn {
   white-space: nowrap;
 }
 
-button.small {
+button.small,
+.btn.small,
+.button-link.small {
   width: auto;
   min-height: 36px;
   margin-top: 0;
@@ -677,14 +699,14 @@ input,
 select,
 textarea {
   width: 100%;
-  min-height: 42px;
+  min-height: 44px;
   padding: 10px 13px;
   border-radius: 10px;
   border: 1px solid var(--border-strong);
   background: var(--input-bg);
   color: var(--text);
   font-family: var(--font-sans);
-  font-size: 0.94rem;
+  font-size: 1rem;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
@@ -1426,6 +1448,8 @@ dialog.or-dialog::backdrop {
 
 .or-tabs {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   padding: 4px;
   border-radius: 12px;
   background: var(--bg-subtle);
@@ -1434,20 +1458,23 @@ dialog.or-dialog::backdrop {
   margin-bottom: 14px;
 }
 
-.or-tab-btn {
+.or-tabs .or-tab-btn {
   width: auto;
-  min-height: 36px;
+  flex: 1 1 auto;
+  min-height: 38px;
   margin: 0;
-  padding: 7px 14px;
+  padding: 8px 14px;
   border-radius: 9px;
   border: none;
   background: transparent;
   color: var(--muted);
-  font-size: 0.85rem;
+  font-size: 0.86rem;
   font-weight: 700;
+  white-space: normal;
+  text-align: center;
 }
 
-.or-tab-btn.active {
+.or-tabs .or-tab-btn.active {
   background: var(--panel);
   color: var(--text);
   box-shadow: var(--shadow-sm);
@@ -1785,7 +1812,7 @@ dialog.or-dialog::backdrop {
   box-shadow: var(--shadow-md);
 }
 
-.or-tab-btn {
+.or-cockpit-tabs .or-tab-btn {
   margin: 0;
   width: 100%;
   min-height: 42px;
@@ -1804,14 +1831,14 @@ dialog.or-dialog::backdrop {
   white-space: nowrap;
 }
 
-.or-tab-btn:hover {
+.or-cockpit-tabs .or-tab-btn:hover {
   color: var(--text);
   background: var(--bg-subtle);
   transform: none;
   box-shadow: none;
 }
 
-.or-tab-btn.active {
+.or-cockpit-tabs .or-tab-btn.active {
   background: var(--accent-strong);
   border-color: var(--accent);
   color: #fff;
@@ -1832,7 +1859,7 @@ dialog.or-dialog::backdrop {
   font-weight: 800;
 }
 
-.or-tab-btn.active .or-tab-badge {
+.or-cockpit-tabs .or-tab-btn.active .or-tab-badge {
   background: rgba(255, 255, 255, 0.22);
   color: #fff;
 }
@@ -2023,14 +2050,69 @@ dialog.or-dialog::backdrop {
   font-weight: 800;
 }
 
+/* In-App WebView Notice Banner (Instagram / WhatsApp / X / LinkedIn) */
+.or-webview-banner {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.16), rgba(56, 189, 248, 0.12));
+  border-bottom: 1px solid rgba(245, 158, 11, 0.45);
+  color: var(--text);
+  padding: 10px 16px;
+  font-size: 0.84rem;
+  line-height: 1.45;
+}
+.or-webview-banner-inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.or-cdt-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+  margin: 12px 0 14px;
+}
+.or-cdt-step {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 11px 12px;
+  font-size: 0.82rem;
+  line-height: 1.42;
+}
+.or-cdt-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--green-soft);
+  border: 1px solid var(--border-accent);
+  color: var(--green);
+  font-weight: 800;
+  font-size: 0.78rem;
+  margin-bottom: 6px;
+}
+
 @media (max-width: 640px) {
   .or-cockpit-tabs {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    top: 58px;
+    top: 62px;
   }
-  .or-tab-btn {
+  .or-cockpit-tabs .or-tab-btn {
     font-size: 0.78rem;
     padding: 7px 6px;
+  }
+  .or-tabs {
+    display: flex;
+    width: 100%;
+  }
+  .or-tabs .or-tab-btn {
+    font-size: 0.82rem;
+    padding: 8px 10px;
   }
   .or-mode-switch {
     grid-template-columns: 1fr;

@@ -12,9 +12,14 @@ export interface BackupSqliteOptions {
 export interface BackupSqliteResult {
   snapshotDir: string;
   backedUpFiles: Array<{ source: string; target: string; integrityOk: boolean }>;
+  skippedFiles: string[];
   backedUpPolicies: string[];
+  backedUpAvatars: string[];
   prunedDirectories: string[];
 }
+
+/** Ephemeral/rebuildable cache DBs excluded from daily backups to save VPS disk space x14d */
+const EPHEMERAL_SQLITE_FILES = new Set(["maps-cache.sqlite", "telemetry.sqlite"]);
 
 function escapeSqlStringLiteral(value: string): string {
   return value.replace(/'/g, "''");
@@ -46,6 +51,7 @@ export function backupSqliteDatabases(options: BackupSqliteOptions): BackupSqlit
   fs.mkdirSync(snapshotDir, { recursive: true });
 
   const backedUpFiles: Array<{ source: string; target: string; integrityOk: boolean }> = [];
+  const skippedFiles: string[] = [];
 
   if (fs.existsSync(dbDir)) {
     const entries = fs
@@ -53,6 +59,10 @@ export function backupSqliteDatabases(options: BackupSqliteOptions): BackupSqlit
       .filter((e) => e.isFile() && e.name.endsWith(".sqlite"));
 
     for (const entry of entries) {
+      if (EPHEMERAL_SQLITE_FILES.has(entry.name)) {
+        skippedFiles.push(entry.name);
+        continue;
+      }
       const sourcePath = path.join(dbDir, entry.name);
       const targetPath = path.join(snapshotDir, entry.name);
       const tempPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
@@ -117,6 +127,27 @@ export function backupSqliteDatabases(options: BackupSqliteOptions): BackupSqlit
     }
   }
 
+  // Copy driver avatars/* atomically into snapshot (NEVER copies kyc-vault/ per LGPD!)
+  const backedUpAvatars: string[] = [];
+  const avatarsDir = path.join(options.dataDir, "avatars");
+  if (fs.existsSync(avatarsDir)) {
+    const avatarFiles = fs
+      .readdirSync(avatarsDir, { withFileTypes: true })
+      .filter((e) => e.isFile() && !e.name.endsWith(".tmp"));
+    if (avatarFiles.length > 0) {
+      const targetAvatarsDir = path.join(snapshotDir, "avatars");
+      fs.mkdirSync(targetAvatarsDir, { recursive: true });
+      for (const entry of avatarFiles) {
+        const src = path.join(avatarsDir, entry.name);
+        const dst = path.join(targetAvatarsDir, entry.name);
+        const tmp = `${dst}.tmp`;
+        fs.copyFileSync(src, tmp);
+        fs.renameSync(tmp, dst);
+        backedUpAvatars.push(dst);
+      }
+    }
+  }
+
   // Prune old daily snapshot folders beyond retentionDays (never prune today's freshly created snapshot!)
   const prunedDirectories: string[] = [];
   const todayStartUtcMs = Date.parse(`${todayFolder}T00:00:00.000Z`);
@@ -134,7 +165,14 @@ export function backupSqliteDatabases(options: BackupSqliteOptions): BackupSqlit
     }
   }
 
-  return { snapshotDir, backedUpFiles, backedUpPolicies, prunedDirectories };
+  return {
+    snapshotDir,
+    backedUpFiles,
+    skippedFiles,
+    backedUpPolicies,
+    backedUpAvatars,
+    prunedDirectories,
+  };
 }
 
 const isDirectEntry =
@@ -142,21 +180,28 @@ const isDirectEntry =
   path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
 
 if (isDirectEntry) {
-  const modeArg = process.argv.find((a) => a.startsWith("--mode="))?.slice("--mode=".length);
-  const dataDirArg = process.argv.find((a) => a.startsWith("--data-dir="))?.slice("--data-dir=".length);
-  const mode = (modeArg ?? process.env.OPENRIDE_MODE ?? "real").toLowerCase();
-  const dataDir =
-    dataDirArg ??
-    path.resolve(import.meta.dirname, `../data/${mode === "real" ? "pilot-real" : "pilot"}`);
-  const parsedRetention = Number(process.env.OPENRIDE_BACKUP_RETENTION_DAYS);
-  const retentionDays =
-    Number.isFinite(parsedRetention) && parsedRetention >= 1 ? Math.floor(parsedRetention) : 14;
+  try {
+    const modeArg = process.argv.find((a) => a.startsWith("--mode="))?.slice("--mode=".length);
+    const dataDirArg = process.argv.find((a) => a.startsWith("--data-dir="))?.slice("--data-dir=".length);
+    const mode = (modeArg ?? process.env.OPENRIDE_MODE ?? "real").toLowerCase();
+    const dataDir =
+      dataDirArg ??
+      path.resolve(import.meta.dirname, `../data/${mode === "real" ? "pilot-real" : "pilot"}`);
+    const parsedRetention = Number(process.env.OPENRIDE_BACKUP_RETENTION_DAYS);
+    const retentionDays =
+      Number.isFinite(parsedRetention) && parsedRetention >= 1 ? Math.floor(parsedRetention) : 14;
 
-  const result = backupSqliteDatabases({ dataDir, retentionDays });
-  console.log(
-    `[OpenRide Backup] ${result.backedUpFiles.length} banco(s) SQLite e ${result.backedUpPolicies.length} política(s) salvos atomicamente em ${result.snapshotDir} (PRAGMA integrity_check=ok).`,
-  );
-  if (result.prunedDirectories.length > 0) {
-    console.log(`[OpenRide Backup] ${result.prunedDirectories.length} pasta(s) antiga(s) removida(s).`);
+    const result = backupSqliteDatabases({ dataDir, retentionDays });
+    console.log(
+      `[OpenRide Backup] ${result.backedUpFiles.length} banco(s) SQLite, ${result.backedUpPolicies.length} política(s) e ${result.backedUpAvatars.length} avatar(es) salvos atomicamente em ${result.snapshotDir} (PRAGMA integrity_check=ok; ${result.skippedFiles.length} cache(s) efêmero(s) ignorado(s)).`,
+    );
+    if (result.prunedDirectories.length > 0) {
+      console.log(`[OpenRide Backup] ${result.prunedDirectories.length} pasta(s) antiga(s) removida(s).`);
+    }
+  } catch (err) {
+    console.error(
+      `[OpenRide Backup] FATAL: falha ao executar backup atômico SQLite: ${err instanceof Error ? err.stack ?? err.message : String(err)}`,
+    );
+    process.exit(1);
   }
 }

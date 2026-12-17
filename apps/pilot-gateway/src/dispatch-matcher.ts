@@ -172,6 +172,58 @@ export function resolveDriverDispatchAnchor(input: DriverAnchorInput): DispatchA
   return null;
 }
 
+const BRAZIL_STATE_NAMES_BY_UF: Record<string, string> = {
+  AC: "ACRE",
+  AL: "ALAGOAS",
+  AP: "AMAPA",
+  AM: "AMAZONAS",
+  BA: "BAHIA",
+  CE: "CEARA",
+  DF: "DISTRITO FEDERAL",
+  ES: "ESPIRITO SANTO",
+  GO: "GOIAS",
+  MA: "MARANHAO",
+  MT: "MATO GROSSO",
+  MS: "MATO GROSSO DO SUL",
+  MG: "MINAS GERAIS",
+  PA: "PARA",
+  PB: "PARAIBA",
+  PR: "PARANA",
+  PE: "PERNAMBUCO",
+  PI: "PIAUI",
+  RJ: "RIO DE JANEIRO",
+  RN: "RIO GRANDE DO NORTE",
+  RS: "RIO GRANDE DO SUL",
+  RO: "RONDONIA",
+  RR: "RORAIMA",
+  SC: "SANTA CATARINA",
+  SP: "SAO PAULO",
+  SE: "SERGIPE",
+  TO: "TOCANTINS",
+};
+
+/**
+ * Matches a Brazilian UF code (e.g. "SP", "RO", "CE") only at explicit state boundaries
+ * (like ", SP", " - RO", "/RJ", "(CE)") or full state name, preventing false substring matches
+ * inside ordinary words such as "AEROPORTO" (RO), "CENTRO" (CE/RO), "HOSPITAL" (SP) or "PAULISTA" (PA).
+ */
+export function matchesBrazilianStateInLabel(zoneLabel: string | undefined, rawUf: string | undefined): boolean {
+  const uf = rawUf?.trim().toUpperCase() ?? "";
+  if (!/^[A-Z]{2}$/.test(uf) || !zoneLabel) return false;
+  const asciiUpper = zoneLabel
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase();
+  const stateBoundaryRe = new RegExp(`(?:,|\\s[-/–—]\\s|\\/|\\()\\s*${uf}(?=\\s*(?:$|\\)|,|[-/–—]|BRASIL\\b))`);
+  if (stateBoundaryRe.test(asciiUpper)) return true;
+  const fullName = BRAZIL_STATE_NAMES_BY_UF[uf];
+  if (fullName) {
+    const fullNameRe = new RegExp(`(?:^|[,\\-/–—(\\s])${fullName}(?:$|[,\\-/–—)\\s])`);
+    if (fullNameRe.test(asciiUpper)) return true;
+  }
+  return false;
+}
+
 function evaluateVehiclePreferenceMatch(
   req: {
     preferredVehicleClass?: VehicleClass;
@@ -218,9 +270,10 @@ function evaluateVehiclePreferenceMatch(
     if (driver.alertOnModelMatchScope === "anywhere") {
       bypassRadiusByVehicleMatch = true;
     } else if (driver.alertOnModelMatchScope === "state") {
-      const uf = driver.driverState?.trim().toUpperCase();
-      const labelUpper = String(req.pickup.zoneLabel ?? "").toUpperCase();
-      const sameStateByLabel = Boolean(uf && uf.length === 2 && labelUpper.includes(uf));
+      const sameStateByLabel = matchesBrazilianStateInLabel(
+        req.pickup.zoneLabel,
+        driver.driverState,
+      );
       if (sameStateByLabel || distanceKm <= 250) {
         bypassRadiusByVehicleMatch = true;
       }

@@ -278,36 +278,55 @@ export function resolveMapsGuardrailConfigFromEnv(): MapsGuardrailConfig {
   };
 }
 
+const BILLING_OR_QUOTA_TRIGGERS = [
+  "payment",
+  "billing",
+  "credit card",
+  "upgrade",
+  "subscription",
+  "plan expired",
+  "over_query_limit",
+  "over_daily_limit",
+  "request_denied",
+  "quota",
+  "daily limit",
+  "monthly limit",
+  "credits exhausted",
+  "unauthorized",
+  "forbidden",
+  "invalid api key",
+  "apikey",
+  "account suspended",
+  "deprecated",
+  "retired",
+  "not authorized",
+];
+
+/**
+ * Distinguishes permanent billing/auth/quota-exhaustion signals (which MUST permanently lock
+ * the provider for R$ 0,00 safety) from transient per-second HTTP 429 bursts (which enter a
+ * short exponential cooldown instead of permanently disabling all 3 maps tiers on a viral spike).
+ */
 export function isBillingOrPlanChangeSignal(httpStatus?: number, errorBody?: string): boolean {
-  if (httpStatus === 401 || httpStatus === 402 || httpStatus === 403 || httpStatus === 429) {
+  if (httpStatus === 401 || httpStatus === 402 || httpStatus === 403) {
     return true;
   }
   const text = (errorBody ?? "").toLowerCase();
-  if (!text) return false;
-  const triggers = [
-    "payment",
-    "billing",
-    "credit card",
-    "upgrade",
-    "subscription",
-    "plan expired",
-    "over_query_limit",
-    "over_daily_limit",
-    "request_denied",
-    "quota",
-    "limit exceeded",
-    "rate limit",
-    "too many requests",
-    "unauthorized",
-    "forbidden",
-    "invalid api key",
-    "apikey",
-    "account suspended",
-    "deprecated",
-    "retired",
-    "not authorized",
-  ];
-  return triggers.some((token) => text.includes(token));
+  if (text && BILLING_OR_QUOTA_TRIGGERS.some((token) => text.includes(token))) {
+    return true;
+  }
+  return false;
+}
+
+export function isTransientRateLimitSignal(httpStatus?: number, errorBody?: string): boolean {
+  if (isBillingOrPlanChangeSignal(httpStatus, errorBody)) {
+    return false;
+  }
+  if (httpStatus === 429) {
+    return true;
+  }
+  const text = (errorBody ?? "").toLowerCase();
+  return text.includes("too many requests") || text.includes("rate limit");
 }
 
 function getDayKey(now: Date): string {
@@ -697,9 +716,32 @@ export class MapsBudgetGovernor {
     return "Modo 100% gratuito (OSM + ViaCEP + Photon + Nominatim + OSRM)";
   }
 
+  private readonly providerCooldowns = new Map<
+    NoCardMapsProviderId,
+    { untilMs: number; streak: number }
+  >();
+  private readonly providerRecentCallTimestamps = new Map<NoCardMapsProviderId, number[]>();
+
+  private static readonly PROVIDER_MAX_QPS: Record<NoCardMapsProviderId, number> = {
+    tomtom: 4, // TomTom free tier = 5 QPS; keep 1 req/s safety headroom
+    geoapify: 4, // Geoapify free tier = 5 QPS; keep 1 req/s safety headroom
+    locationiq: 2, // LocationIQ free tier = 2 QPS
+  };
+
+  /**
+   * Returns true if provider is currently in a transient burst 429 cooldown or QPS pacing window.
+   */
+  isProviderInCooldown(provider: NoCardMapsProviderId, nowMs: number = this.nowFn().getTime()): boolean {
+    const cd = this.providerCooldowns.get(provider);
+    if (!cd) return false;
+    if (cd.untilMs > nowMs) return true;
+    this.providerCooldowns.delete(provider);
+    return false;
+  }
+
   /**
    * Pre-flight atomic guardrail check + reservation BEFORE making any external HTTP request.
-   * Returns { allowed: false } without ever spending a single call when locked or at cap.
+   * Returns { allowed: false } without ever spending a single call when locked, in cooldown, or at cap.
    */
   tryConsumeCall(provider: NoCardMapsProviderId): { allowed: boolean; reason?: string } {
     if (this.closed) return { allowed: false, reason: "governor_closed" };
@@ -711,6 +753,26 @@ export class MapsBudgetGovernor {
     }
 
     const now = this.nowFn();
+    const nowMs = now.getTime();
+    if (this.isProviderInCooldown(provider, nowMs)) {
+      return { allowed: false, reason: "provider_transient_cooldown" };
+    }
+    // Sliding 1-second QPS window for external providers (allows legitimate bursts like Origin+Dest+Route
+    // while strictly staying under each provider's free-tier QPS burst limit)
+    const cfg = this.getProviderConfig(provider);
+    const isLoopbackBase =
+      Boolean(cfg.baseUrl) && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\b/i.test(cfg.baseUrl!);
+    if (!isLoopbackBase) {
+      const maxQps = MapsBudgetGovernor.PROVIDER_MAX_QPS[provider];
+      const windowStart = nowMs - 1000;
+      const recent = (this.providerRecentCallTimestamps.get(provider) ?? []).filter(
+        (ts) => ts > windowStart,
+      );
+      this.providerRecentCallTimestamps.set(provider, recent);
+      if (recent.length >= maxQps) {
+        return { allowed: false, reason: "provider_qps_paced" };
+      }
+    }
     const nowIso = now.toISOString();
     const dayKey = getDayKey(now);
     const monthKey = getMonthKey(now);
@@ -797,6 +859,11 @@ export class MapsBudgetGovernor {
         const nextDaily = dayUsage.callsCount + 1;
         const nextMonthly = monthUsage.callsCount + 1;
         allowed = true;
+        if (!isLoopbackBase) {
+          const recent = this.providerRecentCallTimestamps.get(provider) ?? [];
+          recent.push(nowMs);
+          this.providerRecentCallTimestamps.set(provider, recent);
+        }
 
         // Check 80% early warning (at most once per day / per month)
         const dailyRatio = state.daily_cap > 0 ? nextDaily / state.daily_cap : 0;
@@ -862,6 +929,7 @@ export class MapsBudgetGovernor {
 
   recordProviderSuccess(provider: NoCardMapsProviderId): void {
     if (this.closed) return;
+    this.providerCooldowns.delete(provider);
     const nowIso = this.nowFn().toISOString();
     this.db
       .prepare(
@@ -899,8 +967,24 @@ export class MapsBudgetGovernor {
       this.incrementCounter(provider, "month", monthKey, { errors: 1 });
 
       const state = this.getProviderRow(provider);
-      const nextFailures = (state.consecutive_failures ?? 0) + 1;
       const billingSignal = isBillingOrPlanChangeSignal(detail.httpStatus, cleanErr);
+      const transientRateLimit = isTransientRateLimitSignal(detail.httpStatus, cleanErr);
+
+      // Viral spike protection: transient burst HTTP 429 (without quota/billing keywords) enters a
+      // short exponential cooldown (15s -> 30s -> 60s -> 120s) instead of permanently locking the provider!
+      if (transientRateLimit && !billingSignal) {
+        const prevCd = this.providerCooldowns.get(provider);
+        const streak = (prevCd?.streak ?? 0) + 1;
+        const cooldownMs = Math.min(120_000, 15_000 * 2 ** (streak - 1));
+        this.providerCooldowns.set(provider, { untilMs: now.getTime() + cooldownMs, streak });
+        this.db
+          .prepare(`UPDATE maps_provider_state SET updated_at_iso = ? WHERE provider = ?`)
+          .run(nowIso, provider);
+        this.db.exec("COMMIT;");
+        return { locked: false, status: state.status };
+      }
+
+      const nextFailures = (state.consecutive_failures ?? 0) + 1;
       const shouldLock = billingSignal || nextFailures >= this.consecutiveFailureThreshold;
 
       if (!shouldLock) {
@@ -963,7 +1047,11 @@ export class MapsBudgetGovernor {
       outcome = { locked: true, status: "LOCKED_BILLING_OR_API_CHANGE" };
       this.db.exec("COMMIT;");
     } catch (err) {
-      this.db.exec("ROLLBACK;");
+      try {
+        this.db.exec("ROLLBACK;");
+      } catch {
+        // Ignore when BEGIN IMMEDIATE failed (e.g. SQLITE_BUSY during online backup)
+      }
       throw err;
     }
 
@@ -1449,6 +1537,7 @@ export class GuardedCascadeGeocoder implements GeocodingPort {
   private readonly fallback: GeocodingPort;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
+  private readonly inFlight = new Map<string, Promise<GuardedGeocodeResponse>>();
 
   constructor(options: {
     governor: MapsBudgetGovernor;
@@ -1487,6 +1576,28 @@ export class GuardedCascadeGeocoder implements GeocodingPort {
       };
     }
 
+    // Singleflight deduplication: 50 concurrent identical uncached searches make 1 upstream call
+    const flightKey = `${normalizedKey}:${clampedLimit}`;
+    const existingFlight = this.inFlight.get(flightKey);
+    if (existingFlight) {
+      return existingFlight;
+    }
+
+    const work = this.executeSearchWithMeta(cleaned, clampedLimit, normalizedKey);
+    this.inFlight.set(flightKey, work);
+    try {
+      return await work;
+    } finally {
+      this.inFlight.delete(flightKey);
+    }
+  }
+
+  private async executeSearchWithMeta(
+    cleaned: string,
+    clampedLimit: number,
+    normalizedKey: string,
+  ): Promise<GuardedGeocodeResponse> {
+
     // 0B. Direct lat,lng or Google Maps/OSM URLs -> handle via free local parser/reverse geocode (0 external quota)
     if (isDirectCoordsOrMapsUrlQuery(cleaned)) {
       const places = await this.safeFallbackSearch(cleaned, clampedLimit);
@@ -1522,10 +1633,14 @@ export class GuardedCascadeGeocoder implements GeocodingPort {
       } catch (err) {
         const status = (err as { httpStatus?: number })?.httpStatus;
         const bodyText = (err as { bodyText?: string })?.bodyText ?? (err instanceof Error ? err.message : String(err));
-        this.governor.recordProviderFailure(providerId, {
-          httpStatus: status,
-          errorText: bodyText,
-        });
+        try {
+          this.governor.recordProviderFailure(providerId, {
+            httpStatus: status,
+            errorText: bodyText,
+          });
+        } catch {
+          // Never turn a transient SQLite busy lock during backup into an HTTP 500
+        }
         // Never fail the request — seamlessly cascade to the next provider or free OSM fallback!
       }
     }
@@ -1805,6 +1920,7 @@ export class GuardedRoutePreviewService {
   private readonly osrmBaseUrl: string;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
+  private readonly inFlightRoutes = new Map<string, Promise<RoutePreviewResult>>();
 
   constructor(options: {
     governor: MapsBudgetGovernor;
@@ -1850,6 +1966,29 @@ export class GuardedRoutePreviewService {
     // 0. SQLite persistent route cache (0 external calls!)
     const cached = this.governor.getCachedRoute(fromLat, fromLng, toLat, toLng);
     if (cached) return cached;
+
+    const flightKey = `${fromLat.toFixed(4)},${fromLng.toFixed(4)}->${toLat.toFixed(4)},${toLng.toFixed(4)}`;
+    const existingFlight = this.inFlightRoutes.get(flightKey);
+    if (existingFlight) {
+      return existingFlight;
+    }
+
+    const work = this.executePreviewRoute(input);
+    this.inFlightRoutes.set(flightKey, work);
+    try {
+      return await work;
+    } finally {
+      this.inFlightRoutes.delete(flightKey);
+    }
+  }
+
+  private async executePreviewRoute(input: {
+    fromLat: number;
+    fromLng: number;
+    toLat: number;
+    toLng: number;
+  }): Promise<RoutePreviewResult> {
+    const { fromLat, fromLng, toLat, toLng } = input;
 
     // 1. Primary 100% Free Road Routing: OSRM (overview=simplified keeps SQLite cache compact)
     try {
@@ -1953,9 +2092,13 @@ export class GuardedRoutePreviewService {
           }
         }
       } catch (err) {
-        this.governor.recordProviderFailure("tomtom", {
-          errorText: err instanceof Error ? err.message : String(err),
-        });
+        try {
+          this.governor.recordProviderFailure("tomtom", {
+            errorText: err instanceof Error ? err.message : String(err),
+          });
+        } catch {
+          // Never propagate transient SQLite lock error
+        }
       }
     }
 
@@ -2028,9 +2171,13 @@ export class GuardedRoutePreviewService {
           }
         }
       } catch (err) {
-        this.governor.recordProviderFailure("geoapify", {
-          errorText: err instanceof Error ? err.message : String(err),
-        });
+        try {
+          this.governor.recordProviderFailure("geoapify", {
+            errorText: err instanceof Error ? err.message : String(err),
+          });
+        } catch {
+          // Never propagate transient SQLite lock error
+        }
       }
     }
 

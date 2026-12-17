@@ -62,6 +62,17 @@ services:
       OPENRIDE_LOCATIONIQ_MONTHLY_CAP: "${OPENRIDE_LOCATIONIQ_MONTHLY_CAP:-110000}"
     volumes:
       - openride_data:/app/data
+    mem_limit: 1024m
+    cpus: 1.5
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
       - openride_net
 
@@ -79,6 +90,12 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
       - openride_net
 
@@ -92,11 +109,17 @@ services:
       OPENRIDE_BACKUP_RETENTION_DAYS: "${OPENRIDE_BACKUP_RETENTION_DAYS:-14}"
     volumes:
       - openride_data:/app/data
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     entrypoint: ["/bin/sh", "-c"]
     healthcheck:
       disable: true
     command:
-      - "sleep 10; while true; do ./node_modules/.bin/tsx scripts/backup-sqlite.ts --mode=real --data-dir=/app/data/pilot-real; sleep 86400; done"
+      - "sleep 10; while true; do if ! ./node_modules/.bin/tsx scripts/backup-sqlite.ts --mode=real --data-dir=/app/data/pilot-real; then echo '[OpenRide Backup] ERROR: daily SQLite backup failed! Check disk/permissions.' >&2; fi; sleep 86400; done"
     networks:
       - openride_net
 

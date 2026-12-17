@@ -161,13 +161,19 @@ function maskPhoneE164(e164?: string): string | undefined {
   return `+${digits.slice(0, 4)} •••••-${digits.slice(-4)}`;
 }
 
+const MAX_PASSWORD_LENGTH = 128;
+
 function hashPassword(password: string): { salt: string; hash: string } {
+  if (!password || password.length > MAX_PASSWORD_LENGTH) {
+    throw new Error("Senha deve ter entre 1 e 128 caracteres.");
+  }
   const salt = crypto.randomBytes(16).toString("hex");
   const hash = crypto.scryptSync(password, salt, 64).toString("hex");
   return { salt, hash };
 }
 
 function verifyPassword(password: string, salt: string, expectedHashHex: string): boolean {
+  if (!password || password.length > MAX_PASSWORD_LENGTH) return false;
   const derived = crypto.scryptSync(password, salt, 64);
   const expected = Buffer.from(expectedHashHex, "hex");
   if (derived.length !== expected.length) return false;
@@ -329,7 +335,7 @@ export function buildSessionCookieHeader(
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}`,
     "Path=/",
     "HttpOnly",
-    "SameSite=Strict",
+    "SameSite=Lax",
     `Max-Age=${maxAgeSeconds}`,
   ];
   if (secure) parts.push("Secure");
@@ -337,7 +343,7 @@ export function buildSessionCookieHeader(
 }
 
 export function buildClearSessionCookieHeader(): string {
-  return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`;
+  return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
 }
 
 export function buildReviewerSessionCookieHeader(
@@ -369,7 +375,7 @@ export function buildTrustedDeviceCookieHeader(
     `${TRUSTED_DEVICE_COOKIE_NAME}=${encodeURIComponent(rawToken)}`,
     "Path=/",
     "HttpOnly",
-    "SameSite=Strict",
+    "SameSite=Lax",
     `Max-Age=${maxAgeSeconds}`,
   ];
   if (secure) parts.push("Secure");
@@ -377,7 +383,7 @@ export function buildTrustedDeviceCookieHeader(
 }
 
 export function buildClearTrustedDeviceCookieHeader(): string {
-  return `${TRUSTED_DEVICE_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`;
+  return `${TRUSTED_DEVICE_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
 }
 
 export function buildPassengerSessionCookieHeader(
@@ -668,6 +674,15 @@ export class DriverAuthService {
         FOREIGN KEY (passenger_id) REFERENCES passenger_accounts(passenger_id) ON DELETE CASCADE
       );
 
+      CREATE TABLE IF NOT EXISTS passenger_password_reset_tokens (
+        token_hash TEXT PRIMARY KEY,
+        passenger_id TEXT NOT NULL,
+        created_at_iso TEXT NOT NULL,
+        expires_at_iso TEXT NOT NULL,
+        used_at_iso TEXT,
+        FOREIGN KEY (passenger_id) REFERENCES passenger_accounts(passenger_id) ON DELETE CASCADE
+      );
+
       CREATE TABLE IF NOT EXISTS oauth_consumed_states (
         nonce_hash TEXT PRIMARY KEY,
         expires_at_iso TEXT NOT NULL
@@ -675,7 +690,8 @@ export class DriverAuthService {
 
       CREATE INDEX IF NOT EXISTS idx_trusted_devices_driver ON driver_trusted_devices (driver_id, expires_at_iso);
       CREATE INDEX IF NOT EXISTS idx_twofa_challenges_expiry ON driver_twofa_challenges (expires_at_iso);
-      CREATE INDEX IF NOT EXISTS idx_passenger_sessions_expiry ON passenger_sessions (expires_at_iso);
+      CREATE INDEX IF NOT EXISTS idx_passenger_sessions_expiry ON passenger_sessions (passenger_id, expires_at_iso);
+      CREATE INDEX IF NOT EXISTS idx_passenger_reset_expiry ON passenger_password_reset_tokens (expires_at_iso);
       CREATE INDEX IF NOT EXISTS idx_oauth_consumed_expiry ON oauth_consumed_states (expires_at_iso);
     `);
 
@@ -1172,7 +1188,7 @@ export class DriverAuthService {
   }
 
   verifyDriverPassword(driverId: string, password: string): boolean {
-    if (!password) return false;
+    if (!password || password.length > MAX_PASSWORD_LENGTH) return false;
     const row = this.db
       .prepare(`SELECT password_salt, password_hash FROM driver_accounts WHERE driver_id = ?`)
       .get(driverId) as { password_salt: string; password_hash: string } | undefined;
@@ -1188,6 +1204,9 @@ export class DriverAuthService {
   }
 
   authenticateCredentials(email: string, password: string): AuthenticatedDriver | null {
+    if (!password || password.length > MAX_PASSWORD_LENGTH) {
+      return null;
+    }
     const emailNorm = email.trim().toLowerCase();
     const row = this.db
       .prepare(
@@ -1671,23 +1690,98 @@ export class DriverAuthService {
     return row ? rowToDocMeta(row) : undefined;
   }
 
-  markDriverDocsPurged(driverId: string, nowIso: string = new Date().toISOString()): string[] {
+  markDriverDocsPurged(
+    driverId: string,
+    nowIso: string = new Date().toISOString(),
+    kinds?: KycDocumentKind[],
+  ): string[] {
     const activeDocs = this.listVerificationDocs(driverId, true);
-    this.db
-      .prepare(
+    const kindFilter = kinds && kinds.length > 0 ? new Set(kinds) : null;
+    const targetDocs = kindFilter ? activeDocs.filter((d) => kindFilter.has(d.kind)) : activeDocs;
+    if (targetDocs.length === 0) return [];
+
+    if (!kindFilter) {
+      this.db
+        .prepare(
+          `UPDATE driver_verification_docs
+           SET purged_at_iso = ?
+           WHERE driver_id = ? AND purged_at_iso IS NULL`,
+        )
+        .run(nowIso, driverId);
+      this.db
+        .prepare(
+          `UPDATE driver_verifications
+           SET docs_purged_at_iso = ?, updated_at_iso = ?
+           WHERE driver_id = ?`,
+        )
+        .run(nowIso, nowIso, driverId);
+    } else {
+      const stmt = this.db.prepare(
         `UPDATE driver_verification_docs
          SET purged_at_iso = ?
-         WHERE driver_id = ? AND purged_at_iso IS NULL`,
-      )
-      .run(nowIso, driverId);
-    this.db
-      .prepare(
-        `UPDATE driver_verifications
-         SET docs_purged_at_iso = ?, updated_at_iso = ?
-         WHERE driver_id = ?`,
-      )
-      .run(nowIso, nowIso, driverId);
-    return activeDocs.map((d) => d.docId);
+         WHERE driver_id = ? AND doc_id = ? AND purged_at_iso IS NULL`,
+      );
+      for (const doc of targetDocs) {
+        stmt.run(nowIso, driverId, doc.docId);
+      }
+      this.db
+        .prepare(`UPDATE driver_verifications SET updated_at_iso = ? WHERE driver_id = ?`)
+        .run(nowIso, driverId);
+    }
+    return targetDocs.map((d) => d.docId);
+  }
+
+  /**
+   * Synchronizes SQLite metadata after the encrypted KYC vault purges expired (>7d) files.
+   * Marks purged docIds and downgrades stale UNDER_REVIEW drivers missing required docs to PENDING_DOCUMENTS.
+   */
+  reconcilePurgedDocsFromVault(
+    purgedDocIds: string[],
+    nowIso: string = new Date().toISOString(),
+  ): { reconciledDocs: number; downgradedDrivers: string[] } {
+    if (purgedDocIds.length === 0) {
+      return { reconciledDocs: 0, downgradedDrivers: [] };
+    }
+    const affectedDrivers = new Set<string>();
+    let reconciledDocs = 0;
+
+    const findStmt = this.db.prepare(
+      `SELECT driver_id FROM driver_verification_docs WHERE doc_id = ? AND purged_at_iso IS NULL`,
+    );
+    const updStmt = this.db.prepare(
+      `UPDATE driver_verification_docs SET purged_at_iso = ? WHERE doc_id = ? AND purged_at_iso IS NULL`,
+    );
+
+    for (const docId of purgedDocIds) {
+      const row = findStmt.get(docId) as { driver_id: string } | undefined;
+      if (row) {
+        updStmt.run(nowIso, docId);
+        affectedDrivers.add(row.driver_id);
+        reconciledDocs += 1;
+      }
+    }
+
+    const downgradedDrivers: string[] = [];
+    for (const driverId of affectedDrivers) {
+      const ver = this.getVerificationRecord(driverId);
+      if (ver && ver.status === "UNDER_REVIEW") {
+        const missing = this.getMissingRequiredKycKinds(driverId);
+        if (missing.length > 0) {
+          this.db
+            .prepare(
+              `UPDATE driver_verifications
+               SET status = 'PENDING_DOCUMENTS',
+                   reviewer_note = COALESCE(reviewer_note, 'Documentos expiraram após 7 dias por segurança LGPD — envie novamente para concluir a revisão.'),
+                   updated_at_iso = ?
+               WHERE driver_id = ?`,
+            )
+            .run(nowIso, driverId);
+          downgradedDrivers.push(driverId);
+        }
+      }
+    }
+
+    return { reconciledDocs, downgradedDrivers };
   }
 
   decideVerification(input: {
@@ -2756,6 +2850,9 @@ export class DriverAuthService {
   }
 
   authenticatePassenger(email: string, password: string): AuthenticatedPassenger | null {
+    if (!password || password.length > MAX_PASSWORD_LENGTH) {
+      return null;
+    }
     const emailNorm = email.trim().toLowerCase();
     const row = this.db
       .prepare(
@@ -3006,12 +3103,174 @@ export class DriverAuthService {
   }
 
   verifyPassengerPassword(passengerId: string, password: string): boolean {
-    if (!password) return false;
+    if (!password || password.length > MAX_PASSWORD_LENGTH) return false;
     const row = this.db
       .prepare(`SELECT password_salt, password_hash FROM passenger_accounts WHERE passenger_id = ?`)
       .get(passengerId) as { password_salt: string | null; password_hash: string | null } | undefined;
     if (!row?.password_salt || !row?.password_hash) return false;
     return verifyPassword(password, row.password_salt, row.password_hash);
+  }
+
+  reissuePassengerEmailVerificationToken(
+    email: string,
+    nowMs: number = Date.now(),
+  ):
+    | {
+        ok: true;
+        passenger: AuthenticatedPassenger;
+        verificationToken: string;
+        verificationExpiresAtIso: string;
+      }
+    | { ok: false; reason: "not_found" | "already_verified" } {
+    const emailNorm = email.trim().toLowerCase();
+    const row = this.db
+      .prepare(
+        `SELECT passenger_id, email, display_name, email_verified, google_sub
+         FROM passenger_accounts WHERE email = ?`,
+      )
+      .get(emailNorm) as
+      | {
+          passenger_id: string;
+          email: string;
+          display_name: string;
+          email_verified: number;
+          google_sub: string | null;
+        }
+      | undefined;
+    if (!row) return { ok: false, reason: "not_found" };
+    if (row.email_verified === 1) return { ok: false, reason: "already_verified" };
+
+    const verificationToken = crypto.randomBytes(24).toString("hex");
+    const verificationTokenHash = hashSessionToken(verificationToken);
+    const verificationExpiresAtIso = new Date(nowMs + 24 * 3600 * 1000).toISOString();
+
+    this.db
+      .prepare(
+        `UPDATE passenger_accounts
+         SET email_verify_token_hash = ?,
+             email_verify_expires_at_iso = ?
+         WHERE passenger_id = ?`,
+      )
+      .run(verificationTokenHash, verificationExpiresAtIso, row.passenger_id);
+
+    return {
+      ok: true,
+      passenger: {
+        passengerId: row.passenger_id,
+        email: row.email,
+        displayName: row.display_name,
+        emailVerified: false,
+        authProvider: row.google_sub ? "google" : "password",
+      },
+      verificationToken,
+      verificationExpiresAtIso,
+    };
+  }
+
+  createPassengerPasswordResetToken(
+    email: string,
+    ttlMinutes = 30,
+    nowMs: number = Date.now(),
+  ): {
+    passengerId: string;
+    email: string;
+    displayName: string;
+    rawToken: string;
+    expiresAtIso: string;
+  } | null {
+    const emailNorm = email.trim().toLowerCase();
+    const row = this.db
+      .prepare(`SELECT passenger_id, email, display_name FROM passenger_accounts WHERE email = ?`)
+      .get(emailNorm) as
+      | { passenger_id: string; email: string; display_name: string }
+      | undefined;
+    if (!row) return null;
+
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresAtIso = new Date(nowMs + ttlMinutes * 60_000).toISOString();
+    const rawToken = crypto.randomBytes(32).toString("hex");
+    const tokenHash = hashSessionToken(rawToken);
+
+    this.db
+      .prepare(`DELETE FROM passenger_password_reset_tokens WHERE passenger_id = ? OR expires_at_iso <= ?`)
+      .run(row.passenger_id, nowIso);
+    this.db
+      .prepare(
+        `INSERT INTO passenger_password_reset_tokens (token_hash, passenger_id, created_at_iso, expires_at_iso, used_at_iso)
+         VALUES (?, ?, ?, ?, NULL)`,
+      )
+      .run(tokenHash, row.passenger_id, nowIso, expiresAtIso);
+
+    return {
+      passengerId: row.passenger_id,
+      email: row.email,
+      displayName: row.display_name,
+      rawToken,
+      expiresAtIso,
+    };
+  }
+
+  consumePassengerPasswordResetToken(
+    rawToken: string,
+    newPassword: string,
+    nowMs: number = Date.now(),
+  ): { ok: true; passengerId: string } | { ok: false; error: string } {
+    if (!newPassword || newPassword.length < 8 || newPassword.length > MAX_PASSWORD_LENGTH) {
+      return { ok: false, error: "A nova senha deve ter entre 8 e 128 caracteres." };
+    }
+    const clean = rawToken.trim();
+    if (clean.length < 16) {
+      return { ok: false, error: "Link de redefinição inválido." };
+    }
+    const tokenHash = hashSessionToken(clean);
+    const nowIso = new Date(nowMs).toISOString();
+    const row = this.db
+      .prepare(
+        `SELECT passenger_id, expires_at_iso, used_at_iso
+         FROM passenger_password_reset_tokens
+         WHERE token_hash = ?`,
+      )
+      .get(tokenHash) as
+      | { passenger_id: string; expires_at_iso: string; used_at_iso: string | null }
+      | undefined;
+
+    if (!row || row.used_at_iso || row.expires_at_iso <= nowIso) {
+      return { ok: false, error: "Token de redefinição inválido ou expirado." };
+    }
+
+    const { salt, hash } = hashPassword(newPassword);
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      this.db
+        .prepare(
+          `UPDATE passenger_password_reset_tokens SET used_at_iso = ? WHERE token_hash = ?`,
+        )
+        .run(nowIso, tokenHash);
+      this.db
+        .prepare(
+          `UPDATE passenger_accounts
+           SET password_salt = ?,
+               password_hash = ?,
+               email_verified = 1,
+               email_verify_token_hash = NULL,
+               email_verify_expires_at_iso = NULL
+           WHERE passenger_id = ?`,
+        )
+        .run(salt, hash, row.passenger_id);
+      this.db
+        .prepare(`DELETE FROM passenger_sessions WHERE passenger_id = ?`)
+        .run(row.passenger_id);
+      this.db.exec("COMMIT;");
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK;");
+      } catch {
+        // Ignore rollback if transaction was not active
+      }
+      throw err;
+    }
+
+    return { ok: true, passengerId: row.passenger_id };
   }
 
   deletePassengerAccount(passengerId: string): boolean {

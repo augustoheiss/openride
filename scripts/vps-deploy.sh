@@ -76,6 +76,30 @@ sync_env_secrets() {
   sync_optional_key "${env_file}" "OPENRIDE_TOMTOM_API_KEY" "${TOMTOM_KEY_B64:-}"
   sync_optional_key "${env_file}" "OPENRIDE_GEOAPIFY_API_KEY" "${GEOAPIFY_KEY_B64:-}"
   sync_optional_key "${env_file}" "OPENRIDE_LOCATIONIQ_API_KEY" "${LOCATIONIQ_KEY_B64:-}"
+  sync_optional_key "${env_file}" "OPENRIDE_GOOGLE_CLIENT_ID" "${GOOGLE_CLIENT_ID_B64:-}"
+  sync_optional_key "${env_file}" "OPENRIDE_GOOGLE_CLIENT_SECRET" "${GOOGLE_CLIENT_SECRET_B64:-}"
+
+  if [ -n "${LEGAL_EMAIL_B64:-}" ]; then
+    local legal_email
+    legal_email="$(printf '%s' "${LEGAL_EMAIL_B64}" | base64 -d 2>/dev/null | tr -d '\r\n' || true)"
+    if ! printf '%s' "${legal_email}" | grep -Eq '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'; then
+      echo "::error::Invalid OPENRIDE_LEGAL_CONTACT_EMAIL secret format."
+      return 1
+    fi
+    upsert_env_var "${env_file}" "OPENRIDE_LEGAL_CONTACT_EMAIL" "${legal_email}" 0
+    echo "Synced OPENRIDE_LEGAL_CONTACT_EMAIL into ${env_file} (masked)."
+  fi
+
+  if [ -n "${OPERATOR_NAME_B64:-}" ]; then
+    local op_name
+    op_name="$(printf '%s' "${OPERATOR_NAME_B64}" | base64 -d 2>/dev/null | tr -d '\r\n' || true)"
+    if [ "${#op_name}" -lt 2 ] || [ "${#op_name}" -gt 120 ] || printf '%s' "${op_name}" | grep -q "'"; then
+      echo "::error::Invalid OPENRIDE_OPERATOR_NAME secret (must be 2-120 printable chars without single quotes)."
+      return 1
+    fi
+    upsert_env_var "${env_file}" "OPENRIDE_OPERATOR_NAME" "${op_name}" 1
+    echo "Synced OPENRIDE_OPERATOR_NAME into ${env_file} (masked)."
+  fi
 
   if [ -n "${REVIEWER_PASS_B64:-}" ]; then
     local rev_pass
@@ -126,40 +150,9 @@ main() {
       || echo "WARN: pre-deploy backup failed; continuing carefully"
   fi
 
-  git fetch origin main
-  git checkout main
-  git pull --ff-only origin main
-  # Guarantee readable static/app permissions before docker build (USER node inside container needs a+rX)
-  chmod -R a+rX apps packages scripts
-
-  sync_env_secrets "deploy/.env"
-
-  docker compose "${compose_args[@]}" up -d --build openride backup
-
-  echo "Waiting for openride-app healthcheck..."
-  local healthy=0
-  local i status state
-  for ((i = 1; i <= 20; i++)); do
-    status="$(docker inspect -f '{{.State.Health.Status}}' openride-app 2>/dev/null || echo "missing")"
-    state="$(docker inspect -f '{{.State.Status}}' openride-app 2>/dev/null || echo "missing")"
-    echo "Attempt ${i}/20: openride-app state=${state} health=${status}"
-    if [ "${status}" = "healthy" ]; then
-      healthy=1
-      break
-    fi
-    sleep 3
-  done
-
-  if [ "${healthy}" -eq 1 ]; then
-    echo "Verifying live HTML & API routes inside openride-app..."
-    if ! docker exec openride-app node -e 'const routes=["/","/book","/meu-painel","/central","/termos","/sw.js","/api/public/config"]; Promise.all(routes.map(async (r)=>{const res=await fetch("http://127.0.0.1:4100"+r); console.log("POST-DEPLOY",r,"->",res.status); if(res.status!==200) throw new Error(r+" returned HTTP "+res.status);})).catch((err)=>{console.error(err); process.exit(1);});'; then
-      echo "::error::Post-deploy HTML/API route verification failed!"
-      healthy=0
-    fi
-  fi
-
-  if [ "${healthy}" -ne 1 ]; then
-    echo "::error::openride-app failed healthcheck after deploy; recent logs:"
+  rollback_deploy() {
+    local reason="$1"
+    echo "::error::${reason}"
     docker logs --tail 80 openride-app 2>&1 || true
 
     if [ "${has_env_backup}" -eq 1 ] && [ -f deploy/.env.bak ]; then
@@ -173,7 +166,7 @@ main() {
       git reset --hard "${prev_sha}"
       chmod -R a+rX apps packages scripts
       docker tag openride-app:rollback openride-app:local
-      docker compose "${compose_args[@]}" up -d --no-build openride backup
+      docker compose "${compose_args[@]}" up -d --no-build openride backup || true
 
       local rolled_back=0
       local r rb_status
@@ -191,8 +184,60 @@ main() {
       else
         echo "::error::Automatic rollback ALSO failed healthcheck! Manual VPS check required."
       fi
+    else
+      git reset --hard "${prev_sha}" || true
     fi
+  }
+
+  git fetch origin main
+  git checkout main
+  git pull --ff-only origin main
+  # Guarantee readable static/app permissions before docker build (USER node inside container needs a+rX)
+  chmod -R a+rX apps packages scripts
+
+  if ! sync_env_secrets "deploy/.env"; then
+    rollback_deploy "sync_env_secrets failed; reverting deploy/.env and git HEAD."
     exit 1
+  fi
+
+  if ! docker compose "${compose_args[@]}" up -d --build openride backup; then
+    rollback_deploy "docker compose up --build failed; initiating automatic rollback."
+    exit 1
+  fi
+
+  echo "Waiting for openride-app healthcheck..."
+  local healthy=0
+  local i status state
+  for ((i = 1; i <= 20; i++)); do
+    status="$(docker inspect -f '{{.State.Health.Status}}' openride-app 2>/dev/null || echo "missing")"
+    state="$(docker inspect -f '{{.State.Status}}' openride-app 2>/dev/null || echo "missing")"
+    echo "Attempt ${i}/20: openride-app state=${state} health=${status}"
+    if [ "${status}" = "healthy" ]; then
+      healthy=1
+      break
+    fi
+    sleep 3
+  done
+
+  if [ "${healthy}" -eq 1 ]; then
+    echo "Verifying live HTML & API routes inside openride-app..."
+    if ! docker exec openride-app node -e 'const routes=["/healthz","/","/motoristas","/protocolo","/book","/meu-painel","/central","/termos","/robots.txt","/sitemap.xml","/sw.js","/api/public/config"]; Promise.all(routes.map(async (r)=>{const res=await fetch("http://127.0.0.1:4100"+r); console.log("POST-DEPLOY",r,"->",res.status); if(res.status!==200) throw new Error(r+" returned HTTP "+res.status);})).catch((err)=>{console.error(err); process.exit(1);});'; then
+      echo "::error::Post-deploy HTML/API route verification failed!"
+      healthy=0
+    fi
+  fi
+
+  if [ "${healthy}" -ne 1 ]; then
+    rollback_deploy "openride-app failed healthcheck or post-deploy verification; recent logs:"
+    exit 1
+  fi
+
+  # Reload Caddy so any deploy/Caddyfile changes (e.g. www redirect) take effect without downtime
+  if docker compose "${compose_args[@]}" ps --status running --services 2>/dev/null | grep -qx 'caddy'; then
+    echo "Reloading Caddy reverse proxy config..."
+    docker compose "${compose_args[@]}" exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile \
+      || docker compose "${compose_args[@]}" up -d caddy \
+      || echo "WARN: Caddy reload returned non-zero; check caddy logs."
   fi
 
   rm -f deploy/.env.bak || true

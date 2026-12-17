@@ -60,6 +60,16 @@ jobs:
           OPENRIDE_KYC_VAULT_KEY=ci-validate-kyc-vault-key-32-chars-min \
           docker compose -f deploy/docker-compose.prod.yml config -q
 
+          OPENRIDE_DOMAIN=pilot.openride.dev \
+          OPENRIDE_NETWORK_SECRET=ci-validate-network-secret-32-chars-min \
+          OPENRIDE_PIX_WEBHOOK_SECRET=ci-validate-pix-webhook-secret-32-chars \
+          OPENRIDE_REVIEWER_PASSWORD=ci-validate-reviewer-password-strong \
+          OPENRIDE_KYC_VAULT_KEY=ci-validate-kyc-vault-key-32-chars-min \
+          OPENRIDE_WHATSAPP_EVOLUTION_APIKEY=ci-validate-evo-api-key \
+          EVOLUTION_DB_PASSWORD=ci-validate-evo-db-pass \
+          EVOLUTION_REDIS_PASSWORD=ci-validate-evo-redis-pass \
+          docker compose -f deploy/docker-compose.prod.yml -f deploy/docker-compose.evolution.yml config -q
+
       - name: Validate production Docker image build (including hostile 0600 host permissions)
         run: |
           set -euo pipefail
@@ -149,7 +159,7 @@ jobs:
               exit 1
             fi
 
-            for ROUTE in "/" "/book" "/meu-painel" "/central" "/api/telemetry/snapshot" "/api/public/config" "/api/public/drivers" "/.well-known/agent-card.json" "/termos" "/sw.js" "/favicon.ico"; do
+            for ROUTE in "/healthz" "/" "/motoristas" "/protocolo" "/book" "/meu-painel" "/central" "/api/telemetry/snapshot" "/api/public/config" "/api/public/drivers" "/.well-known/agent-card.json" "/robots.txt" "/sitemap.xml" "/termos" "/sw.js" "/favicon.ico" "/assets/og-image.png" "/assets/icons/icon-192.png"; do
               HTTP_CODE=$(curl -sS -o /tmp/smoke-body.txt -w "%{http_code}" "http://127.0.0.1:4199${ROUTE}")
               echo "[${SCENARIO}] GET ${ROUTE} -> HTTP ${HTTP_CODE}"
               if [ "${HTTP_CODE}" != "200" ]; then
@@ -205,6 +215,10 @@ jobs:
           OPENRIDE_GEOAPIFY_API_KEY: ${{ secrets.OPENRIDE_GEOAPIFY_API_KEY }}
           OPENRIDE_LOCATIONIQ_API_KEY: ${{ secrets.OPENRIDE_LOCATIONIQ_API_KEY }}
           OPENRIDE_REVIEWER_PASSWORD: ${{ secrets.OPENRIDE_REVIEWER_PASSWORD }}
+          OPENRIDE_OPERATOR_NAME: ${{ secrets.OPENRIDE_OPERATOR_NAME }}
+          OPENRIDE_LEGAL_CONTACT_EMAIL: ${{ secrets.OPENRIDE_LEGAL_CONTACT_EMAIL }}
+          OPENRIDE_GOOGLE_CLIENT_ID: ${{ secrets.OPENRIDE_GOOGLE_CLIENT_ID }}
+          OPENRIDE_GOOGLE_CLIENT_SECRET: ${{ secrets.OPENRIDE_GOOGLE_CLIENT_SECRET }}
         run: |
           set -euo pipefail
 
@@ -233,8 +247,12 @@ jobs:
           GEOAPIFY_KEY_B64="$(printf '%s' "${OPENRIDE_GEOAPIFY_API_KEY:-}" | base64 | tr -d '\r\n')"
           LOCATIONIQ_KEY_B64="$(printf '%s' "${OPENRIDE_LOCATIONIQ_API_KEY:-}" | base64 | tr -d '\r\n')"
           REVIEWER_PASS_B64="$(printf '%s' "${OPENRIDE_REVIEWER_PASSWORD:-}" | base64 | tr -d '\r\n')"
+          OPERATOR_NAME_B64="$(printf '%s' "${OPENRIDE_OPERATOR_NAME:-}" | base64 | tr -d '\r\n')"
+          LEGAL_EMAIL_B64="$(printf '%s' "${OPENRIDE_LEGAL_CONTACT_EMAIL:-}" | base64 | tr -d '\r\n')"
+          GOOGLE_CLIENT_ID_B64="$(printf '%s' "${OPENRIDE_GOOGLE_CLIENT_ID:-}" | base64 | tr -d '\r\n')"
+          GOOGLE_CLIENT_SECRET_B64="$(printf '%s' "${OPENRIDE_GOOGLE_CLIENT_SECRET:-}" | base64 | tr -d '\r\n')"
 
-          for M in "${REVIEWER_EMAIL_B64}" "${INVITE_CODE_B64}" "${TOMTOM_KEY_B64}" "${GEOAPIFY_KEY_B64}" "${LOCATIONIQ_KEY_B64}" "${REVIEWER_PASS_B64}"; do
+          for M in "${REVIEWER_EMAIL_B64}" "${INVITE_CODE_B64}" "${TOMTOM_KEY_B64}" "${GEOAPIFY_KEY_B64}" "${LOCATIONIQ_KEY_B64}" "${REVIEWER_PASS_B64}" "${OPERATOR_NAME_B64}" "${LEGAL_EMAIL_B64}" "${GOOGLE_CLIENT_ID_B64}" "${GOOGLE_CLIENT_SECRET_B64}"; do
             if [ -n "${M}" ]; then
               echo "::add-mask::${M}"
             fi
@@ -248,6 +266,10 @@ jobs:
             printf 'GEOAPIFY_KEY_B64=%q\n' "${GEOAPIFY_KEY_B64}"
             printf 'LOCATIONIQ_KEY_B64=%q\n' "${LOCATIONIQ_KEY_B64}"
             printf 'REVIEWER_PASS_B64=%q\n' "${REVIEWER_PASS_B64}"
+            printf 'OPERATOR_NAME_B64=%q\n' "${OPERATOR_NAME_B64}"
+            printf 'LEGAL_EMAIL_B64=%q\n' "${LEGAL_EMAIL_B64}"
+            printf 'GOOGLE_CLIENT_ID_B64=%q\n' "${GOOGLE_CLIENT_ID_B64}"
+            printf 'GOOGLE_CLIENT_SECRET_B64=%q\n' "${GOOGLE_CLIENT_SECRET_B64}"
             tr -d '\r' < scripts/vps-deploy.sh
           } > /tmp/openride-vps-deploy.sh
           chmod 600 /tmp/openride-vps-deploy.sh
@@ -284,7 +306,7 @@ jobs:
 
           BASE_URL="https://${PUBLIC_DOMAIN}"
           echo "Verifying live public HTTPS endpoints on ${BASE_URL}..."
-          for ROUTE in "/" "/termos" "/central" "/api/public/config"; do
+          for ROUTE in "/healthz" "/" "/motoristas" "/protocolo" "/termos" "/central" "/robots.txt" "/sitemap.xml" "/api/public/config"; do
             OK=0
             HTTP_CODE="000"
             for attempt in 1 2 3 4 5; do

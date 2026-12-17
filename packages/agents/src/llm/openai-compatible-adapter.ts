@@ -1,7 +1,8 @@
-import type {
-  LlmNegotiationContext,
-  LlmNegotiationPort,
-  LlmNegotiationProposal,
+import {
+  createPinnedSafeFetch,
+  type LlmNegotiationContext,
+  type LlmNegotiationPort,
+  type LlmNegotiationProposal,
 } from "@openride/protocol";
 import { z } from "zod";
 import { DeterministicNegotiationAdapter } from "./deterministic-fallback-adapter.js";
@@ -44,7 +45,11 @@ export class OpenAiCompatibleLlmAdapter implements LlmNegotiationPort {
 
     try {
       const endpoint = `${this.options.baseUrl.replace(/\/+$/, "")}/chat/completions`;
-      const response = await fetch(endpoint, {
+      const safeFetch = createPinnedSafeFetch({
+        allowLoopback: false,
+        timeoutMs: this.options.timeoutMs,
+      });
+      const response = await safeFetch(endpoint, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

@@ -3,9 +3,33 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>OpenRide — Agendar Corrida Segura (0% Taxa)</title>
+    <title>OpenRide — Agendar Corrida Direto com Motorista (0% Comissão)</title>
+    <meta
+      name="description"
+      content="Agende sua corrida direto com motoristas verificados (CNH com EAR + CRLV-e). 0% de comissão, preço fechado antes do embarque e pagamento direto via Pix."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="OpenRide" />
+    <meta property="og:locale" content="pt_BR" />
+    <meta property="og:title" content="OpenRide — Agendar Corrida Direto com Motorista" />
+    <meta
+      property="og:description"
+      content="Preço fechado antes do embarque, motoristas verificados (CNH com EAR + CRLV-e), rastreio ao vivo e 0% de taxa."
+    />
+    <meta property="og:image" content="https://openride.com.br/assets/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="OpenRide — Agendar Corrida Direto com Motorista" />
+    <meta
+      name="twitter:description"
+      content="Preço fechado antes do embarque, motoristas verificados (CNH com EAR + CRLV-e), rastreio ao vivo e 0% de taxa."
+    />
+    <meta name="twitter:image" content="https://openride.com.br/assets/og-image.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#070b14" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/icon-180.png" />
     <link
       rel="icon"
       type="image/svg+xml"
@@ -215,7 +239,7 @@
           </svg>
           <span class="or-brand-text">
             <span class="or-brand-name">OpenRide</span>
-            <span class="or-brand-sub">Agendamento Seguro A2A</span>
+            <span class="or-brand-sub">Agendamento Direto</span>
           </span>
         </a>
 
@@ -223,15 +247,16 @@
           <nav class="or-nav" id="orMainNav" aria-label="Navegação principal">
             <a href="/">Início</a>
             <a href="/book" class="active">Agendar Corrida</a>
-            <a href="/map">Mapa Vivo</a>
-            <a href="/cadastro" class="highlight">Sou Motorista</a>
+            <a href="/map">Mapa ao Vivo</a>
+            <a href="/motoristas">Para Motoristas</a>
+            <a href="/cadastro" class="highlight">Cadastrar</a>
             <a href="/meu-painel">Meu Painel</a>
             <a href="/apoiar" id="navSupportLink" class="hidden support-nav">♥ Apoiar</a>
           </nav>
 
           <div class="theme-toggle" role="radiogroup" aria-label="Tema da interface">
-            <button type="button" class="theme-toggle-option" data-theme="light" role="radio" aria-checked="false">☀ Claro</button>
-            <button type="button" class="theme-toggle-option active" data-theme="dark" role="radio" aria-checked="true">🌙 Escuro</button>
+            <button type="button" class="theme-toggle-option" data-theme="light" role="radio" aria-checked="false">☀ <span class="theme-label">Claro</span></button>
+            <button type="button" class="theme-toggle-option active" data-theme="dark" role="radio" aria-checked="true">🌙 <span class="theme-label">Escuro</span></button>
             <button type="button" class="theme-toggle-option" data-theme="system" role="radio" aria-checked="false">Auto</button>
           </div>
 
@@ -286,6 +311,10 @@
                 </div>
               </div>
               <button type="submit" class="green small" style="margin-top:8px;">Entrar como Passageiro</button>
+              <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;font-size:0.8rem;">
+                <a href="#" onclick="event.preventDefault();setPaxAuthTab('forgot');">Esqueci minha senha</a>
+                <a href="#" onclick="event.preventDefault();setPaxAuthTab('resend');">Reenviar e-mail de confirmação</a>
+              </div>
             </form>
             <form id="paxRegisterForm" class="hidden">
               <label for="paxRegName">Seu nome</label>
@@ -306,6 +335,30 @@
               </label>
               <button type="submit" class="green small" style="margin-top:8px;">Criar Conta &amp; Enviar Confirmação por E-mail</button>
             </form>
+            <form id="paxForgotForm" class="hidden">
+              <label for="paxForgotEmail">Informe seu e-mail cadastrado para receber o link de redefinição</label>
+              <input id="paxForgotEmail" type="email" required autocomplete="email" placeholder="voce@example.com" />
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                <button type="submit" class="green small" style="width:auto;margin:0;">Enviar Link de Redefinição</button>
+                <button type="button" class="secondary small" style="width:auto;margin:0;" onclick="setPaxAuthTab('login')">Voltar ao Login</button>
+              </div>
+            </form>
+            <form id="paxResendForm" class="hidden">
+              <label for="paxResendEmail">Informe o e-mail da conta ainda não confirmada</label>
+              <input id="paxResendEmail" type="email" required autocomplete="email" placeholder="voce@example.com" />
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                <button type="submit" class="green small" style="width:auto;margin:0;">Reenviar Confirmação</button>
+                <button type="button" class="secondary small" style="width:auto;margin:0;" onclick="setPaxAuthTab('login')">Voltar ao Login</button>
+              </div>
+            </form>
+            <form id="paxResetForm" class="hidden">
+              <label for="paxResetNewPass">Nova senha (mínimo 8 caracteres)</label>
+              <input id="paxResetNewPass" type="password" required minlength="8" autocomplete="new-password" placeholder="Nova senha segura" />
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                <button type="submit" class="green small" style="width:auto;margin:0;">Salvar Nova Senha</button>
+                <button type="button" class="secondary small" style="width:auto;margin:0;" onclick="setPaxAuthTab('login')">Cancelar</button>
+              </div>
+            </form>
             <div id="paxAuthMsg" class="muted" style="margin-top:8px;font-size:0.84rem;"></div>
           </div>
         </details>
@@ -313,14 +366,14 @@
 
       <section class="card card--trust">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-          <span class="pill" id="modePill">OpenRide A2A · Taxa Plataforma R$ 0,00</span>
-          <a href="/map" style="font-size:0.84rem;text-decoration:none;font-weight:700;">Ver Mapa Vivo &amp; Vias →</a>
+          <span class="pill" id="modePill">OpenRide · Taxa Plataforma R$ 0,00</span>
+          <a href="/map" style="font-size:0.84rem;text-decoration:none;font-weight:700;">Ver Mapa ao Vivo →</a>
         </div>
         <div style="display:flex;align-items:center;gap:12px;">
           <img id="driverPublicAvatar" class="driver-avatar-thumb hidden" alt="Foto do motorista" />
           <div>
             <h2 id="driverTitle" style="font-size:1.3rem;margin:0 0 4px;">Carregando motoristas...</h2>
-            <div class="muted" id="driverMeta">Protocolo aberto com busca livre de endereços no Brasil (OpenStreetMap).</div>
+            <div class="muted" id="driverMeta">Busca livre de endereços em todo o Brasil, direto com o motorista.</div>
             <div id="driverPublicExtraMeta" class="muted hidden" style="font-size:0.82rem;margin-top:4px;"></div>
           </div>
         </div>
@@ -353,7 +406,7 @@
           <div class="or-mode-switch" role="tablist" aria-label="Tipo de solicitação direta">
             <button type="button" id="modeDirectQuoteBtn" class="or-mode-opt active" onclick="setDirectSubMode('direct')">
               ⚡ Cotação Instantânea
-              <span>Preço imediato pela política A2A</span>
+              <span>Preço imediato pela tabela do motorista</span>
             </button>
             <button type="button" id="modeDirectProposalBtn" class="or-mode-opt" onclick="setDirectSubMode('direct_proposal')">
               ⭐ Proposta Exclusiva
@@ -372,7 +425,7 @@
           <summary>🛡️ Como esta viagem é protegida antes e durante o trajeto?</summary>
           <ul style="margin:8px 0 0;padding-left:18px;display:grid;gap:4px;">
             <li>No Modo Real, motoristas passam por conferência da <strong>CNH Digital (CDT / App Vio SERPRO)</strong> com observação <strong>EAR</strong> e do <strong>CRLV-e (licenciamento do veículo)</strong>.</li>
-            <li>O valor é fechado antes do embarque e gravado com assinatura criptográfica <strong>AP2 Ed25519</strong>.</li>
+            <li>O valor é fechado antes do embarque e registrado em <strong>recibo digital verificável</strong>.</li>
             <li>Após confirmar, você recebe um <strong>Código de Embarque</strong>, acompanhamento ao vivo no mapa e acesso rápido à Central de Segurança (WhatsApp + 190/192/180).</li>
           </ul>
         </details>
@@ -381,7 +434,7 @@
       <section class="card" id="intentCard">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <h2 style="margin:0;">Atalho por frase livre</h2>
-          <span class="pill" style="font-size:0.72rem;">0 tokens de IA · Brasil inteiro</span>
+          <span class="pill" style="font-size:0.72rem;">Preenchimento instantâneo · Brasil inteiro</span>
         </div>
         <p class="muted" style="margin:6px 0 8px;">Escreva como mandaria no WhatsApp para preencher origem, destino e horário automaticamente.</p>
         <textarea
@@ -679,10 +732,12 @@
 
     <footer class="or-footer">
       <div class="or-footer-inner">
-        <div><strong style="color:var(--text);">OpenRide Protocol</strong> · Licença Apache-2.0 · Taxa 0%</div>
+        <div><strong style="color:var(--text);">OpenRide</strong> · Taxa 0% · Código Aberto (Apache-2.0)</div>
         <div class="or-footer-links">
           <a href="/">Início</a>
-          <a href="/map">Mapa Vivo</a>
+          <a href="/map">Mapa ao Vivo</a>
+          <a href="/motoristas">Para Motoristas</a>
+          <a href="/protocolo">Para Desenvolvedores</a>
           <a href="/termos">Termos de Uso</a>
           <a href="/privacidade">Privacidade &amp; LGPD</a>
         </div>
@@ -749,7 +804,8 @@
       let currentOpenRequestToken = null;
       let openRequestEvt = null;
       let userEditedPrice = false;
-      let currentPassengerId = "pax_web";
+      let currentPassengerId = "guest_web";
+      let pendingPaxResetToken = null;
       let loggedInPassenger = null;
       let passengerRequestedRidesCount = 0;
       let requirePassengerAuthFlag = false;
@@ -1700,7 +1756,7 @@
           propOpt.classList.remove("active");
           priceFields.classList.add("hidden");
           btn.disabled = false;
-          btn.textContent = "Cotar Corrida via A2A →";
+          btn.textContent = "Ver Preço da Corrida →";
         }
       }
 
@@ -1760,6 +1816,8 @@
         if (pickup) selectedPickup = pickup;
         if (dropoff) selectedDropoff = dropoff;
         const isDirect = req.visibility === "direct_only";
+        const isTrustedNetwork = req.visibility === "trusted_network";
+        const canPromoteToOpen = isDirect || isTrustedNetwork;
         const isDeclined = req.status === "DECLINED";
         const headingEl = document.getElementById("openRequestHeading");
         const pillEl = document.getElementById("openRequestStatusPill");
@@ -1770,17 +1828,21 @@
             ? "Proposta Direta Recusada — Você Pode Abrir para a Região"
             : isDirect
               ? `⭐ Proposta Exclusiva para ${req.targetDriverDisplayName || "Motorista Selecionado"}`
-              : "Pedido Aberto — Procurando Motorista";
+              : isTrustedNetwork
+                ? `🤝 Prioridade na Rede de Confiança de ${req.targetDriverDisplayName || "Seu Motorista"}`
+                : "Pedido Aberto — Procurando Motorista";
         }
         if (pillEl) {
           pillEl.innerHTML = isDeclined
             ? "Recusada pelo motorista escolhido"
             : isDirect
               ? `<span class="live-dot" aria-hidden="true"></span> Exclusiva · Aguardando Resposta`
-              : `<span class="live-dot" aria-hidden="true"></span> Aguardando Aceite Ao Vivo`;
+              : isTrustedNetwork
+                ? `<span class="live-dot" aria-hidden="true"></span> Rede de Confiança · Aguardando Aceite`
+                : `<span class="live-dot" aria-hidden="true"></span> Aguardando Aceite Ao Vivo`;
         }
         if (promoteBtn) {
-          promoteBtn.classList.toggle("hidden", !isDirect);
+          promoteBtn.classList.toggle("hidden", !canPromoteToOpen);
           promoteBtn.disabled = false;
         }
 
@@ -1955,7 +2017,7 @@
 
           const rawName = loggedInPassenger?.displayName || document.getElementById("passengerName").value.trim() || "Passageiro Piloto";
           const cleanName = rawName.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12) || "web";
-          currentPassengerId = loggedInPassenger?.passengerId || `pax_${cleanName}_${getPassengerSessionId()}`;
+          currentPassengerId = loggedInPassenger?.passengerId || `guest_${cleanName}_${getPassengerSessionId()}`;
           const passengerContact = document.getElementById("passengerContact").value.trim() || undefined;
           const notes = document.getElementById("openNotes").value.trim() || undefined;
           const vehPrefs = getSelectedVehiclePreferences();
@@ -2178,8 +2240,8 @@
 
         const mandateBadge = r.mandateVerification?.verified
           ? `<details class="trust-details" style="margin-top:8px;">
-              <summary>✓ Recibo Criptográfico AP2 Ed25519 Verificado</summary>
-              <div class="muted" style="margin-top:6px;">Mandato <code>${escapeHtml(r.mandateVerification.mandateId)}</code> · Hash <code>${escapeHtml((r.mandateVerification.mandateHash || "").slice(0, 16))}…</code></div>
+              <summary>✓ Recibo Digital Verificado</summary>
+              <div class="muted" style="margin-top:6px;">Código <code>${escapeHtml(r.mandateVerification.mandateId)}</code> · Assinatura <code>${escapeHtml((r.mandateVerification.mandateHash || "").slice(0, 16))}…</code></div>
             </details>`
           : "";
         const payModeNote =
@@ -2555,8 +2617,14 @@
       function setPaxAuthTab(tab) {
         const loginForm = document.getElementById("paxLoginForm");
         const regForm = document.getElementById("paxRegisterForm");
+        const forgotForm = document.getElementById("paxForgotForm");
+        const resendForm = document.getElementById("paxResendForm");
+        const resetForm = document.getElementById("paxResetForm");
         loginForm.classList.toggle("hidden", tab !== "login");
         regForm.classList.toggle("hidden", tab !== "register");
+        forgotForm?.classList.toggle("hidden", tab !== "forgot");
+        resendForm?.classList.toggle("hidden", tab !== "resend");
+        resetForm?.classList.toggle("hidden", tab !== "reset");
         document.getElementById("paxAuthMsg").textContent = "";
       }
 
@@ -2650,6 +2718,85 @@
         if (window.openrideToast) window.openrideToast("Conta criada! Verifique seu e-mail.", "success");
       });
 
+      document.getElementById("paxForgotForm")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const msg = document.getElementById("paxAuthMsg");
+        msg.textContent = "Enviando instruções de redefinição...";
+        try {
+          const res = await fetch("/api/passenger/auth/forgot-password", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: document.getElementById("paxForgotEmail").value.trim() }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            msg.innerHTML = `<span class="error">${escapeHtml(data.error || "Não foi possível enviar o link.")}</span>`;
+            return;
+          }
+          msg.innerHTML = `<span class="ok">${escapeHtml(data.message || "Se o e-mail estiver cadastrado, enviamos o link de redefinição.")}</span>`;
+          if (window.openrideToast) window.openrideToast("Verifique sua caixa de entrada.", "success");
+        } catch {
+          msg.innerHTML = `<span class="error">Erro de rede ao solicitar redefinição.</span>`;
+        }
+      });
+
+      document.getElementById("paxResendForm")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const msg = document.getElementById("paxAuthMsg");
+        msg.textContent = "Reenviando e-mail de confirmação...";
+        try {
+          const res = await fetch("/api/passenger/auth/resend-verification", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: document.getElementById("paxResendEmail").value.trim() }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            msg.innerHTML = `<span class="error">${escapeHtml(data.error || "Não foi possível reenviar.")}</span>`;
+            return;
+          }
+          msg.innerHTML = `<span class="ok">${escapeHtml(data.message || "Se houver conta pendente de confirmação, reenviamos o link.")}</span>`;
+          if (window.openrideToast) window.openrideToast("Confirmação reenviada!", "success");
+        } catch {
+          msg.innerHTML = `<span class="error">Erro de rede ao reenviar confirmação.</span>`;
+        }
+      });
+
+      document.getElementById("paxResetForm")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const msg = document.getElementById("paxAuthMsg");
+        if (!pendingPaxResetToken) {
+          msg.innerHTML = `<span class="error">Link de redefinição ausente ou expirado.</span>`;
+          return;
+        }
+        msg.textContent = "Salvando nova senha...";
+        try {
+          const res = await fetch("/api/passenger/auth/reset-password", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              token: pendingPaxResetToken,
+              newPassword: document.getElementById("paxResetNewPass").value,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            msg.innerHTML = `<span class="error">${escapeHtml(data.error || "Não foi possível redefinir a senha.")}</span>`;
+            return;
+          }
+          pendingPaxResetToken = null;
+          document.getElementById("paxResetNewPass").value = "";
+          setPaxAuthTab("login");
+          msg.innerHTML = `<span class="ok">${escapeHtml(data.message || "Senha atualizada! Agora você já pode entrar.")}</span>`;
+          if (window.openrideToast) window.openrideToast("Senha redefinida com sucesso!", "success");
+        } catch {
+          msg.innerHTML = `<span class="error">Erro de rede ao salvar nova senha.</span>`;
+        }
+      });
+
       async function passengerLogout() {
         await fetch("/api/passenger/auth/logout", { method: "POST", credentials: "same-origin" });
         loggedInPassenger = null;
@@ -2658,15 +2805,49 @@
       }
 
       async function deletePassengerAccountUi() {
-        if (!confirm("Deseja realmente excluir permanentemente sua conta de passageiro (LGPD Art. 18)? Seus pedidos em aberto serão cancelados e seus contatos/chat purgados.")) {
+        const confirmed = window.openrideConfirmModal
+          ? await window.openrideConfirmModal({
+              title: "Excluir permanentemente sua conta de passageiro?",
+              message:
+                "Seus pedidos em aberto serão cancelados e seus contatos e conversas serão apagados conforme a LGPD (Art. 18). Esta ação não pode ser desfeita.",
+              confirmLabel: "Continuar exclusão",
+              cancelLabel: "Cancelar",
+              danger: true,
+            })
+          : window.confirm(
+              "Deseja realmente excluir permanentemente sua conta de passageiro (LGPD Art. 18)?",
+            );
+        if (!confirmed) return;
+
+        const credential = window.openridePromptModal
+          ? await window.openridePromptModal({
+              title: "Confirme a exclusão da conta",
+              message:
+                "Digite sua senha atual para confirmar. Se você entrou apenas com o Google (sem senha local), digite EXCLUIR.",
+              inputLabel: "Senha atual (ou EXCLUIR para conta Google)",
+              inputType: "password",
+              placeholder: "Sua senha ou EXCLUIR",
+              confirmLabel: "Excluir minha conta",
+              cancelLabel: "Cancelar",
+              danger: true,
+              minLength: 4,
+            })
+          : null;
+        // Strictly abort when user clicks Cancel / closes modal (never submit empty prompt!)
+        if (credential === null || !credential.trim()) {
           return;
         }
-        const pw = prompt("Se sua conta usa senha, informe sua senha atual (deixe em branco se entrou apenas com Google):") ?? "";
+
+        const trimmed = credential.trim();
+        const isConfirmKeyword = trimmed.toUpperCase() === "EXCLUIR";
         const res = await fetch("/api/passenger/account", {
           method: "DELETE",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ confirmText: "EXCLUIR", password: pw || undefined }),
+          body: JSON.stringify({
+            confirmText: "EXCLUIR",
+            password: isConfirmKeyword ? undefined : credential,
+          }),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -2732,8 +2913,13 @@
             return;
           }
           const snap = await statusRes.json();
-          // Wave 9.2 fix: never resurrect completed or cancelled bookings from localStorage!
-          if (snap.liveStatus === "COMPLETED" || snap.liveStatus === "CANCELLED") {
+          // Wave 9.2 + Wave 14 fix: never resurrect ordinary completed/cancelled bookings,
+          // EXCEPT preserve the persistent emergency shield when driver cancelled mid-ride!
+          const isMidRideDriverCancel =
+            snap.liveStatus === "CANCELLED" &&
+            snap.cancelledBy === "driver" &&
+            Boolean(snap.terminatedEarlyReason);
+          if ((snap.liveStatus === "COMPLETED" || snap.liveStatus === "CANCELLED") && !isMidRideDriverCancel) {
             clearActiveBookingFromStorage();
             return;
           }
@@ -2818,6 +3004,18 @@
         if (params.get("emailVerified") === "1" && window.openrideToast) {
           window.openrideToast("E-mail confirmado com sucesso! Sua conta está ativa.", "success");
         }
+        const paxResetTokenParam = params.get("paxResetToken");
+        if (paxResetTokenParam && paxResetTokenParam.length >= 16) {
+          pendingPaxResetToken = paxResetTokenParam;
+          const det = document.getElementById("paxAuthDetails");
+          if (det) det.open = true;
+          setPaxAuthTab("reset");
+          if (window.history && window.history.replaceState) {
+            const cleanUrl = new URL(location.href);
+            cleanUrl.searchParams.delete("paxResetToken");
+            window.history.replaceState({}, "", cleanUrl.pathname + cleanUrl.search);
+          }
+        }
         await Promise.all([refreshPassengerAuthState(), loadVehicleCatalogUi()]);
         const qPickup = params.get("pickup");
         const qDropoff = params.get("dropoff");
@@ -2884,24 +3082,34 @@
           }
         }
 
-        // Wave 9.2: If passenger visited a permanent /book/:driverId link whose driver is pending/suspended/not found, show honest status!
+        // Wave 9.2 + Wave 14: Permanent /book/:driverId status & Progressive Onboarding preview (?preview=1)
         if (requestedDriverId && !matchedDirect) {
           try {
+            const isPreviewMode = params.get("preview") === "1";
             const stRes = await fetch(`/api/public/drivers/${encodeURIComponent(requestedDriverId)}/status`);
             const st = await stRes.json();
             const banner = document.getElementById("driverUnavailableBanner");
             const titleEl = document.getElementById("driverUnavailableTitle");
             const msgEl = document.getElementById("driverUnavailableMsg");
             if (banner && titleEl && msgEl) {
-              titleEl.textContent =
-                st.status === "pending_verification"
-                  ? `Link permanente de ${st.displayName || requestedDriverId} (em verificação CNH + EAR)`
-                  : st.status === "suspended"
-                    ? `${st.displayName || requestedDriverId} temporariamente indisponível`
-                    : `Link de motorista não encontrado (${requestedDriverId})`;
-              msgEl.textContent =
-                st.message ||
-                "Este motorista não está ativo para agendamento direto agora. Você pode publicar um Pedido Aberto para motoristas verificados da região.";
+              if (st.status === "pending_verification" && isPreviewMode) {
+                document.getElementById("driverTitle").textContent = `${st.displayName || requestedDriverId} (Prévia)`;
+                document.getElementById("driverMeta").textContent =
+                  "Prévia da sua página permanente de agendamento direto — taxa R$ 0,00.";
+                titleEl.textContent = `👀 Prévia do seu link permanente (${st.displayName || requestedDriverId})`;
+                msgEl.textContent =
+                  "É assim que seus passageiros vão ver sua página! Assim que sua CNH Digital com EAR e seu CRLV-e forem aprovados, o agendamento direto e a proposta exclusiva ficam liberados automaticamente neste endereço.";
+              } else {
+                titleEl.textContent =
+                  st.status === "pending_verification"
+                    ? `Link permanente de ${st.displayName || requestedDriverId} (em verificação CNH + EAR)`
+                    : st.status === "suspended"
+                      ? `${st.displayName || requestedDriverId} temporariamente indisponível`
+                      : `Link de motorista não encontrado (${requestedDriverId})`;
+                msgEl.textContent =
+                  st.message ||
+                  "Este motorista não está ativo para agendamento direto agora. Você pode publicar um Pedido Aberto para motoristas verificados da região.";
+              }
               banner.classList.remove("hidden");
             }
           } catch {
@@ -2920,7 +3128,7 @@
       async function parseIntent() {
         const text = document.getElementById("naturalText").value;
         const msg = document.getElementById("statusMsg");
-        msg.textContent = "Geocodificando origem e destino no Brasil (0 tokens de IA)...";
+        msg.textContent = "Buscando endereços de origem e destino...";
         try {
           const res = await fetch("/api/public/parse-intent", {
             method: "POST",
@@ -2943,7 +3151,7 @@
             lng: data.dropoff.lng,
           });
           syncScheduleIsoToLocal(data.scheduledAtIso);
-          msg.textContent = `Interpretado deterministicamente (0 tokens): ${data.pickup.zoneLabel} → ${data.dropoff.zoneLabel} (${data.scheduledAtIso})`;
+          msg.textContent = `Rota preenchida: ${data.pickup.zoneLabel} → ${data.dropoff.zoneLabel}`;
           if (window.openrideToast) window.openrideToast("Rota e horário preenchidos automaticamente!", "success");
         } catch {
           msg.innerHTML = `<span class="error">Erro de rede ao interpretar a frase. Tente novamente.</span>`;
@@ -2973,7 +3181,7 @@
         }
 
         btn.disabled = true;
-        msg.textContent = "Resolvendo endereços e consultando agente A2A...";
+        msg.textContent = "Calculando rota e preço fechado com o motorista...";
 
         try {
           const pickup = await ensurePlaceResolved("pickup");
@@ -2989,10 +3197,11 @@
               .value.toLowerCase()
               .replace(/[^a-z0-9]/g, "")
               .slice(0, 12) || "web";
-          currentPassengerId = `pax_${cleanName}_${getPassengerSessionId()}`;
+          currentPassengerId = loggedInPassenger?.passengerId || `guest_${cleanName}_${getPassengerSessionId()}`;
 
           const res = await fetch("/api/public/quote", {
             method: "POST",
+            credentials: "same-origin",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               driverId: activeDriverId,
@@ -3014,18 +3223,21 @@
             }),
           });
           const data = await res.json();
+          if (typeof data.guestPassengerId === "string" && data.guestPassengerId.startsWith("guest_")) {
+            currentPassengerId = data.guestPassengerId;
+          }
 
           if (data.response?.kind === "openride.quote_offer") {
             currentOffer = data.response;
             const o = currentOffer;
             const handoffBadge = o.viaHandoffFromDriverId
-              ? `<div style="margin-bottom:10px;"><span class="pill handoff">Handoff Federado A2A: ${escapeHtml(o.handoffChain.join(" → "))}</span></div>`
+              ? `<div style="margin-bottom:10px;"><span class="pill handoff">Indicação de motorista parceiro: ${escapeHtml(o.handoffChain.join(" → "))}</span></div>`
               : "";
             document.getElementById("quoteDetails").innerHTML = `
               ${handoffBadge}
               <div class="quote-highlight">
                 <div class="quote-metric">
-                  <div class="q-label">Motorista executor</div>
+                  <div class="q-label">Motorista</div>
                   <div class="q-val" style="font-size:1.02rem;">${escapeHtml(o.providerDisplayName)}</div>
                 </div>
                 <div class="quote-metric" style="border-color:var(--border-accent);background:var(--green-soft);">
@@ -3037,7 +3249,7 @@
                   <div class="q-val" style="font-size:1.02rem;">${formatBrl(o.estimatedDistanceKm)} km · ${o.estimatedDurationMin} min</div>
                 </div>
               </div>
-              <div class="muted" style="font-size:0.82rem;">Taxa da plataforma: <strong>R$ 0,00</strong> · Tokens LLM gastos: ${o.policyAudit.llmTokensUsed}</div>
+              <div class="muted" style="font-size:0.82rem;">Taxa da plataforma: <strong>R$ 0,00</strong> · Preço fechado antes do embarque</div>
             `;
             quoteCard.classList.remove("hidden");
             msg.textContent = "Cotação pronta para confirmação.";
@@ -3061,13 +3273,14 @@
         const msg = document.getElementById("statusMsg");
         const confirmBtn = document.getElementById("confirmQuoteBtn");
         if (confirmBtn) confirmBtn.disabled = true;
-        msg.textContent = "Assinando mandato AP2 Ed25519 e gravando reserva atômica...";
+        msg.textContent = "Confirmando sua reserva e gerando o Escudo de Viagem...";
 
         try {
           const passengerContact = document.getElementById("passengerContact")?.value.trim() || undefined;
           const notes = document.getElementById("openNotes")?.value.trim() || undefined;
           const res = await fetch("/api/public/confirm", {
             method: "POST",
+            credentials: "same-origin",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               quoteId: currentOffer.quoteId,

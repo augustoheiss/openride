@@ -10,7 +10,7 @@ import {
 } from "@openride/protocol";
 import { z } from "zod";
 import { SqliteDirectoryStore, type DirectoryAgentRecord } from "./directory-store.js";
-import { assertSafeAgentUrlWithDns } from "./ssrf-guard.js";
+import { assertSafeAgentUrlWithDns, createPinnedSafeFetch } from "./ssrf-guard.js";
 
 const H3_DIR_RESOLUTION = 9;
 
@@ -27,6 +27,8 @@ export interface RegisterAgentInput {
   baseLocation?: GeoPoint;
   ttlSeconds?: number;
   nowMs?: number;
+  /** Optional per-call override (only for trusted local gateway registrations in real mode) */
+  allowLoopbackOverride?: boolean;
 }
 
 export interface DiscoverAgentsQuery {
@@ -92,18 +94,36 @@ export class FederatedDirectoryService {
    * Enforces SSRF guard, A2A OpenRide extension schema, and LGPD zero-PII guard.
    */
   async registerAgent(input: RegisterAgentInput): Promise<DirectoryAgentRecord> {
-    const parsedUrl = await assertSafeAgentUrlWithDns(input.url, { allowLoopback: this.allowLoopback });
+    const effectiveAllowLoopback = input.allowLoopbackOverride ?? this.allowLoopback;
+    const parsedUrl = await assertSafeAgentUrlWithDns(input.url, {
+      allowLoopback: effectiveAllowLoopback,
+    });
     const normalizedUrl = parsedUrl.toString().replace(/\/+$/, "");
 
-    const timedFetch: typeof fetch = (reqInput, init) =>
-      fetch(reqInput, {
-        ...init,
-        redirect: "error",
-        signal: AbortSignal.timeout(this.requestTimeoutMs),
-      });
+    const pinnedFetch = createPinnedSafeFetch({
+      allowLoopback: effectiveAllowLoopback,
+      timeoutMs: this.requestTimeoutMs,
+    });
 
-    const resolver = new DefaultAgentCardResolver({ fetchImpl: timedFetch });
+    const resolver = new DefaultAgentCardResolver({ fetchImpl: pinnedFetch });
     const card = await resolver.resolve(normalizedUrl);
+
+    // 2nd-order SSRF defense: validate every interface URL advertised inside the AgentCard
+    const cardInterfaces = Array.isArray((card as { supportedInterfaces?: Array<{ url?: string }> }).supportedInterfaces)
+      ? (card as { supportedInterfaces?: Array<{ url?: string }> }).supportedInterfaces!
+      : [];
+    for (const iface of cardInterfaces) {
+      if (iface?.url) {
+        const safeIface = await assertSafeAgentUrlWithDns(iface.url, {
+          allowLoopback: effectiveAllowLoopback,
+        });
+        if (safeIface.origin !== parsedUrl.origin) {
+          throw new Error(
+            `AgentCard interface origin '${safeIface.origin}' does not match registered origin '${parsedUrl.origin}'`,
+          );
+        }
+      }
+    }
 
     const ext = card.capabilities?.extensions?.find((e) => e.uri === OPENRIDE_EXTENSION_URI);
     if (!ext?.params) {
@@ -184,10 +204,13 @@ export class FederatedDirectoryService {
     const base = safePeer.toString().replace(/\/+$/, "");
     this.peerDirectories.add(base);
 
-    const res = await fetch(`${base}/api/directory/discover`, {
+    const pinnedFetch = createPinnedSafeFetch({
+      allowLoopback: this.allowLoopback,
+      timeoutMs: this.requestTimeoutMs,
+      requiredOrigin: safePeer.origin,
+    });
+    const res = await pinnedFetch(`${base}/api/directory/discover`, {
       method: "GET",
-      redirect: "error",
-      signal: AbortSignal.timeout(this.requestTimeoutMs),
     });
 
     if (!res.ok) {

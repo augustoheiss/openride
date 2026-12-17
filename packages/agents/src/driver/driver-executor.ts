@@ -51,6 +51,7 @@ interface StoredQuote {
   request: RideQuoteRequest;
   route: RouteEstimate;
   referralCreditCents: number;
+  baseEstimatedEndAtIso: string;
 }
 
 export type DriverFinanceAction =
@@ -73,6 +74,14 @@ export interface DriverAgentExecutorOptions {
   llmNegotiationPort: LlmNegotiationPort;
   handoffCoordinator: HandoffCoordinator;
   requirePeerAuthForHandoff: boolean;
+  /** Enforce that scheduledAtIso is not in the past (enabled in real mode) */
+  enforceFutureSchedule?: boolean;
+  /** Optional clock override for testing */
+  now?: () => Date;
+  /** Require secret cancelToken on A2A passenger cancellations (default: true) */
+  requirePassengerCancelToken?: boolean;
+  /** Optional allowlist of trusted Ed25519 public JWKs for AP2 payment mandates */
+  trustedMandatePublicKeys?: ReadonlyArray<Record<string, unknown>>;
   /** Private authenticated A2A finance handler (never exposed on public AgentCard) */
   financeActionHandler?: DriverFinanceActionHandler;
   onTrace?: (event: AgentTraceEvent) => void;
@@ -142,10 +151,14 @@ export class DriverAgentExecutor implements AgentExecutor {
     eventBus: ExecutionEventBus,
     rejection: RideRejection,
   ): void {
-    this.trace("rejected", `${rejection.code}: ${rejection.reason}`, {
-      requestId: rejection.requestId,
-      code: rejection.code,
-      attemptedHandoffPeers: rejection.attemptedHandoffPeers,
+    const safeRejection: RideRejection =
+      rejection.reason.length > 295
+        ? { ...rejection, reason: `${rejection.reason.slice(0, 292)}...` }
+        : rejection;
+    this.trace("rejected", `${safeRejection.code}: ${safeRejection.reason}`, {
+      requestId: safeRejection.requestId,
+      code: safeRejection.code,
+      attemptedHandoffPeers: safeRejection.attemptedHandoffPeers,
     });
 
     eventBus.publish(
@@ -154,8 +167,8 @@ export class DriverAgentExecutor implements AgentExecutor {
         contextId: ctx.contextId,
         artifact: createOpenRideArtifact(
           "openride-rejection",
-          `Ride rejected (${rejection.code})`,
-          rejection,
+          `Ride rejected (${safeRejection.code})`,
+          safeRejection,
         ),
         append: false,
         lastChunk: true,
@@ -413,6 +426,22 @@ export class DriverAgentExecutor implements AgentExecutor {
     );
   }
 
+  private static jwkThumbprintKey(jwk: Record<string, unknown>): string | null {
+    const kty = typeof jwk.kty === "string" ? jwk.kty : "";
+    const crv = typeof jwk.crv === "string" ? jwk.crv : "";
+    const x = typeof jwk.x === "string" ? jwk.x : "";
+    if (!kty || !crv || !x) return null;
+    return `${kty}:${crv}:${x}`;
+  }
+
+  private isTrustedMandatePublicKey(jwk: Record<string, unknown>): boolean {
+    const trusted = this.opts.trustedMandatePublicKeys;
+    if (!trusted || trusted.length === 0) return true;
+    const candidate = DriverAgentExecutor.jwkThumbprintKey(jwk);
+    if (!candidate) return false;
+    return trusted.some((k) => DriverAgentExecutor.jwkThumbprintKey(k) === candidate);
+  }
+
   private async evaluateLocalQuote(
     request: RideQuoteRequest,
     referralCreditCents: number,
@@ -425,6 +454,19 @@ export class DriverAgentExecutor implements AgentExecutor {
     | { ok: false; busy: boolean; code: RejectionCode; reason: string }
   > {
     const policy = this.opts.policy;
+
+    if (this.opts.enforceFutureSchedule) {
+      const nowMs = this.opts.now ? this.opts.now().getTime() : Date.now();
+      const scheduledMs = Date.parse(request.scheduledAtIso);
+      if (!Number.isFinite(scheduledMs) || scheduledMs < nowMs - 5 * 60_000) {
+        return {
+          ok: false,
+          busy: false,
+          code: "SCHEDULE_IN_PAST",
+          reason: `Scheduled time '${request.scheduledAtIso}' is in the past.`,
+        };
+      }
+    }
 
     const route = await this.opts.mcpToolkit.estimateRoute({
       pickup: { lat: request.pickup.lat, lng: request.pickup.lng },
@@ -472,7 +514,7 @@ export class DriverAgentExecutor implements AgentExecutor {
       };
     }
 
-    const quoteId = `q_${policy.driverId}_${crypto.randomUUID().slice(0, 8)}`;
+    const quoteId = `q_${policy.driverId}_${crypto.randomBytes(16).toString("hex")}`;
     const expiresAtIso = new Date(Date.now() + policy.quoteTtlSeconds * 1000).toISOString();
 
     const offer: RideQuoteOffer = {
@@ -510,6 +552,7 @@ export class DriverAgentExecutor implements AgentExecutor {
       request,
       route,
       referralCreditCents,
+      baseEstimatedEndAtIso: estimatedEndAtIso,
     });
 
     this.trace("policy_eval", `Quote ${quoteId} approved deterministically: R$ ${offer.fareBrl.toFixed(2)} (0 LLM tokens)`, {
@@ -748,12 +791,14 @@ export class DriverAgentExecutor implements AgentExecutor {
       return;
     }
 
+    // Always anchor wait-time extension to the original baseEstimatedEndAtIso so repeated
+    // counter-offers can never accumulate unpaid extraWaitMinutes.
     const extendedEndAtIso =
       counter.extraWaitMinutes > 0
         ? new Date(
-            Date.parse(stored.offer.estimatedEndAtIso) + counter.extraWaitMinutes * 60_000,
+            Date.parse(stored.baseEstimatedEndAtIso) + counter.extraWaitMinutes * 60_000,
           ).toISOString()
-        : stored.offer.estimatedEndAtIso;
+        : stored.baseEstimatedEndAtIso;
 
     if (counter.extraWaitMinutes > 0) {
       const avail = await this.opts.mcpToolkit.checkAvailability({
@@ -859,6 +904,22 @@ export class DriverAgentExecutor implements AgentExecutor {
       return;
     }
 
+    if (
+      this.opts.policy.defaultPaymentMode === "pix_api_prepaid" &&
+      cmd.paymentMethod !== "pix_api_prepaid"
+    ) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: stored.request.requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "PAYMENT_MODE_REQUIRED",
+        reason: `Driver '${this.opts.policy.driverId}' requires prepaid Pix ('pix_api_prepaid') for bookings.`,
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
     // Optional AP2 Cryptographic Payment Mandate Verification (Ed25519 JWS; consumed only after holdSlot succeeds!)
     let mandateVerification: MandateVerificationSummary | undefined;
     if (cmd.paymentMandateJws) {
@@ -869,6 +930,19 @@ export class DriverAgentExecutor implements AgentExecutor {
           providerDriverId: this.opts.policy.driverId,
           code: "MANDATE_INVALID",
           reason: "paymentMandateJws provided without passengerPublicKeyJwk",
+          attemptedHandoffPeers: [],
+          llmTokensUsed: 0,
+        });
+        return;
+      }
+
+      if (!this.isTrustedMandatePublicKey(cmd.passengerPublicKeyJwk)) {
+        this.publishRejection(ctx, eventBus, {
+          kind: "openride.rejection",
+          requestId: stored.request.requestId,
+          providerDriverId: this.opts.policy.driverId,
+          code: "MANDATE_INVALID",
+          reason: "AP2 mandate signer public key is not in this driver's trusted issuer keys.",
           attemptedHandoffPeers: [],
           llmTokensUsed: 0,
         });
@@ -969,7 +1043,7 @@ export class DriverAgentExecutor implements AgentExecutor {
       }
     }
 
-    const bookingId = `bk_${this.opts.policy.driverId}_${crypto.randomUUID().slice(0, 8)}`;
+    const bookingId = `bk_${this.opts.policy.driverId}_${crypto.randomBytes(16).toString("hex")}`;
     const confirmRes = await this.opts.mcpToolkit.confirmSlot({
       passengerId: cmd.passengerId,
       quoteId: cmd.quoteId,
@@ -1153,6 +1227,35 @@ export class DriverAgentExecutor implements AgentExecutor {
         llmTokensUsed: 0,
       });
       return;
+    }
+
+    // SECURITY INVARIANT (SEC-C1): Passenger A2A cancellation MUST present valid cancelToken matching stored hash
+    if (cmd.actor === "passenger" && this.opts.requirePassengerCancelToken !== false) {
+      const settlement = this.opts.ledger.getBookingSettlement(
+        this.opts.policy.driverId,
+        cmd.bookingId,
+      );
+      const providedToken = cmd.cancelToken?.trim() ?? "";
+      const expectedHash = settlement?.cancelTokenHash ?? "";
+      let tokenMatches = false;
+      if (providedToken.length >= 8 && expectedHash.length > 0) {
+        const providedHash = crypto.createHash("sha256").update(providedToken).digest("hex");
+        const a = Buffer.from(providedHash, "utf8");
+        const b = Buffer.from(expectedHash, "utf8");
+        tokenMatches = a.length === b.length && crypto.timingSafeEqual(a, b);
+      }
+      if (!tokenMatches) {
+        this.publishRejection(ctx, eventBus, {
+          kind: "openride.rejection",
+          requestId: cmd.bookingId,
+          providerDriverId: this.opts.policy.driverId,
+          code: "INVALID_CANCEL_TOKEN",
+          reason: "Cancelamento como passageiro via A2A exige cancelToken válido da reserva.",
+          attemptedHandoffPeers: [],
+          llmTokensUsed: 0,
+        });
+        return;
+      }
     }
 
     const began = this.opts.ledger.beginBookingCancellation({

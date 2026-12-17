@@ -70,6 +70,7 @@ async function registerDriverAndBook(
   });
   expect(quoteRes.status).toBe(200);
   const quoteJson = (await quoteRes.json()) as {
+    guestPassengerId?: string;
     response: { kind: string; quoteId: string; fareCents: number };
   };
   expect(quoteJson.response.kind).toBe("openride.quote_offer");
@@ -79,7 +80,7 @@ async function registerDriverAndBook(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       quoteId: quoteJson.response.quoteId,
-      passengerId: "pax-sp-01",
+      passengerId: quoteJson.guestPassengerId,
       paymentMethod,
     }),
   });
@@ -192,7 +193,7 @@ describe("Onda 4 — Cancelamento Seguro, Estorno Pix BCB e2eid e Bloqueio Pós-
     expect(cancelJson.response.paymentStatus).toBe("refunded");
     expect(cancelJson.response.refundRequired).toBe(true);
     expect(cancelJson.response.refundAmountCents).toBe(b1.fareCents);
-    expect(cancelJson.response.refundId).toMatch(/^rf_/);
+    expect(cancelJson.response.refundId).toMatch(/^RF[A-F0-9]{20}$/);
     expect(cancelJson.response.endToEndId).toBe("E0000000020261224120000000000001");
     expect(gw.paymentAdapter.simulator.refundCallsCount).toBe(1);
 

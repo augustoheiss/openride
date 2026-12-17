@@ -260,6 +260,10 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
       CREATE INDEX IF NOT EXISTS idx_settlements_driver_ref
         ON booking_settlements (driver_id, reference_code);
 
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_settlements_e2eid_unique
+        ON booking_settlements (e2eid)
+        WHERE e2eid IS NOT NULL;
+
       CREATE TABLE IF NOT EXISTS booking_live_tracking (
         booking_id TEXT PRIMARY KEY,
         driver_id TEXT NOT NULL,
@@ -1029,6 +1033,14 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         return row.e2eid === input.endToEndId ? rowToSettlement(row) : null;
       }
 
+      // SEC-A4: Prevent replaying the same BCB e2eid across two distinct bookings (double-credit / double-refund)
+      const e2eConflict = this.db
+        .prepare(`SELECT booking_id FROM booking_settlements WHERE e2eid = ? AND booking_id != ?`)
+        .get(input.endToEndId, row.booking_id) as { booking_id: string } | undefined;
+      if (e2eConflict) {
+        return null;
+      }
+
       this.db
         .prepare(
           `UPDATE booking_settlements
@@ -1467,8 +1479,9 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
       const wasPaidViaPixApi =
         settlement.payment_status === "paid_pix_api" && Boolean(settlement.e2eid);
       const needsPixApiRefund = wasPaidViaPixApi && evaluation.refundCents > 0;
+      // SEC-A4: Official BCB Pix v2 refund id MUST match ^[a-zA-Z0-9]{1,35}$ (no underscores!)
       const refundId = needsPixApiRefund
-        ? `rf_${crypto.createHash("sha256").update(input.bookingId).digest("hex").slice(0, 20)}`
+        ? `RF${crypto.createHash("sha256").update(input.bookingId).digest("hex").slice(0, 20).toUpperCase()}`
         : null;
       const nextPaymentStatus: PaymentSettlementStatus = needsPixApiRefund
         ? "refunding"

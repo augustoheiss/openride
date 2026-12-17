@@ -3,9 +3,33 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>OpenRide — Cadastrar Motorista Soberano (0% Taxa)</title>
+    <title>OpenRide — Cadastro de Motorista (0% Comissão)</title>
+    <meta
+      name="description"
+      content="Cadastre-se no OpenRide em 30 segundos. 0% de comissão, 100% da corrida vai direto para o seu Pix e você define seu preço por km."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="OpenRide" />
+    <meta property="og:locale" content="pt_BR" />
+    <meta property="og:title" content="OpenRide — Cadastro de Motorista (0% Comissão)" />
+    <meta
+      property="og:description"
+      content="Crie sua conta em 30 segundos, receba 100% direto no seu Pix e monte sua carteira própria de passageiros."
+    />
+    <meta property="og:image" content="https://openride.com.br/assets/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="OpenRide — Cadastro de Motorista (0% Comissão)" />
+    <meta
+      name="twitter:description"
+      content="Crie sua conta em 30 segundos, receba 100% direto no seu Pix e monte sua carteira própria de passageiros."
+    />
+    <meta name="twitter:image" content="https://openride.com.br/assets/og-image.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#070b14" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/icon-180.png" />
     <link
       rel="icon"
       type="image/svg+xml"
@@ -39,13 +63,13 @@
     <style>
       .signup-steps {
         display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
+        grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: 8px;
         margin-top: 12px;
       }
       @media (max-width: 600px) {
         .signup-steps {
-          grid-template-columns: repeat(2, minmax(0, 1fr));
+          grid-template-columns: 1fr;
         }
       }
       .signup-step-pill {
@@ -99,15 +123,16 @@
           <nav class="or-nav" id="orMainNav" aria-label="Navegação principal">
             <a href="/">Início</a>
             <a href="/book">Agendar Corrida</a>
-            <a href="/map">Mapa Vivo</a>
-            <a href="/cadastro" class="highlight active">Sou Motorista</a>
+            <a href="/map">Mapa ao Vivo</a>
+            <a href="/motoristas">Para Motoristas</a>
+            <a href="/cadastro" class="highlight active">Cadastrar</a>
             <a href="/meu-painel">Meu Painel</a>
             <a href="/apoiar" id="navSupportLink" class="hidden support-nav">♥ Apoiar</a>
           </nav>
 
           <div class="theme-toggle" role="radiogroup" aria-label="Tema da interface">
-            <button type="button" class="theme-toggle-option" data-theme="light" role="radio" aria-checked="false">☀ Claro</button>
-            <button type="button" class="theme-toggle-option active" data-theme="dark" role="radio" aria-checked="true">🌙 Escuro</button>
+            <button type="button" class="theme-toggle-option" data-theme="light" role="radio" aria-checked="false">☀ <span class="theme-label">Claro</span></button>
+            <button type="button" class="theme-toggle-option active" data-theme="dark" role="radio" aria-checked="true">🌙 <span class="theme-label">Escuro</span></button>
             <button type="button" class="theme-toggle-option" data-theme="system" role="radio" aria-checked="false">Auto</button>
           </div>
 
@@ -124,30 +149,43 @@
 
     <main class="or-main or-main--narrow">
       <section class="card card--trust">
-        <span class="pill">0% Taxa de Plataforma · Sessão Privada (Cookie HttpOnly)</span>
-        <h2 style="margin-top:10px;font-size:1.3rem;">Crie seu Agente A2A Particular</h2>
+        <span class="pill">0% de Comissão · 100% Direto no Seu Pix</span>
+        <h2 style="margin-top:10px;font-size:1.3rem;">Crie sua conta de motorista em 30 segundos</h2>
         <p class="muted" style="margin:0;">
-          Cada motorista tem login próprio, senha com hash <code>scrypt</code>, sessão isolada no seu navegador (Cookie <code>HttpOnly; SameSite=Strict</code>) e política de preços sob seu controle total. Nenhuma chave de API paga é necessária.
+          Você escolhe o preço por km, recebe 100% da corrida direto no seu Pix e já ganha acesso imediato à sua carteira de lucro real por hora.
         </p>
 
         <div class="signup-steps" aria-label="Etapas do cadastro">
-          <div class="signup-step-pill"><span>ETAPA 01</span>Conta Privada</div>
-          <div class="signup-step-pill"><span>ETAPA 02</span>Região &amp; Veículo</div>
-          <div class="signup-step-pill"><span>ETAPA 03</span>Suas Tarifas</div>
-          <div class="signup-step-pill"><span>ETAPA 04</span>CNH EAR + CRLV-e</div>
+          <div class="signup-step-pill"><span>PASSO 1</span>Cadastro rápido (30s)</div>
+          <div class="signup-step-pill"><span>PASSO 2</span>CNH Digital + CRLV-e</div>
+          <div class="signup-step-pill"><span>PASSO 3</span>Seu link pronto (0% taxa)</div>
         </div>
 
         <div class="notice-box" style="margin-top:14px;">
-          <strong style="color:var(--text);">Aviso transparente:</strong> o OpenRide é uma ferramenta aberta de agendamento direto (taxa <strong>R$ 0,00</strong>). Por padrão, corridas usam o modo <strong>Pagar no Embarque via Pix Direto</strong> (zero custódia: o passageiro confere o carro/motorista e faz o Pix no início da viagem; eventual acerto ou estorno é tratado manualmente diretamente entre vocês). O modo pré-pago com estorno automático só funciona se você configurar manualmente sua própria API Pix bancária no painel.
+          <strong style="color:var(--text);">Como funciona o pagamento:</strong> o OpenRide não cobra comissão (<strong>R$ 0,00</strong>) e não retém seu dinheiro. Por padrão, o passageiro confere o carro no embarque e faz o <strong>Pix direto na sua conta</strong>.
         </div>
       </section>
 
       <form class="card card--elevated" id="registerForm">
+        <div id="cadastroGoogleWrap" class="hidden" style="margin-bottom:14px;">
+          <a
+            id="cadastroGoogleBtn"
+            href="/api/auth/google/start?role=driver&next=/meu-painel"
+            class="btn secondary"
+            style="width:100%;justify-content:center;gap:8px;font-weight:700;"
+          >
+            🔑 Cadastrar rápido com Google
+          </a>
+          <div class="muted" style="text-align:center;font-size:0.78rem;margin-top:6px;">
+            ou preencha os dados abaixo em 30 segundos
+          </div>
+        </div>
+
         <div id="googlePrefillBanner" class="hidden" style="margin-bottom:14px;padding:12px 14px;border-radius:12px;border:1px solid var(--green);background:var(--green-soft);font-size:0.86rem;">
-          <strong>🔑 Conta Google reconhecida:</strong> preenchemos seu nome e e-mail. Defina uma senha local, informe sua cidade/veículo e conclua o cadastro para liberar o envio da CNH+EAR e CRLV-e.
+          <strong>🔑 Conta Google reconhecida:</strong> preenchemos seu nome e e-mail. Crie uma senha de acesso, informe sua cidade e conclua o cadastro para enviar a CNH+EAR e o CRLV-e.
         </div>
         <div id="kycInfoBanner" class="hidden" style="margin-bottom:14px;padding:12px 14px;border-radius:12px;border:1px solid var(--accent);background:var(--accent-soft);font-size:0.86rem;">
-          <strong>🛡️ Verificação Obrigatória (CNH + EAR e CRLV-e):</strong> após criar sua conta, você enviará no seu painel <strong>2 documentos obrigatórios</strong>: o PDF oficial da <strong>CNH Digital (CDT) com EAR</strong> e o <strong>CRLV-e (licenciamento do veículo)</strong>. Seu perfil só fica visível após conferência de ambos — e os arquivos são apagados do disco imediatamente após a revisão (LGPD).
+          <strong>🛡️ Verificação rápida (CNH Digital + CRLV-e):</strong> logo após criar sua conta, você envia os 2 PDFs do app <strong>CNH do Brasil (CDT)</strong> — preenchemos carro, placa e validade automaticamente e apagamos os arquivos logo após a conferência (LGPD).
         </div>
 
         <div id="inviteCodeWrap" class="hidden" style="margin-bottom:12px;">
@@ -158,9 +196,9 @@
           </div>
         </div>
 
-        <h2>1. Sua Conta Privada</h2>
-        <label for="displayName">Nome comercial / fantasia (visível para passageiros)</label>
-        <input id="displayName" required minlength="2" maxlength="80" placeholder="Ex.: Motorista Alpha SP" />
+        <h2>1. Seus Dados de Acesso</h2>
+        <label for="displayName">Como você quer aparecer para os passageiros</label>
+        <input id="displayName" required minlength="2" maxlength="80" placeholder="Ex.: Carlos Eduardo · Executivo SP" />
 
         <div class="grid-2">
           <div>
@@ -168,15 +206,15 @@
             <input id="email" type="email" required autocomplete="email" placeholder="motorista@example.com" />
           </div>
           <div>
-            <label for="password">Senha (mínimo 8 caracteres)</label>
+            <label for="password">Crie uma senha (mínimo 8 caracteres)</label>
             <input id="password" type="password" required minlength="8" autocomplete="new-password" placeholder="••••••••" />
           </div>
         </div>
 
-        <h2 style="margin-top:22px;">2. Cidade / Região Base (Endereço, CEP, lat/lng ou link Google Maps)</h2>
-        <label for="baseQuery">Digite sua cidade, endereço, CEP, lat/lng ou cole um link do Google Maps</label>
+        <h2 style="margin-top:22px;">2. Sua Cidade / Região Base</h2>
+        <label for="baseQuery">Digite sua cidade, bairro ou CEP (ou toque em Meu GPS)</label>
         <div class="search-row">
-          <input id="baseQuery" placeholder="Ex.: Avenida Paulista, São Paulo, SP · ou -23.5614, -46.6559" />
+          <input id="baseQuery" placeholder="Ex.: São Paulo, SP · ou Avenida Paulista" />
           <button type="button" class="inline-btn" id="baseGpsBtn" style="background:var(--green-strong);border-color:var(--green);color:#fff;">📍 Meu GPS</button>
           <button type="button" class="secondary inline-btn" id="searchBaseBtn">Buscar</button>
           <button type="button" class="secondary inline-btn" id="openBaseMapsBtn" title="Abrir busca no Google Maps">Maps ↗</button>
@@ -184,7 +222,7 @@
         <div id="baseSuggestions" class="suggestions"></div>
         <div id="baseResolved" class="muted" style="margin-top:6px;"></div>
 
-        <div class="grid-3">
+        <div class="grid-2">
           <div>
             <label for="city">Cidade</label>
             <input id="city" required placeholder="São Paulo" />
@@ -193,109 +231,125 @@
             <label for="state">UF (2 letras)</label>
             <input id="state" required maxlength="2" minlength="2" placeholder="SP" style="text-transform:uppercase;" />
           </div>
-          <div>
-            <label for="vehicleClass">Categoria</label>
-            <select id="vehicleClass">
-              <option value="sedan">Sedan</option>
-              <option value="suv">SUV</option>
-              <option value="executive">Executivo</option>
-              <option value="van">Van</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="grid-2" style="margin-top:8px;">
-          <div>
-            <label for="vehicleModel">Modelo do veículo (opcional)</label>
-            <input id="vehicleModel" list="cadastroVehicleDatalist" maxlength="60" placeholder="Ex.: Toyota Corolla, Chevrolet Onix Plus..." />
-            <datalist id="cadastroVehicleDatalist"></datalist>
-          </div>
-          <div>
-            <label for="vehicleYear">Ano do veículo (opcional)</label>
-            <input id="vehicleYear" type="number" min="1980" max="2035" placeholder="Ex.: 2023" />
-          </div>
-        </div>
-        <div class="grid-2" style="margin-top:8px;">
-          <div>
-            <label for="vehicleColor">Cor (opcional)</label>
-            <input id="vehicleColor" maxlength="30" placeholder="Ex.: Prata" />
-          </div>
-          <div>
-            <label for="vehiclePlate">Placa (privada · só pós-confirmação)</label>
-            <input id="vehiclePlate" maxlength="10" placeholder="Ex.: ABC1D23" style="text-transform:uppercase;" />
-          </div>
-        </div>
-        <div class="muted" style="margin-top:4px;font-size:0.8rem;">
-          Privacidade LGPD: a placa fica cifrada no servidor e <strong>nunca</strong> aparece no diretório público — só é mostrada ao passageiro depois que a corrida for confirmada, para identificar seu carro no embarque.
         </div>
 
         <input id="baseLat" type="hidden" />
         <input id="baseLng" type="hidden" />
 
-        <h2 style="margin-top:22px;">3. Suas Regras Econômicas (100% para você)</h2>
-        <div class="grid-2">
-          <div>
-            <label for="pricePerKm">Preço por km (R$)</label>
-            <input id="pricePerKm" type="number" step="0.01" min="0.50" value="3.50" required />
-          </div>
-          <div>
-            <label for="minFare">Tarifa mínima (R$)</label>
-            <input id="minFare" type="number" step="0.01" min="5.00" value="30.00" required />
-          </div>
-          <div>
-            <label for="operatingCost">Custo operacional/km (R$)</label>
-            <input id="operatingCost" type="number" step="0.01" min="0.00" value="1.10" required />
-          </div>
-          <div>
-            <label for="minNetPerKm">Lucro líquido mínimo/km (R$)</label>
-            <input id="minNetPerKm" type="number" step="0.01" min="0.10" value="1.90" required />
-          </div>
+        <div style="margin-top:14px;">
+          <label class="check-row">
+            <input id="hasEar" type="checkbox" required />
+            <span>Declaro possuir CNH com observação EAR (Exerce Atividade Remunerada)</span>
+          </label>
+          <label class="check-row">
+            <input id="acceptTerms" type="checkbox" required />
+            <span>Li e concordo com os <a href="/termos" target="_blank" rel="noopener">Termos de Uso</a> e a <a href="/privacidade" target="_blank" rel="noopener">Política de Privacidade (LGPD)</a> do OpenRide.</span>
+          </label>
         </div>
 
-        <div class="margin-preview" id="netMarginPreview">
-          <span><strong>Margem líquida estimada por km:</strong> <span class="tabular" id="marginPerKmVal" style="color:var(--green);font-weight:800;">R$ 2,40/km</span></span>
-          <span class="pill" style="font-size:0.72rem;">Taxa plataforma: R$ 0,00</span>
-        </div>
+        <details id="optionalSetupDetails" style="margin:18px 0 14px;padding:12px 14px;border:1px solid var(--border);border-radius:12px;background:var(--bg-subtle);">
+          <summary style="cursor:pointer;font-weight:700;font-size:0.92rem;color:var(--text);">
+            ⚙️ Personalizar carro, tarifas e Pix agora (opcional — já vem configurado)
+          </summary>
+          <p class="muted" style="margin:8px 0 12px;font-size:0.82rem;">
+            Você pode pular esta parte agora e editar tudo no seu painel. Já deixamos valores padrão (R$ 3,50/km · mínima R$ 30,00) — e ao enviar o PDF do CRLV-e no painel, modelo, ano, cor e placa são preenchidos automaticamente.
+          </p>
 
-        <h2 style="margin-top:22px;">4. Recebimento Pix Direto (Privado · Opcional)</h2>
-        <label for="pixKey">Chave Pix (opcional, máx. 77 caracteres — NUNCA exibida no diretório nem no AgentCard)</label>
-        <input id="pixKey" maxlength="77" placeholder="Chave aleatória EVP, e-mail ou telefone (pode configurar depois)" />
-        <div class="muted" style="margin-top:4px;font-size:0.82rem;">
-          Usada somente para gerar o código <strong>Pix Copia e Cola</strong> oficial do Banco Central quando uma corrida for confirmada.
-        </div>
+          <h3 style="margin-top:10px;font-size:1rem;">Seu Veículo</h3>
+          <div class="grid-3">
+            <div>
+              <label for="vehicleClass">Categoria</label>
+              <select id="vehicleClass">
+                <option value="sedan">Sedan</option>
+                <option value="suv">SUV</option>
+                <option value="executive">Executivo</option>
+                <option value="van">Van</option>
+              </select>
+            </div>
+            <div>
+              <label for="vehicleModel">Modelo (opcional)</label>
+              <input id="vehicleModel" list="cadastroVehicleDatalist" maxlength="60" placeholder="Ex.: Toyota Corolla" />
+              <datalist id="cadastroVehicleDatalist"></datalist>
+            </div>
+            <div>
+              <label for="vehicleYear">Ano (opcional)</label>
+              <input id="vehicleYear" type="number" min="1980" max="2035" placeholder="Ex.: 2023" />
+            </div>
+          </div>
+          <div class="grid-2" style="margin-top:8px;">
+            <div>
+              <label for="vehicleColor">Cor (opcional)</label>
+              <input id="vehicleColor" maxlength="30" placeholder="Ex.: Prata" />
+            </div>
+            <div>
+              <label for="vehiclePlate">Placa (privada · só pós-confirmação)</label>
+              <input id="vehiclePlate" maxlength="10" placeholder="Ex.: ABC1D23" style="text-transform:uppercase;" />
+            </div>
+          </div>
+          <div class="muted" style="margin-top:4px;font-size:0.8rem;">
+            Privacidade LGPD: a placa fica protegida no servidor e <strong>nunca</strong> aparece na lista pública — só é mostrada ao passageiro depois que a corrida é confirmada.
+          </div>
 
-        <label class="check-row">
-          <input id="hasEar" type="checkbox" required />
-          <span>Declaro possuir CNH com observação EAR (Exerce Atividade Remunerada)</span>
-        </label>
-        <label class="check-row">
-          <input id="hasAppInsurance" type="checkbox" />
-          <span>Declaro possuir Seguro APP ativo para passageiros</span>
-        </label>
-        <label class="check-row">
-          <input id="emailAlertsEnabled" type="checkbox" checked />
-          <span>Receber alertas automáticos de viagens avulsas e confirmações no meu e-mail (gratuito · sem risco de bloqueio)</span>
-        </label>
-        <label class="check-row">
-          <input id="acceptTerms" type="checkbox" required />
-          <span>Li e concordo com os <a href="/termos" target="_blank" rel="noopener">Termos de Uso</a> e a <a href="/privacidade" target="_blank" rel="noopener">Política de Privacidade (LGPD)</a> do OpenRide.</span>
-        </label>
-        <label class="check-row">
-          <input id="rememberMe" type="checkbox" checked />
-          <span>Manter conectado neste dispositivo por 30 dias (Cookie HttpOnly)</span>
-        </label>
+          <h3 style="margin-top:18px;font-size:1rem;">Suas Tarifas (100% para você)</h3>
+          <div class="grid-2">
+            <div>
+              <label for="pricePerKm">Preço por km (R$)</label>
+              <input id="pricePerKm" type="number" step="0.01" min="0.50" value="3.50" required />
+            </div>
+            <div>
+              <label for="minFare">Tarifa mínima (R$)</label>
+              <input id="minFare" type="number" step="0.01" min="5.00" value="30.00" required />
+            </div>
+            <div>
+              <label for="operatingCost">Custo operacional/km (R$)</label>
+              <input id="operatingCost" type="number" step="0.01" min="0.00" value="1.10" required />
+            </div>
+            <div>
+              <label for="minNetPerKm">Lucro líquido mínimo/km (R$)</label>
+              <input id="minNetPerKm" type="number" step="0.01" min="0.10" value="1.90" required />
+            </div>
+          </div>
 
-        <button type="submit" class="green" id="submitBtn">Criar Minha Conta &amp; Ativar Agente A2A →</button>
+          <div class="margin-preview" id="netMarginPreview">
+            <span><strong>Margem líquida estimada por km:</strong> <span class="tabular" id="marginPerKmVal" style="color:var(--green);font-weight:800;">R$ 2,40/km</span></span>
+            <span class="pill" style="font-size:0.72rem;">Taxa plataforma: R$ 0,00</span>
+          </div>
+
+          <h3 style="margin-top:18px;font-size:1rem;">Recebimento Pix Direto (Opcional)</h3>
+          <label for="pixKey">Chave Pix (máx. 77 caracteres — nunca exibida na página pública)</label>
+          <input id="pixKey" maxlength="77" placeholder="Chave aleatória, e-mail ou celular (pode configurar depois)" />
+          <div class="muted" style="margin-top:4px;font-size:0.82rem;">
+            Usada somente para gerar o código <strong>Pix Copia e Cola</strong> oficial do Banco Central quando uma corrida for confirmada.
+          </div>
+
+          <div style="margin-top:10px;">
+            <label class="check-row">
+              <input id="hasAppInsurance" type="checkbox" />
+              <span>Declaro possuir Seguro APP ativo para passageiros</span>
+            </label>
+            <label class="check-row">
+              <input id="emailAlertsEnabled" type="checkbox" checked />
+              <span>Receber alertas de pedidos de corrida e confirmações no meu e-mail (grátis)</span>
+            </label>
+            <label class="check-row">
+              <input id="rememberMe" type="checkbox" checked />
+              <span>Manter minha conta conectada neste aparelho por 30 dias</span>
+            </label>
+          </div>
+        </details>
+
+        <button type="submit" class="green" id="submitBtn">Criar Minha Conta Grátis →</button>
         <div id="formMsg" class="muted" style="margin-top:10px;"></div>
       </form>
     </main>
 
     <footer class="or-footer">
       <div class="or-footer-inner">
-        <div><strong style="color:var(--text);">OpenRide Protocol</strong> · Licença Apache-2.0 · Taxa 0%</div>
+        <div><strong style="color:var(--text);">OpenRide</strong> · Taxa 0% · Código Aberto (Apache-2.0)</div>
         <div class="or-footer-links">
           <a href="/book">Agendar Corrida</a>
-          <a href="/map">Mapa Vivo</a>
+          <a href="/map">Mapa ao Vivo</a>
+          <a href="/protocolo">Para Desenvolvedores</a>
           <a href="/termos">Termos de Uso</a>
           <a href="/privacidade">Privacidade &amp; LGPD</a>
         </div>
@@ -431,7 +485,7 @@
         const msg = document.getElementById("formMsg");
         const submitBtn = document.getElementById("submitBtn");
         msg.className = "muted";
-        msg.textContent = "Preparando seu agente A2A...";
+        msg.textContent = "Criando sua conta de motorista...";
         submitBtn.disabled = true;
 
         try {
@@ -500,8 +554,8 @@
           msg.className = "ok";
           msg.textContent =
             data.verificationStatus === "PENDING_DOCUMENTS"
-              ? `Conta criada (${data.driver.driverId})! Redirecionando ao seu painel para enviar a CNH Digital com EAR e o CRLV-e do veículo...`
-              : `Conta criada! Agente ${data.driver.driverId} publicado no Diretório Federado A2A. Redirecionando para o seu painel...`;
+              ? `Conta criada! Redirecionando ao seu painel para enviar a CNH Digital com EAR e o CRLV-e do veículo...`
+              : `Conta criada! Redirecionando para o seu painel...`;
           if (window.openrideToast) window.openrideToast("Conta de motorista criada com sucesso!", "success");
           setTimeout(() => {
             window.location.href = "/meu-painel";
@@ -522,6 +576,9 @@
           if (cfg.termsVersion) resolvedTermsVersion = cfg.termsVersion;
           if (cfg.requireKyc) {
             document.getElementById("kycInfoBanner").classList.remove("hidden");
+          }
+          if (cfg.googleOAuthEnabled) {
+            document.getElementById("cadastroGoogleWrap")?.classList.remove("hidden");
           }
           if (cfg.inviteCodeRequired) {
             document.getElementById("inviteCodeWrap").classList.remove("hidden");
