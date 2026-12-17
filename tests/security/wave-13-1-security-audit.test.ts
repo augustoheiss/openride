@@ -807,13 +807,17 @@ describe("Wave 13.1 — Security Audit Regression Suite (Waves 10–13 Hardening
     const swRes = await fetch(`${gw.url}/sw.js`);
     expect(swRes.headers.get("cache-control")).toContain("no-cache");
     const swText = await swRes.text();
-    expect(swText).toContain("openride-shell-v0.14.0");
+    expect(swText).toContain("openride-shell-v0.15.0");
     expect(swText).toContain("sanitizeSwPath");
 
     const centralRes = await fetch(`${gw.url}/central`);
     const centralHtml = await centralRes.text();
-    expect(centralHtml).toContain("sanitizeSafeUrl");
+    expect(centralHtml).toContain('src="/assets/pages/central.js"');
     expect(centralHtml).not.toContain("onclick=");
+    const centralJsRes = await fetch(`${gw.url}/assets/pages/central.js`);
+    expect(centralJsRes.status).toBe(200);
+    const centralJs = await centralJsRes.text();
+    expect(centralJs).toContain("sanitizeSafeUrl");
 
     const deployYml = fs.readFileSync(
       path.resolve(process.cwd(), ".github", "workflows", "deploy.yml"),

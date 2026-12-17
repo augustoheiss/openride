@@ -41,11 +41,18 @@ export interface A2AActionResult {
 
 export interface PassengerAgentClientOptions extends SafeUrlOptions {
   timeoutMs?: number;
+  /** Optional trusted internal headers attached ONLY for matching allowedOrigins (never sent to external peers) */
+  getTrustedHeadersForOrigin?: (origin: string) => Record<string, string> | undefined;
+}
+
+function ensureTrailingSlash(url: string): string {
+  return `${url.replace(/\/+$/, "")}/`;
 }
 
 export class PassengerAgentClient {
   private readonly timeoutMs: number;
   private readonly securityOptions: SafeUrlOptions;
+  private readonly getTrustedHeadersForOrigin?: (origin: string) => Record<string, string> | undefined;
 
   constructor(options: PassengerAgentClientOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? 10_000;
@@ -53,6 +60,7 @@ export class PassengerAgentClient {
       allowLoopback: options.allowLoopback ?? true,
       allowedOrigins: options.allowedOrigins,
     };
+    this.getTrustedHeadersForOrigin = options.getTrustedHeadersForOrigin;
   }
 
   private createScopedClientDeps(expectedOrigin: string): {
@@ -60,11 +68,21 @@ export class PassengerAgentClient {
     factory: ClientFactory;
   } {
     // Pin IP + enforce same origin across /.well-known/agent-card.json and supportedInterfaces[0].url
-    const safeFetch = createPinnedSafeFetch({
+    const basePinnedFetch = createPinnedSafeFetch({
       ...this.securityOptions,
       timeoutMs: this.timeoutMs,
       requiredOrigin: expectedOrigin,
     });
+    const extraHeaders = this.getTrustedHeadersForOrigin?.(expectedOrigin);
+    const safeFetch: typeof fetch = extraHeaders
+      ? (input, init) => {
+          const merged = new Headers(init?.headers);
+          for (const [k, v] of Object.entries(extraHeaders)) {
+            if (!merged.has(k)) merged.set(k, v);
+          }
+          return basePinnedFetch(input, { ...init, headers: merged });
+        }
+      : basePinnedFetch;
     const cardResolver = new DefaultAgentCardResolver({ fetchImpl: safeFetch });
     const factory = new ClientFactory(
       ClientFactoryOptions.createFrom(ClientFactoryOptions.default, {
@@ -78,7 +96,7 @@ export class PassengerAgentClient {
   async discoverDriver(driverBaseUrl: string): Promise<DiscoveredDriver> {
     const safeUrl = await assertSafeAgentUrlWithDns(driverBaseUrl, this.securityOptions);
     const { cardResolver } = this.createScopedClientDeps(safeUrl.origin);
-    const agentCard = await cardResolver.resolve(safeUrl.toString());
+    const agentCard = await cardResolver.resolve(ensureTrailingSlash(safeUrl.toString()));
     const interfaces = Array.isArray(agentCard.supportedInterfaces)
       ? agentCard.supportedInterfaces
       : [];
@@ -103,7 +121,7 @@ export class PassengerAgentClient {
   ): Promise<A2AActionResult> {
     const safeUrl = await assertSafeAgentUrlWithDns(driverBaseUrl, this.securityOptions);
     const { factory } = this.createScopedClientDeps(safeUrl.origin);
-    const client = await factory.createFromUrl(safeUrl.toString());
+    const client = await factory.createFromUrl(ensureTrailingSlash(safeUrl.toString()));
     const raw = await client.sendMessage({
       tenant: "",
       message: createOpenRideMessage({
@@ -178,7 +196,7 @@ export class PassengerAgentClient {
   ): Promise<{ raw: Task | Message }> {
     const safeUrl = await assertSafeAgentUrlWithDns(driverBaseUrl, this.securityOptions);
     const { factory } = this.createScopedClientDeps(safeUrl.origin);
-    const client = await factory.createFromUrl(safeUrl.toString());
+    const client = await factory.createFromUrl(ensureTrailingSlash(safeUrl.toString()));
     const raw = await client.sendMessage({
       tenant: "",
       message: createOpenRideMessage({

@@ -1,0 +1,458 @@
+import express from "express";
+import { formatPassengerEmailVerificationEmail, formatPasswordResetEmail, normalizeEmailAddress } from "../email-alerts.js";
+import { CURRENT_TERMS_VERSION, buildClearPassengerSessionCookieHeader, buildPassengerSessionCookieHeader } from "../driver-auth.js";
+import crypto from "node:crypto";
+import { getClientIp } from "../gateway-helpers.js";
+import { type GatewayRouteContext } from "./gateway-context.js";
+
+export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Router {
+  const router = express.Router();
+  const {
+    auth,
+    emailAlertNotifier,
+    forgotIpRateLimiter,
+    forgotPasswordRateLimiter,
+    getPublicBaseUrl,
+    googleOAuth,
+    legalOperatorName,
+    liveNotifications,
+    nowFn,
+    openRideBoard,
+    passengerAuthRateLimiter,
+    paxLoginIpRateLimiter,
+    recommendations,
+    requirePassengerAuth,
+    resolveSessionPassenger,
+    rideChat,
+  } = ctx;
+
+  router.post("/api/passenger/auth/register", async (req, res) => {
+      const rateKey = `paxreg:${getClientIp(req)}`;
+      const rate = passengerAuthRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas de cadastro. Aguarde ${rate.retryAfterSeconds}s.`,
+        });
+      }
+      passengerAuthRateLimiter.recordFailure(rateKey);
+
+      if (req.body?.termsAccepted !== true) {
+        return res.status(400).json({
+          code: "TERMS_NOT_ACCEPTED",
+          error: "É obrigatório concordar com os Termos de Uso e Privacidade para criar sua conta.",
+        });
+      }
+
+      const email = normalizeEmailAddress(String(req.body?.email ?? ""));
+      if (!email) {
+        return res.status(400).json({ error: "Informe um endereço de e-mail válido." });
+      }
+      const password = String(req.body?.password ?? "");
+      const displayName = String(req.body?.displayName ?? "").trim();
+      const nowMs = nowFn().getTime();
+      const created = auth.createPassengerAccount(
+        {
+          email,
+          password,
+          displayName,
+          termsVersion: CURRENT_TERMS_VERSION,
+          termsAcceptedAtIso: new Date(nowMs).toISOString(),
+          autoVerify: false,
+        },
+        nowMs,
+      );
+      if (!created.ok) {
+        return res.status(created.status).json({ error: created.error });
+      }
+
+      const emailDeliveryConfigured = emailAlertNotifier.providerName !== "disabled";
+      const verifyUrl = `${getPublicBaseUrl(req)}/api/passenger/auth/verify-email?token=${encodeURIComponent(created.verificationToken)}`;
+      if (emailDeliveryConfigured) {
+        const mail = formatPassengerEmailVerificationEmail({
+          displayName: created.passenger.displayName,
+          verifyUrl,
+        });
+        void emailAlertNotifier
+          .sendEmailAlert({
+            toEmail: created.passenger.email,
+            subject: mail.subject,
+            text: mail.text,
+            html: mail.html,
+            priority: "critical",
+          })
+          .catch(() => {});
+      }
+
+      return res.status(201).json({
+        ok: true,
+        passenger: created.passenger,
+        emailVerificationRequired: true,
+        emailDeliveryConfigured,
+        message: emailDeliveryConfigured
+          ? "Conta criada! Enviamos um link de confirmação para o seu e-mail. Confirme para entrar e solicitar viagens."
+          : "Conta criada! O servidor de e-mail ainda não está configurado para envio automático.",
+      });
+    });
+
+  const handlePassengerEmailVerify = (
+      rawToken: string,
+      req: express.Request,
+      res: express.Response,
+      redirectOnSuccess: boolean,
+    ) => {
+      const nowMs = nowFn().getTime();
+      const result = auth.verifyPassengerEmailToken(rawToken, nowMs);
+      if (!result.ok) {
+        if (redirectOnSuccess && !req.headers.accept?.includes("application/json")) {
+          return res.status(400).send(`Erro na confirmação de e-mail: ${result.error}`);
+        }
+        return res.status(400).json({ error: result.error });
+      }
+      const session = auth.createPassengerSession(result.passenger.passengerId, true, nowMs);
+      const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+      res.setHeader(
+        "Set-Cookie",
+        buildPassengerSessionCookieHeader(session.rawToken, session.maxAgeSeconds, isHttps),
+      );
+      if (redirectOnSuccess && !req.headers.accept?.includes("application/json")) {
+        return res.redirect(302, "/book?emailVerified=1");
+      }
+      return res.json({
+        ok: true,
+        passenger: result.passenger,
+        requestedRidesCount: openRideBoard.countRequestsByPassenger(result.passenger.passengerId),
+      });
+    };
+
+  router.get("/api/passenger/auth/verify-email", (req, res) => {
+      const rateKey = `paxverify:${getClientIp(req)}`;
+      const rate = passengerAuthRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).send("Muitas tentativas de confirmação. Tente novamente mais tarde.");
+      }
+      passengerAuthRateLimiter.recordFailure(rateKey);
+      const token = String(req.query.token ?? "").trim();
+      return handlePassengerEmailVerify(token, req, res, true);
+    });
+
+  router.post("/api/passenger/auth/verify-email", (req, res) => {
+      const rateKey = `paxverify:${getClientIp(req)}`;
+      const rate = passengerAuthRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas de confirmação. Aguarde ${rate.retryAfterSeconds}s.`,
+        });
+      }
+      passengerAuthRateLimiter.recordFailure(rateKey);
+      const token = String(req.body?.token ?? "").trim();
+      return handlePassengerEmailVerify(token, req, res, false);
+    });
+
+  router.post("/api/passenger/auth/login", (req, res) => {
+      const email = String(req.body?.email ?? "");
+      const password = String(req.body?.password ?? "");
+      const rememberMe = req.body?.rememberMe !== false;
+      const ip = getClientIp(req);
+      const ipKey = `paxloginip:${ip}`;
+      const ipRate = paxLoginIpRateLimiter.check(ipKey);
+      if (!ipRate.allowed) {
+        res.setHeader("Retry-After", String(ipRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas de login deste endereço. Aguarde ${Math.ceil(ipRate.retryAfterSeconds / 60)} min.`,
+        });
+      }
+      const rateKey = `paxlogin:${ip}:${email.trim().toLowerCase()}`;
+      const rate = passengerAuthRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas inválidas. Aguarde ${Math.ceil(rate.retryAfterSeconds / 60)} min.`,
+        });
+      }
+
+      if (password.length > 128) {
+        passengerAuthRateLimiter.recordFailure(rateKey);
+        paxLoginIpRateLimiter.recordFailure(ipKey);
+        return res.status(401).json({ error: "E-mail ou senha inválidos." });
+      }
+
+      const pax = auth.authenticatePassenger(email, password);
+      if (!pax) {
+        passengerAuthRateLimiter.recordFailure(rateKey);
+        paxLoginIpRateLimiter.recordFailure(ipKey);
+        return res.status(401).json({ error: "E-mail ou senha inválidos." });
+      }
+      if (!pax.emailVerified) {
+        return res.status(403).json({
+          code: "EMAIL_NOT_VERIFIED",
+          error: "Seu e-mail ainda não foi confirmado. Clique no link enviado para a sua caixa de entrada.",
+        });
+      }
+
+      passengerAuthRateLimiter.reset(rateKey);
+      const session = auth.createPassengerSession(pax.passengerId, rememberMe, nowFn().getTime());
+      const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+      res.setHeader(
+        "Set-Cookie",
+        buildPassengerSessionCookieHeader(session.rawToken, session.maxAgeSeconds, isHttps),
+      );
+      return res.json({
+        ok: true,
+        passenger: pax,
+        requestedRidesCount: openRideBoard.countRequestsByPassenger(pax.passengerId),
+      });
+    });
+
+  router.post("/api/passenger/auth/resend-verification", async (req, res) => {
+      const ip = getClientIp(req);
+      const rawEmail = String(req.body?.email ?? "").trim();
+      const normEmail = normalizeEmailAddress(rawEmail);
+      const ipRate = forgotIpRateLimiter.check(`paxresendip:${ip}`);
+      if (!ipRate.allowed) {
+        res.setHeader("Retry-After", String(ipRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas solicitações de reenvio. Aguarde ${Math.ceil(ipRate.retryAfterSeconds / 60)} min.`,
+        });
+      }
+      forgotIpRateLimiter.recordFailure(`paxresendip:${ip}`);
+
+      const rateKey = `paxresend:${ip}:${normEmail ?? "invalid"}`;
+      const rate = forgotPasswordRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Aguarde ${Math.ceil(rate.retryAfterSeconds / 60)} min antes de reenviar o link.`,
+        });
+      }
+      forgotPasswordRateLimiter.recordFailure(rateKey);
+
+      if (!normEmail) {
+        return res.status(400).json({ error: "Informe um e-mail válido." });
+      }
+      const emailDeliveryConfigured = emailAlertNotifier.providerName !== "disabled";
+      const reissued = auth.reissuePassengerEmailVerificationToken(normEmail, nowFn().getTime());
+      if (reissued.ok && emailDeliveryConfigured) {
+        const verifyUrl = `${getPublicBaseUrl(req)}/api/passenger/auth/verify-email?token=${encodeURIComponent(reissued.verificationToken)}`;
+        const mail = formatPassengerEmailVerificationEmail({
+          displayName: reissued.passenger.displayName,
+          verifyUrl,
+        });
+        void emailAlertNotifier
+          .sendEmailAlert({
+            toEmail: reissued.passenger.email,
+            subject: mail.subject,
+            text: mail.text,
+            html: mail.html,
+            priority: "critical",
+          })
+          .catch(() => {});
+      }
+      return res.json({
+        ok: true,
+        emailDeliveryConfigured,
+        message: emailDeliveryConfigured
+          ? "Se existir uma conta pendente de confirmação com este e-mail, reenviamos um novo link agora."
+          : "O envio automático de e-mail não está configurado neste servidor no momento.",
+      });
+    });
+
+  router.post("/api/passenger/auth/forgot-password", async (req, res) => {
+      const ip = getClientIp(req);
+      const rawEmail = String(req.body?.email ?? "").trim();
+      const normEmail = normalizeEmailAddress(rawEmail);
+      const ipRate = forgotIpRateLimiter.check(`paxforgotip:${ip}`);
+      if (!ipRate.allowed) {
+        res.setHeader("Retry-After", String(ipRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas solicitações de redefinição. Aguarde ${Math.ceil(ipRate.retryAfterSeconds / 60)} min.`,
+        });
+      }
+      forgotIpRateLimiter.recordFailure(`paxforgotip:${ip}`);
+
+      const rateKey = `paxforgot:${ip}:${normEmail ?? "invalid"}`;
+      const rate = forgotPasswordRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas solicitações de redefinição. Aguarde ${Math.ceil(rate.retryAfterSeconds / 60)} min.`,
+        });
+      }
+      forgotPasswordRateLimiter.recordFailure(rateKey);
+
+      if (!normEmail) {
+        return res.status(400).json({ error: "Informe um e-mail válido." });
+      }
+      const emailDeliveryConfigured = emailAlertNotifier.providerName !== "disabled";
+      const resetData = auth.createPassengerPasswordResetToken(normEmail, 30, nowFn().getTime());
+      if (resetData && emailDeliveryConfigured) {
+        const resetUrl = `${getPublicBaseUrl(req)}/book?paxResetToken=${encodeURIComponent(resetData.rawToken)}`;
+        const mail = formatPasswordResetEmail({
+          displayName: resetData.displayName,
+          resetUrl,
+          expiresMinutes: 30,
+        });
+        void emailAlertNotifier
+          .sendEmailAlert({
+            toEmail: resetData.email,
+            subject: mail.subject,
+            text: mail.text,
+            html: mail.html,
+            priority: "critical",
+          })
+          .catch(() => {});
+      }
+      return res.json({
+        ok: true,
+        emailDeliveryConfigured,
+        message: emailDeliveryConfigured
+          ? "Se existir uma conta de passageiro com este e-mail, enviamos um link para criar uma nova senha."
+          : "O envio automático de e-mail não está configurado neste servidor no momento.",
+      });
+    });
+
+  router.post("/api/passenger/auth/reset-password", (req, res) => {
+      const rateKey = `paxreset:${getClientIp(req)}`;
+      const rate = forgotPasswordRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas de redefinição. Aguarde ${Math.ceil(rate.retryAfterSeconds / 60)} min.`,
+        });
+      }
+      const token = String(req.body?.token ?? "").trim();
+      const newPassword = String(req.body?.newPassword ?? "");
+      const consumed = auth.consumePassengerPasswordResetToken(token, newPassword, nowFn().getTime());
+      if (!consumed.ok) {
+        forgotPasswordRateLimiter.recordFailure(rateKey);
+        return res.status(400).json({ error: consumed.error });
+      }
+      forgotPasswordRateLimiter.reset(rateKey);
+      return res.json({
+        ok: true,
+        message: "Senha da conta de passageiro atualizada! Agora você já pode entrar com a nova senha.",
+      });
+    });
+
+  router.post("/api/passenger/auth/logout", (req, res) => {
+      auth.revokePassengerSessionFromCookieHeader(req.headers.cookie);
+      res.setHeader("Set-Cookie", buildClearPassengerSessionCookieHeader());
+      return res.json({ ok: true });
+    });
+
+  router.get("/api/passenger/auth/me", (req, res) => {
+      const pax = resolveSessionPassenger(req);
+      if (!pax) {
+        return res.json({
+          authenticated: false,
+          requirePassengerAuth,
+          googleOAuthEnabled: Boolean(googleOAuth),
+        });
+      }
+      return res.json({
+        authenticated: true,
+        requirePassengerAuth,
+        googleOAuthEnabled: Boolean(googleOAuth),
+        passenger: pax,
+        requestedRidesCount: openRideBoard.countRequestsByPassenger(pax.passengerId),
+      });
+    });
+
+  router.get("/api/passenger/privacy/export", (req, res) => {
+      const pax = resolveSessionPassenger(req);
+      if (!pax) {
+        return res.status(401).json({ error: "Faça login como passageiro para exportar seus dados." });
+      }
+      res.setHeader("Cache-Control", "no-store");
+      const payload = {
+        exportedAtIso: nowFn().toISOString(),
+        termsVersion: CURRENT_TERMS_VERSION,
+        legalOperatorName,
+        account: auth.getPassengerPrivacyRecord(pax.passengerId) ?? null,
+        openRideRequests: openRideBoard.listRequestsByPassenger(pax.passengerId),
+        chatMessages: rideChat.listByPassenger(pax.passengerId),
+        recommendations: recommendations.listByPassengerForExport(pax.passengerId),
+      };
+      if (req.query.download === "1") {
+        res.setHeader(
+          "Content-Disposition",
+          `attachment; filename="openride-lgpd-passenger-${pax.passengerId}.json"`,
+        );
+      }
+      return res.json(payload);
+    });
+
+  router.delete("/api/passenger/account", (req, res) => {
+      const pax = resolveSessionPassenger(req);
+      if (!pax) {
+        return res.status(401).json({ error: "Faça login como passageiro para excluir sua conta." });
+      }
+      const rateKey = `paxdel:${pax.passengerId}`;
+      const rate = passengerAuthRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas inválidas. Aguarde ${rate.retryAfterSeconds}s.`,
+        });
+      }
+
+      const record = auth.getPassengerPrivacyRecord(pax.passengerId);
+      if (!record) {
+        return res.status(404).json({ error: "Conta de passageiro não encontrada." });
+      }
+      if (record.hasPasswordConfigured) {
+        const password = typeof req.body?.password === "string" ? req.body.password : "";
+        if (!auth.verifyPassengerPassword(pax.passengerId, password)) {
+          passengerAuthRateLimiter.recordFailure(rateKey);
+          return res.status(403).json({
+            error: "Senha incorreta. Confirme sua senha atual para excluir a conta de passageiro.",
+          });
+        }
+      } else {
+        const confirm = String(req.body?.confirmText ?? "").trim().toUpperCase();
+        if (confirm !== "EXCLUIR") {
+          passengerAuthRateLimiter.recordFailure(rateKey);
+          return res.status(400).json({
+            error: 'Para contas Google sem senha, envie confirmText: "EXCLUIR" para confirmar a exclusão.',
+          });
+        }
+      }
+      passengerAuthRateLimiter.reset(rateKey);
+
+      const nowIso = nowFn().toISOString();
+      const boardPurge = openRideBoard.purgePassengerData(pax.passengerId, nowIso);
+      let purgedPushSubs = 0;
+      for (const bk of boardPurge.relatedBookings) {
+        purgedPushSubs += liveNotifications.purgeByBooking(bk.driverId, bk.bookingId).deletedSubs;
+      }
+      const purgedChatMessages = rideChat.purgeByPassenger(pax.passengerId);
+      const purgedRecommendations = recommendations.purgeByPassenger(pax.passengerId);
+      auth.deletePassengerAccount(pax.passengerId);
+      const verifiedZeroAccount = !auth.getPassengerPrivacyRecord(pax.passengerId);
+
+      res.setHeader("Set-Cookie", buildClearPassengerSessionCookieHeader());
+      const erasureId = `lgpd_pax_${crypto.randomBytes(8).toString("hex")}`;
+      const subjectHash = crypto
+        .createHash("sha256")
+        .update(`erasure-pax:${pax.passengerId}`)
+        .digest("hex");
+
+      return res.json({
+        ok: true,
+        erasureReceipt: {
+          erasureId,
+          subjectHash,
+          purgedRequests: boardPurge.purgedRequests,
+          purgedChatMessages,
+          purgedRecommendations,
+          purgedPushSubs,
+          verifiedZeroAccount,
+          deletedAtIso: nowIso,
+        },
+      });
+    });
+
+  return router;
+}

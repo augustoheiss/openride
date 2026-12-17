@@ -1,0 +1,684 @@
+import { deriveBoardingCode, escapeHtml, formatCents, formatLocalPtBr, formatPayStatus, initDefaultBlockInputs, isUserEditingInside, normalizeSlugPreview, normalizeWaDigits, state } from "./state.js";
+import { applyCpkToPolicyGuard, createFinanceApiKey, deleteFinanceEntry, downloadWalletCsv, importWalletCsv, issueFinanceA2aToken, loadWalletConfigAndKeys, loadWalletSummary, onFinanceTypeChange, renderWalletPrivacyBanner, revokeFinanceApiKey, saveVehicleAndGoals, setWalletPeriod, submitFinanceEntry, submitManualShift, toggleFinanceCloudOptIn } from "./wallet.js";
+import { addTrustedPeer, beginTotp2faSetup, cancelTwoFaLogin, changeDriverPassword, confirmTotp2faSetup, deleteDriverAvatar, deleteMyDriverAccount, disableDriver2fa, enableEmail2fa, exportMyLgpdData, initAccountListeners, loadDashboard, loadDriverVehicleCatalogOnce, loadPeers, logout, removeTrustedPeer, renderAvatarAndPrivacy, renderGoogleLinkStatus, renderTwoFactorSection, renderWhatsAppAlertPrefs, revokeAllTrustedDevices, savePixKey, savePolicy, saveProfilePrivacy, saveVehicleInfo, saveWhatsAppAlertPrefs, sendEmailAlertTest, sendWhatsAppAlertTest, uploadDriverAvatar } from "./account.js";
+import { connectLiveAlerts, disableDriverWebPush, enableBrowserNotifications, enableDriverWebPush, initDriverGpsMap, initGpsPushListeners, openLiveCentralWindow, renderDriverPushButtonState, restorePersistedOnlineState, sendBasePositionOnline, sendDriverBookingNudge, toggleDriverLiveGps } from "./gps-push.js";
+import { renderKycCard, uploadKycDocument } from "./kyc.js";
+import { acceptOpenRequest, advanceOnRoute, blockWindow, cancelDriverBooking, closeDriverChat, completeBooking, declineDirectRequest, initRidesChatListeners, loadOpenRequests, openDriverChat, retryRefund, sendRealGps, submitDriverPassengerRecommendation, unblockWindow, updateRideStatus } from "./rides-chat.js";
+
+export function switchCockpitTab(tabName) {
+  const valid = ["operacao", "carteira", "rede", "conta"];
+  if (!valid.includes(tabName)) tabName = "operacao";
+  state.activeTab = tabName;
+  for (const t of valid) {
+    const panel = document.getElementById(`tab-${t}`);
+    if (panel) panel.classList.toggle("hidden", t !== tabName);
+  }
+  document.querySelectorAll("#cockpitTabs .or-tab-btn").forEach((btn) => {
+    const isAct = btn.dataset.tab === tabName;
+    btn.classList.toggle("active", isAct);
+    btn.setAttribute("aria-selected", isAct ? "true" : "false");
+  });
+  if (tabName === "operacao" && state.driverGpsMap) {
+    setTimeout(() => state.driverGpsMap && state.driverGpsMap.invalidateSize(), 60);
+  }
+  if (tabName === "carteira" && state.authMode === "cookie") {
+    loadWalletSummary();
+    loadWalletConfigAndKeys();
+  }
+}
+
+export function updatePublicSlugPreview() {
+  const input = document.getElementById("publicSlugInput");
+  const prev = document.getElementById("publicSlugPreviewLine");
+  if (!input || !prev) return;
+  const clean = normalizeSlugPreview(input.value);
+  const target = clean || state.activeDriverId || "seu-nome";
+  prev.innerHTML = `Prévia: <code>${escapeHtml(`${state.currentPublicOrigin}/book/${target}`)}</code>`;
+}
+
+export async function savePublicSlug(resetToDefault) {
+  const msg = document.getElementById("publicSlugMsg");
+  const input = document.getElementById("publicSlugInput");
+  const rawValue = resetToDefault ? "" : (input ? input.value.trim() : "");
+  msg.textContent = "Salvando link personalizado...";
+  try {
+    const res = await fetch("/api/me/public-link", {
+      method: "PUT",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ publicSlug: rawValue || null }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível salvar o link.")}</span>`;
+      return;
+    }
+    state.currentPublicSlug = data.publicSlug || "";
+    if (input) input.value = state.currentPublicSlug;
+    msg.innerHTML = `<span class="ok">Link atualizado para <code>${escapeHtml(data.publicBookingUrl)}</code>!</span>`;
+    if (window.openrideToast) window.openrideToast("Link público atualizado!", "success");
+    await loadDashboard();
+  } catch (err) {
+    msg.innerHTML = `<span class="err">${escapeHtml(err instanceof Error ? err.message : "Erro ao salvar link.")}</span>`;
+  }
+}
+
+export function copyDriverBookingLink() {
+  const href = document.getElementById("bookLink").href;
+  if (window.openrideCopyText) {
+    window.openrideCopyText(href, "Link permanente copiado!");
+  }
+}
+
+export function showLoggedOut(mode) {
+  state.gatewayMode = mode || "real";
+  state.walletLoadedOnce = false;
+  document.getElementById("authCard").classList.remove("hidden");
+  document.getElementById("driverHeaderCard").classList.add("hidden");
+  document.getElementById("cockpitTabs").classList.add("hidden");
+  for (const t of ["operacao", "carteira", "rede", "conta"]) {
+    document.getElementById(`tab-${t}`).classList.add("hidden");
+  }
+  document.getElementById("logoutBtn").classList.add("hidden");
+  // Security polish: wipe all form input values on logout!
+  [
+    "emailInput",
+    "passwordInput",
+    "pixKeyInput",
+    "pixApiTokenInput",
+    "deleteAccountPassword",
+    "emailAlertAddress",
+    "waAlertPhone",
+    "currentPasswordInput",
+    "newPasswordInput",
+    "confirmNewPasswordInput",
+    "meVehicleModel",
+    "meVehicleYear",
+    "meVehicleColor",
+    "meVehiclePlate",
+    "twofaCodeInput",
+    "twofaDisablePwInput",
+  ].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.value = "";
+  });
+  state.pendingTwoFaChallengeId = null;
+  const twofaForm = document.getElementById("twofaLoginForm");
+  const loginForm = document.getElementById("loginForm");
+  if (twofaForm) twofaForm.classList.add("hidden");
+  if (loginForm) loginForm.classList.remove("hidden");
+  document.getElementById("legacyDemoBox").classList.toggle("hidden", mode !== "demo");
+  if (state.driverEvtSource) {
+    state.driverEvtSource.close();
+    state.driverEvtSource = null;
+  }
+}
+
+export function showLoggedIn(data) {
+  state.gatewayMode = data.mode || "real";
+  state.activeDriverId = data.driverId;
+  state.currentPolicy = data.policy;
+  state.financeStorageMode = data.financeStorageMode === "cloud_opt_in" ? "cloud_opt_in" : "local_first";
+  renderWalletPrivacyBanner();
+
+  document.getElementById("authCard").classList.add("hidden");
+  document.getElementById("driverHeaderCard").classList.remove("hidden");
+  document.getElementById("cockpitTabs").classList.remove("hidden");
+  document.getElementById("alertsCard").classList.remove("hidden");
+  document.getElementById("policyCard").classList.remove("hidden");
+  document.getElementById("logoutBtn").classList.remove("hidden");
+
+  // Hide dev/simulator buttons in mode=real
+  const baseBtn = document.getElementById("driverBaseGpsBtn");
+  if (baseBtn) baseBtn.classList.toggle("hidden", state.gatewayMode === "real");
+
+  if (state.authMode === "cookie") {
+    try {
+      localStorage.setItem(
+        "openride_last_driver_v1",
+        JSON.stringify({ driverId: data.driverId, displayName: data.policy?.displayName || data.driverId }),
+      );
+    } catch {
+      // ignore storage errors
+    }
+    document.getElementById("liveGpsCard").classList.remove("hidden");
+    document.getElementById("whatsappAlertsCard").classList.remove("hidden");
+    document.getElementById("pixCard").classList.remove("hidden");
+    document.getElementById("avatarPrivacyCard").classList.remove("hidden");
+    document.getElementById("vehicleCard").classList.remove("hidden");
+    document.getElementById("twoFactorCard").classList.remove("hidden");
+    document.getElementById("passwordCard").classList.remove("hidden");
+    document.getElementById("privacyRightsCard").classList.remove("hidden");
+    loadDriverVehicleCatalogOnce(data.vehicle?.features || []);
+    renderAvatarAndPrivacy(data);
+    renderTwoFactorSection(data.twoFactor, data.trustedDevices || []);
+    renderDriverPushButtonState(data.pushSubscriptionsCount || 0);
+    renderGoogleLinkStatus(Boolean(data.hasGoogleLinked));
+    if (data.vehicle && !isUserEditingInside("vehicleCard")) {
+      document.getElementById("meVehicleModel").value = data.vehicle.model || "";
+      const yrEl = document.getElementById("meVehicleYear");
+      if (yrEl) yrEl.value = data.vehicle.year ? String(data.vehicle.year) : "";
+      document.getElementById("meVehicleColor").value = data.vehicle.color || "";
+      document.getElementById("meVehiclePlate").value = data.vehicle.plate || "";
+      const featSet = new Set(data.vehicle.features || []);
+      document.querySelectorAll("input[name='meVehicleFeature']").forEach((cb) => {
+        cb.checked = featSet.has(cb.value);
+      });
+    }
+    if (data.alertPrefs && !isUserEditingInside("whatsappAlertsCard")) {
+      renderWhatsAppAlertPrefs(data.alertPrefs, data.whatsappProvider, data.emailProvider);
+    }
+    if (data.agentActive) {
+      document.getElementById("peersCard").classList.remove("hidden");
+      document.getElementById("openRequestsCard").classList.remove("hidden");
+      document.getElementById("scheduleCard").classList.remove("hidden");
+    } else {
+      document.getElementById("peersCard").classList.add("hidden");
+      document.getElementById("openRequestsCard").classList.add("hidden");
+      document.getElementById("scheduleCard").classList.add("hidden");
+    }
+    if (data.requireKyc && data.verification) {
+      renderKycCard(
+        data.verification,
+        data.verificationDocs || [],
+        data.agentActive,
+        data.missingRequiredKinds || [],
+      );
+    } else {
+      document.getElementById("kycCard").classList.add("hidden");
+    }
+    initDriverGpsMap(data.policy.baseLocation, data.agentActive);
+    restorePersistedOnlineState(data.onlineState, data.agentActive);
+    const pixStatus = document.getElementById("pixStatus");
+    const apiNote = data.hasExternalPixApiConfigured
+      ? ` · API Pix externa ativa (${escapeHtml(data.pixApiProvider || "configurada")})`
+      : "";
+    pixStatus.innerHTML = data.hasPixKeyConfigured
+      ? `Status: <span class="tag-ok">Chave Pix configurada</span> (protegida no servidor)${apiNote}`
+      : `Status: <span class="tag-blk">Não configurada</span> — cadastre abaixo para emitir Pix Copia e Cola automático.`;
+    const warnEl = document.getElementById("pixPrepaidWarning");
+    if (warnEl) {
+      const showWarn =
+        data.mode === "real" &&
+        state.currentPolicy.defaultPaymentMode === "pix_api_prepaid" &&
+        !data.hasExternalPixApiConfigured;
+      warnEl.classList.toggle("hidden", !showWarn);
+    }
+    if (data.agentActive) {
+      loadPeers();
+      loadOpenRequests();
+    }
+    initDefaultBlockInputs();
+  } else {
+    document.getElementById("kycCard").classList.add("hidden");
+    document.getElementById("liveGpsCard").classList.add("hidden");
+    document.getElementById("whatsappAlertsCard").classList.add("hidden");
+    document.getElementById("peersCard").classList.add("hidden");
+    document.getElementById("pixCard").classList.add("hidden");
+    document.getElementById("avatarPrivacyCard").classList.add("hidden");
+    document.getElementById("vehicleCard").classList.add("hidden");
+    document.getElementById("twoFactorCard").classList.add("hidden");
+    document.getElementById("passwordCard").classList.add("hidden");
+    document.getElementById("openRequestsCard").classList.add("hidden");
+    document.getElementById("privacyRightsCard").classList.add("hidden");
+    document.getElementById("scheduleCard").classList.remove("hidden");
+    initDefaultBlockInputs();
+  }
+
+  const pill = document.getElementById("sessionPill");
+  if (state.authMode === "cookie") {
+    pill.className = "pill";
+    pill.textContent = "Sessão Privada Segura";
+  } else {
+    pill.className = "pill demo";
+    pill.textContent = "Sessão Demo Local";
+  }
+
+  document.getElementById("driverDisplayName").textContent = data.policy.displayName;
+  const doneCount = Number(data.completedRidesCount || 0);
+  const doneTxt = `${doneCount} ${doneCount === 1 ? "viagem concluída" : "viagens concluídas"}`;
+  document.getElementById("driverSubInfo").textContent =
+    `ID: ${data.driverId} · ${data.policy.serviceArea.city}/${data.policy.serviceArea.state} · Classe ${data.policy.vehicleClass} · ${doneTxt}${data.email ? " · " + data.email : ""}`;
+
+  // Wave 9.2 fix: ALWAYS use server-resolved publicBookingUrl & lock sharing until KYC APPROVED!
+  // Never leak loopback/0.0.0.0 links when opened on a real public domain (e.g. https://openride.network).
+  const browserIsLocal = location.hostname === "127.0.0.1" || location.hostname === "localhost";
+  const serverBaseUrl = String(data.publicBaseUrl || "");
+  const serverBaseIsLocal = /^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(serverBaseUrl);
+  state.currentPublicOrigin =
+    serverBaseUrl && (browserIsLocal || !serverBaseIsLocal)
+      ? serverBaseUrl.replace(/\/+$/, "")
+      : location.origin;
+  state.currentPublicSlug = data.publicSlug || "";
+  const slugOrId = state.currentPublicSlug || data.driverId;
+  const bookUrl = `${state.currentPublicOrigin}/book/${encodeURIComponent(slugOrId)}`;
+  const linkEl = document.getElementById("bookLink");
+  const openBookBtn = document.getElementById("openBookBtn");
+  const shareWaBtn = document.getElementById("shareBookLinkWaBtn");
+  const activeRow = document.getElementById("publicLinkActiveRow");
+  const lockedNote = document.getElementById("publicLinkLockedNote");
+  const previewCode = document.getElementById("bookLinkPreviewCode");
+  const isPublicReady = Boolean(data.agentActive) || !data.requireKyc;
+
+  linkEl.href = bookUrl;
+  linkEl.textContent = bookUrl;
+  openBookBtn.href = `/book/${encodeURIComponent(slugOrId)}`;
+  if (shareWaBtn) {
+    const shareText = `Olá! Agende sua corrida particular comigo sem taxa de plataforma pelo meu link permanente no OpenRide: ${bookUrl}`;
+    shareWaBtn.href = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
+  }
+  if (previewCode) previewCode.textContent = bookUrl;
+  const previewBtn = document.getElementById("previewBookLinkBtn");
+  if (previewBtn) {
+    previewBtn.href = `/book/${encodeURIComponent(slugOrId)}?preview=1`;
+  }
+  if (activeRow) activeRow.classList.toggle("hidden", !isPublicReady);
+  if (lockedNote) lockedNote.classList.toggle("hidden", isPublicReady);
+  openBookBtn.classList.toggle("hidden", !isPublicReady);
+
+  const prefixEl = document.getElementById("publicSlugOriginPrefix");
+  if (prefixEl) prefixEl.textContent = `${state.currentPublicOrigin}/book/`;
+  if (!isUserEditingInside("publicSlugEditorBox")) {
+    const slugInput = document.getElementById("publicSlugInput");
+    if (slugInput) slugInput.value = state.currentPublicSlug;
+    updatePublicSlugPreview();
+  }
+
+  // Do not overwrite policy inputs if driver is currently typing in #policyCard
+  if (!isUserEditingInside("policyCard")) {
+    document.getElementById("pricePerKm").value = (state.currentPolicy.pricePerKmCents / 100).toFixed(2);
+    document.getElementById("minFare").value = (state.currentPolicy.minFareCents / 100).toFixed(2);
+    document.getElementById("operatingCost").value = (state.currentPolicy.operatingCostPerKmCents / 100).toFixed(2);
+    document.getElementById("minNetPerKm").value = (state.currentPolicy.minNetPerKmCents / 100).toFixed(2);
+    document.getElementById("paymentModeSelect").value =
+      state.currentPolicy.defaultPaymentMode || "pix_on_pickup";
+    document.getElementById("freeCancelHours").value = String(
+      state.currentPolicy.cancellationPolicy?.freeCancelMinHoursBeforePickup ?? 1,
+    );
+    document.getElementById("lateRefundPercent").value = String(
+      state.currentPolicy.cancellationPolicy?.latePassengerRefundPercent ?? 80,
+    );
+  }
+
+  const settlementsByBooking = new Map(
+    (data.settlements || []).map((st) => [st.bookingId, st]),
+  );
+  const contactsByBooking = data.passengerContactsByBooking || {};
+  state.latestTrackingsByBooking = new Map(
+    (data.trackings || []).map((t) => [t.bookingId, t]),
+  );
+
+  const list = document.getElementById("slotsList");
+  const confirmedCount = (data.activeSlots || []).filter(
+    (s) => s.status === "CONFIRMED" && !String(s.passengerId || "").startsWith("manual:"),
+  ).length;
+  const opBadge = document.getElementById("tabBadgeOperacao");
+  if (opBadge) {
+    opBadge.textContent = String(confirmedCount);
+    opBadge.classList.toggle("hidden", confirmedCount === 0);
+  }
+
+  if (!data.activeSlots || data.activeSlots.length === 0) {
+    list.innerHTML = "Nenhuma reserva ou bloqueio ativo.";
+  } else {
+    list.innerHTML = data.activeSlots
+      .map((s) => {
+        const isManual = String(s.passengerId || "").startsWith("manual:");
+        const st = s.bookingId ? settlementsByBooking.get(s.bookingId) : undefined;
+        const trk = s.bookingId ? state.latestTrackingsByBooking.get(s.bookingId) : undefined;
+        const liveStatus =
+          trk?.liveStatus ||
+          (st?.rideStatus === "COMPLETED" ? "COMPLETED" : "CONFIRMED");
+        const isCompleted = liveStatus === "COMPLETED";
+        const isInProgress = liveStatus === "IN_PROGRESS";
+        const isEnRoute = liveStatus === "EN_ROUTE_PICKUP";
+
+        const statusBadgeMap = {
+          CONFIRMED: `<span class="tag-ok">CONFIRMADA</span>`,
+          EN_ROUTE_PICKUP: `<span class="tag-blk">A CAMINHO (EMBARQUE)</span>`,
+          IN_PROGRESS: `<span class="tag-ok" style="color:var(--accent);">EM ANDAMENTO (ROTA ATIVA)</span>`,
+          COMPLETED: `<span class="tag-ok">CONCLUÍDA</span>`,
+          CANCELLED: `<span class="tag-err">CANCELADA</span>`,
+        };
+        const badge = isManual
+          ? `<span class="tag-blk">BLOQUEIO MANUAL</span>`
+          : statusBadgeMap[liveStatus] || `<span class="tag-ok">${escapeHtml(s.status)}</span>`;
+
+        const payMeta = st ? ` · ${escapeHtml(formatPayStatus(st.paymentStatus))}` : "";
+        const routeMeta =
+          trk?.pickupLabel && trk?.dropoffLabel
+            ? `<div class="muted" style="font-size:0.8rem;">Rota: ${escapeHtml(trk.pickupLabel)} → ${escapeHtml(trk.dropoffLabel)}</div>`
+            : "";
+        const rawContact = s.bookingId ? contactsByBooking[s.bookingId] : undefined;
+        const waDigits = normalizeWaDigits(rawContact);
+        const contactMeta = rawContact
+          ? `<div style="font-size:0.82rem;margin-top:3px;color:var(--green);">Contato do passageiro: <strong>${escapeHtml(rawContact)}</strong>${waDigits.length >= 12 ? ` · <a href="https://wa.me/${escapeHtml(waDigits)}" target="_blank" rel="noopener">Abrir WhatsApp ↗</a>` : ""}</div>`
+          : "";
+        const navLinks = trk?.navigationLinks;
+        const mapsLinksMeta =
+          !isManual && navLinks
+            ? `<div class="or-maps-links-row">
+                <a class="or-maps-link-btn" href="${escapeHtml(navLinks.pickupNavigationUrl)}" target="_blank" rel="noopener">📍 Ir até Embarque / GPS (Maps ↗)</a>
+                <a class="or-maps-link-btn primary-route" href="${escapeHtml(navLinks.fullRouteUrl)}" target="_blank" rel="noopener">🗺️ Rota Completa A → B (Maps ↗)</a>
+              </div>`
+            : "";
+
+        const boardingBadge =
+          !isManual && s.bookingId
+            ? ` <span class="pill" style="font-family:var(--font-mono);font-size:0.74rem;">Embarque ${escapeHtml(deriveBoardingCode(s.bookingId))}</span>` +
+              (trk?.passengerBoardingConfirmedAtIso
+                ? ` <span class="tag-ok" style="font-size:0.74rem;">✓ Passageiro confirmou embarque</span>`
+                : "")
+            : "";
+
+        let actionsHtml = "";
+        if (isManual && state.authMode === "cookie") {
+          const sid = escapeHtml(s.slotId);
+          actionsHtml = `<div class="slot-actions"><button type="button" class="danger small" data-slot-action="unblock" data-slot-id="${sid}">Desbloquear</button></div>`;
+        } else if (!isManual && s.bookingId && state.authMode === "cookie" && !isCompleted) {
+          const bid = escapeHtml(s.bookingId);
+          const btns = [];
+          btns.push(`<button type="button" class="secondary small" data-slot-action="chat" data-booking-id="${bid}">💬 Chat</button>`);
+          if (liveStatus === "CONFIRMED") {
+            btns.push(`<button type="button" class="secondary small" data-slot-action="status" data-booking-id="${bid}" data-status="EN_ROUTE_PICKUP">A Caminho</button>`);
+          }
+          if (liveStatus === "CONFIRMED" || isEnRoute) {
+            btns.push(`<button type="button" class="small" data-slot-action="status" data-booking-id="${bid}" data-status="IN_PROGRESS">Iniciar Corrida</button>`);
+          }
+          if (isEnRoute || isInProgress) {
+            btns.push(`<button type="button" class="secondary small" data-slot-action="gps" data-booking-id="${bid}">Enviar GPS Real</button>`);
+            if (state.gatewayMode !== "real") {
+              btns.push(`<button type="button" class="secondary small" data-slot-action="advance" data-booking-id="${bid}">Avançar na Rota (Demo)</button>`);
+            }
+          }
+          btns.push(`<button type="button" class="green small" data-slot-action="complete" data-booking-id="${bid}">Concluir Corrida</button>`);
+          if (isInProgress) {
+            btns.push(`<button type="button" class="danger small" data-slot-action="interrupt" data-booking-id="${bid}">Interromper (Motivo Obrigatório)</button>`);
+          } else {
+            btns.push(`<button type="button" class="danger small" data-slot-action="cancel" data-booking-id="${bid}">Cancelar</button>`);
+          }
+          actionsHtml = `<div class="slot-actions">${btns.join("")}</div>`;
+        }
+
+        return `<div class="slot">
+          <div>${badge}${boardingBadge} · ${escapeHtml(formatLocalPtBr(s.startAtIso))} → ${escapeHtml(formatLocalPtBr(s.endAtIso))} · <code>${escapeHtml(s.bookingId || s.slotId)}</code> (${escapeHtml(s.passengerId)})${payMeta}${routeMeta}${contactMeta}${mapsLinksMeta}</div>
+          ${actionsHtml}
+        </div>`;
+      })
+      .join("");
+  }
+
+  const stList = document.getElementById("settlementsList");
+  if (!data.settlements || data.settlements.length === 0) {
+    stList.innerHTML = "Nenhuma corrida registrada ainda.";
+  } else {
+    stList.innerHTML = data.settlements
+      .map((st) => {
+        const rideTag =
+          st.rideStatus === "COMPLETED"
+            ? `<span class="tag-ok">CONCLUÍDA</span>`
+            : st.rideStatus === "CANCELLED"
+              ? `<span class="tag-err">CANCELADA (${escapeHtml(st.cancelledBy || "-")})</span>`
+              : `<span class="tag-blk">CONFIRMADA</span>`;
+        const retryBtn =
+          state.authMode === "cookie" && st.paymentStatus === "refund_pending"
+            ? `<button type="button" class="secondary small" data-settlement-action="retry-refund" data-booking-id="${escapeHtml(st.bookingId)}">Reprocessar Estorno Pix</button>`
+            : "";
+        const recBtn =
+          state.authMode === "cookie" && st.rideStatus === "COMPLETED"
+            ? `<button type="button" class="secondary small" data-settlement-action="recommend" data-booking-id="${escapeHtml(st.bookingId)}">⭐ Recomendar Passageiro</button>`
+            : "";
+        const refundInfo =
+          st.refundedCents > 0
+            ? ` · Estorno: R$ ${formatCents(st.refundedCents)}${st.refundId ? ` (${escapeHtml(st.refundId)})` : ""}`
+            : "";
+        return `<div class="slot">
+          <div>${rideTag} · <code>${escapeHtml(st.bookingId)}</code> · R$ ${formatCents(st.grossFareCents)} · ${escapeHtml(formatPayStatus(st.paymentStatus))}${refundInfo}</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">${retryBtn}${recBtn}</div>
+        </div>`;
+      })
+      .join("");
+  }
+
+  switchCockpitTab(state.activeTab);
+
+  if (!state.driverEvtSource) {
+    connectLiveAlerts();
+  }
+}
+
+export async function bootstrap() {
+  fetch("/api/public/config")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((cfg) => {
+      state.driverGoogleOAuthEnabled = Boolean(cfg?.googleOAuthEnabled);
+      const gBtn = document.getElementById("driverGoogleLoginBtn");
+      if (gBtn && state.driverGoogleOAuthEnabled) gBtn.classList.remove("hidden");
+      // Re-render Google link row in case loadDashboard() completed before /api/public/config!
+      renderGoogleLinkStatus(state.lastGoogleLinkedState);
+    })
+    .catch(() => {});
+
+  const qs = new URLSearchParams(location.search);
+  const twoFactorChallengeParam = qs.get("twoFactorChallenge");
+  const twoFactorMethodParam = qs.get("twoFactorMethod");
+  const googleLinkRequired = qs.get("googleLinkRequired");
+  const googleLinked = qs.get("googleLinked");
+  const oauthError = qs.get("oauthError");
+  const resetToken = qs.get("resetToken");
+  if (resetToken) {
+    const wrap = document.getElementById("resetPasswordWrap");
+    const hidden = document.getElementById("resetTokenHidden");
+    if (wrap && hidden) {
+      hidden.value = resetToken;
+      wrap.classList.remove("hidden");
+    }
+  }
+
+  const rawHash = location.hash.replace("#", "");
+  const tabParam = qs.get("tab") || rawHash;
+  if (rawHash === "privacyRightsCard") {
+    state.activeTab = "conta";
+  } else if (["operacao", "carteira", "rede", "conta"].includes(tabParam)) {
+    state.activeTab = tabParam;
+  }
+
+  try {
+    const meRes = await fetch("/api/auth/me", { credentials: "same-origin" });
+    const me = await meRes.json();
+    if (meRes.ok && me.authenticated) {
+      state.authMode = "cookie";
+      await loadDashboard();
+      if (googleLinked === "1") {
+        if (window.openrideToast) window.openrideToast("Conta Google vinculada com sucesso!", "success");
+        history.replaceState({}, "", location.pathname + location.hash);
+      }
+      if (rawHash === "privacyRightsCard") {
+        setTimeout(() => {
+          const target = document.getElementById("privacyRightsCard");
+          if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+        }, 120);
+      }
+      return;
+    }
+    if (me.mode === "demo" && state.legacyToken && state.urlDriverId) {
+      state.authMode = "legacy-token";
+      await loadDashboard();
+      return;
+    }
+    showLoggedOut(me.mode || "real");
+    if (twoFactorChallengeParam) {
+      state.pendingTwoFaChallengeId = twoFactorChallengeParam;
+      document.getElementById("loginForm").classList.add("hidden");
+      document.getElementById("twofaLoginForm").classList.remove("hidden");
+      document.getElementById("twofaPromptMsg").textContent =
+        twoFactorMethodParam === "email"
+          ? "Login Google confirmado. Digite o código de 6 dígitos enviado para o seu e-mail (ou código de recuperação)."
+          : "Login Google confirmado. Digite o código de 6 dígitos do seu app autenticador (TOTP).";
+      document.getElementById("twofaCodeInput").focus();
+      history.replaceState({}, "", location.pathname);
+    } else if (googleLinkRequired === "1") {
+      document.getElementById("authMsg").innerHTML = `<span class="err">Já existe conta com este e-mail. Por segurança, faça login com senha e clique em "Vincular conta Google" na aba Conta.</span>`;
+      history.replaceState({}, "", location.pathname);
+    } else if (oauthError) {
+      document.getElementById("authMsg").innerHTML = `<span class="err">Falha no login Google (${escapeHtml(oauthError)}). Tente novamente.</span>`;
+      history.replaceState({}, "", location.pathname);
+    }
+  } catch {
+    // Offline resilience: allow opening Local-First Wallet from IndexedDB if driver logged in previously on this device!
+    let cached = null;
+    try {
+      cached = JSON.parse(localStorage.getItem("openride_last_driver_v1") || "null");
+    } catch {
+      cached = null;
+    }
+    if (cached && cached.driverId) {
+      state.authMode = "cookie";
+      state.activeDriverId = cached.driverId;
+      state.financeStorageMode = "local_first";
+      document.getElementById("authCard").classList.add("hidden");
+      document.getElementById("driverHeaderCard").classList.remove("hidden");
+      document.getElementById("cockpitTabs").classList.remove("hidden");
+      document.getElementById("driverDisplayName").textContent = cached.displayName || cached.driverId;
+      document.getElementById("driverSubInfo").textContent = "Modo Offline · Carteira disponível sem internet";
+      const pill = document.getElementById("sessionPill");
+      if (pill) {
+        pill.className = "pill demo";
+        pill.textContent = "Offline · Carteira no Aparelho";
+      }
+      initDefaultBlockInputs();
+      switchCockpitTab("carteira");
+    } else {
+      showLoggedOut("real");
+      document.getElementById("authMsg").innerHTML = `<span class="err">Sem conexão com o servidor no momento. Reconecte-se para fazer login.</span>`;
+    }
+  }
+}
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
+
+const DRIVER_CLICK_ACTIONS = {
+  logout: () => logout(),
+  copyDriverBookingLink: () => copyDriverBookingLink(),
+  switchCockpitTab: (arg) => switchCockpitTab(arg),
+  savePublicSlug: (arg) => savePublicSlug(arg === "true"),
+  cancelTwoFaLogin: () => cancelTwoFaLogin(),
+  uploadKycDocument: (arg) => uploadKycDocument(arg),
+  toggleDriverLiveGps: () => toggleDriverLiveGps(),
+  openLiveCentralWindow: () => openLiveCentralWindow(),
+  enableDriverWebPush: () => enableDriverWebPush(),
+  disableDriverWebPush: () => disableDriverWebPush(),
+  sendBasePositionOnline: () => sendBasePositionOnline(),
+  loadOpenRequests: () => loadOpenRequests(),
+  blockWindow: () => blockWindow(),
+  loadWalletSummary: () => loadWalletSummary(),
+  downloadWalletCsv: (arg) => downloadWalletCsv(arg),
+  toggleFinanceCloudOptIn: () => toggleFinanceCloudOptIn(),
+  setWalletPeriod: (arg) => setWalletPeriod(arg),
+  applyCpkToPolicyGuard: () => applyCpkToPolicyGuard(),
+  saveVehicleAndGoals: () => saveVehicleAndGoals(),
+  submitFinanceEntry: () => submitFinanceEntry(),
+  submitManualShift: () => submitManualShift(),
+  importWalletCsv: () => importWalletCsv(),
+  createFinanceApiKey: () => createFinanceApiKey(),
+  issueFinanceA2aToken: () => issueFinanceA2aToken(),
+  saveWhatsAppAlertPrefs: () => saveWhatsAppAlertPrefs(),
+  sendEmailAlertTest: () => sendEmailAlertTest(),
+  sendWhatsAppAlertTest: () => sendWhatsAppAlertTest(),
+  addTrustedPeer: () => addTrustedPeer(),
+  enableBrowserNotifications: () => enableBrowserNotifications(),
+  savePolicy: () => savePolicy(),
+  savePixKey: () => savePixKey(),
+  uploadDriverAvatar: () => uploadDriverAvatar(),
+  deleteDriverAvatar: () => deleteDriverAvatar(),
+  saveVehicleInfo: () => saveVehicleInfo(),
+  beginTotp2faSetup: () => beginTotp2faSetup(),
+  enableEmail2fa: () => enableEmail2fa(),
+  confirmTotp2faSetup: () => confirmTotp2faSetup(),
+  revokeAllTrustedDevices: () => revokeAllTrustedDevices(),
+  disableDriver2fa: () => disableDriver2fa(),
+  changeDriverPassword: () => changeDriverPassword(),
+  exportMyLgpdData: () => exportMyLgpdData(),
+  deleteMyDriverAccount: () => deleteMyDriverAccount(),
+  closeDriverChat: () => closeDriverChat(),
+  sendDriverBookingNudge: () => sendDriverBookingNudge(),
+};
+
+document.getElementById("publicSlugInput")?.addEventListener("input", () => updatePublicSlugPreview());
+document.getElementById("walletAnchorDate")?.addEventListener("change", () => loadWalletSummary());
+document.getElementById("finEntryType")?.addEventListener("change", () => onFinanceTypeChange());
+document.getElementById("showAvatarPubliclyCheck")?.addEventListener("change", () => saveProfilePrivacy());
+
+// Delegated click handlers (zero inline JS handlers — strict CSP script-src 'self')
+document.addEventListener("click", (ev) => {
+  const staticActionEl = ev.target instanceof Element ? ev.target.closest("[data-action]") : null;
+  if (staticActionEl) {
+    const act = staticActionEl.getAttribute("data-action");
+    const fn = act ? DRIVER_CLICK_ACTIONS[act] : null;
+    if (fn) {
+      fn(staticActionEl.getAttribute("data-arg") || undefined);
+      return;
+    }
+  }
+
+  const el =
+    ev.target instanceof Element
+      ? ev.target.closest(
+          "button[data-slot-action], button[data-settlement-action], button[data-entry-action], button[data-apikey-action], button[data-peer-action], button[data-openreq-action]",
+        )
+      : null;
+  if (!el) return;
+  const slotAction = el.getAttribute("data-slot-action");
+  if (slotAction) {
+    const bid = el.getAttribute("data-booking-id");
+    const sid = el.getAttribute("data-slot-id");
+    if (slotAction === "unblock" && sid) unblockWindow(sid, el);
+    else if (slotAction === "chat" && bid) openDriverChat(bid);
+    else if (slotAction === "status" && bid) updateRideStatus(bid, el.getAttribute("data-status"), el);
+    else if (slotAction === "gps" && bid) sendRealGps(bid);
+    else if (slotAction === "advance" && bid) advanceOnRoute(bid);
+    else if (slotAction === "complete" && bid) completeBooking(bid, el);
+    else if (slotAction === "interrupt" && bid) cancelDriverBooking(bid, true, el);
+    else if (slotAction === "cancel" && bid) cancelDriverBooking(bid, false, el);
+    return;
+  }
+  const stAction = el.getAttribute("data-settlement-action");
+  if (stAction === "retry-refund") {
+    const bid = el.getAttribute("data-booking-id");
+    if (bid) retryRefund(bid, el);
+    return;
+  }
+  if (stAction === "recommend") {
+    const bid = el.getAttribute("data-booking-id");
+    if (bid) submitDriverPassengerRecommendation(bid);
+    return;
+  }
+  if (el.getAttribute("data-entry-action") === "delete") {
+    const eid = el.getAttribute("data-entry-id");
+    if (eid) deleteFinanceEntry(eid);
+    return;
+  }
+  if (el.getAttribute("data-apikey-action") === "revoke") {
+    const kid = el.getAttribute("data-key-id");
+    if (kid) revokeFinanceApiKey(kid);
+    return;
+  }
+  if (el.getAttribute("data-peer-action") === "remove") {
+    const pid = el.getAttribute("data-peer-id");
+    if (pid) removeTrustedPeer(pid);
+    return;
+  }
+  const reqAction = el.getAttribute("data-openreq-action");
+  if (reqAction) {
+    const rid = el.getAttribute("data-req-id");
+    if (reqAction === "accept" && rid) acceptOpenRequest(rid, el);
+    else if (reqAction === "decline" && rid) declineDirectRequest(rid, el);
+  }
+});
+
+initGpsPushListeners();
+initRidesChatListeners();
+initAccountListeners();
+bootstrap();

@@ -299,7 +299,8 @@ export class HandoffCoordinator {
       }),
     );
 
-    const client = await factory.createFromUrl(safePeerUrl.toString());
+    // Trailing slash preserves path prefixes (e.g. /a2a/:driverId) when resolving .well-known/agent-card.json
+    const client = await factory.createFromUrl(`${safePeerUrl.toString().replace(/\/+$/, "")}/`);
     const result = await client.sendMessage(
       {
         tenant: "",

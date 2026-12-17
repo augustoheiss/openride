@@ -20,27 +20,11 @@
     <meta name="twitter:image" content="https://openride.network/assets/og-image.png" />
     <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/icon-180.png" />
-    <script>
-      (function () {
-        try {
-          var t = localStorage.getItem("openride_theme") || "dark";
-          var r =
-            t === "system"
-              ? window.matchMedia("(prefers-color-scheme: light)").matches
-                ? "light"
-                : "dark"
-              : t;
-          document.documentElement.setAttribute("data-theme", t);
-          document.documentElement.setAttribute("data-resolved-theme", r);
-        } catch (e) {}
-      })();
-    </script>
+    <script src="/assets/theme-init.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      media="print"
-      onload="this.media='all'"
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
     />
     <link rel="stylesheet" href="/assets/openride-ui.css" />
@@ -191,7 +175,7 @@
         <div class="custom-row">
           <label for="customAmountInput" class="muted" style="margin:0;font-size:0.84rem;">Outro valor (R$):</label>
           <input id="customAmountInput" type="number" min="1" max="100000" step="1" placeholder="Ex.: 15" />
-          <button type="button" class="secondary" onclick="applyCustomAmount()">Atualizar QR Code</button>
+          <button type="button" id="applyCustomAmountBtn" class="secondary">Atualizar QR Code</button>
         </div>
         <div id="amountMsg" style="margin-top:8px;"></div>
 
@@ -206,7 +190,7 @@
               <span class="field-label">Chave Pix (e-mail / chave do projeto)</span>
               <div class="copy-row">
                 <div class="mono-box" id="pixKeyText">--</div>
-                <button type="button" class="green" onclick="copyText('pixKeyText', 'Chave Pix copiada!')">Copiar Chave Pix</button>
+                <button type="button" id="copyPixKeyBtn" class="green">Copiar Chave Pix</button>
               </div>
             </div>
 
@@ -214,7 +198,7 @@
               <span class="field-label">Pix Copia e Cola oficial (padrão Banco Central EMV / CRC16)</span>
               <textarea class="mono-box" id="pixBrCodeText" readonly></textarea>
               <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;">
-                <button type="button" onclick="copyText('pixBrCodeText', 'Pix Copia e Cola copiado!')">Copiar Pix Copia e Cola</button>
+                <button type="button" id="copyPixBrCodeBtn">Copiar Pix Copia e Cola</button>
                 <span id="copyFeedback" class="status-ok"></span>
               </div>
             </div>
@@ -235,98 +219,6 @@
       </div>
     </footer>
 
-    <script>
-      if ("serviceWorker" in navigator) {
-        navigator.serviceWorker.register("/sw.js").catch(() => {});
-      }
-
-      async function loadSupportPix(amountCents) {
-        const msg = document.getElementById("amountMsg");
-        msg.className = "muted";
-        msg.textContent = "Gerando QR Code e Copia e Cola localmente...";
-
-        const query = amountCents ? `?amountCents=${encodeURIComponent(String(amountCents))}` : "";
-        const res = await fetch(`/api/public/support-pix${query}`, { cache: "no-store" });
-        const data = await res.json();
-
-        if (!res.ok) {
-          msg.className = "status-err";
-          msg.textContent = data.error || "Não foi possível gerar o Pix para esse valor.";
-          return;
-        }
-
-        if (!data.enabled) {
-          document.getElementById("disabledCard").classList.remove("hidden");
-          document.getElementById("pixSupportCard").classList.add("hidden");
-          return;
-        }
-
-        document.getElementById("disabledCard").classList.add("hidden");
-        document.getElementById("pixSupportCard").classList.remove("hidden");
-
-        document.getElementById("recipientMeta").textContent =
-          `Recebedor: ${data.recipientName} (${data.city}) · ${data.description}`;
-        document.getElementById("pixKeyText").textContent = data.pixKey;
-        document.getElementById("pixBrCodeText").value = data.pixBrCode;
-        document.getElementById("qrImg").src = data.qrSvgDataUri;
-        document.getElementById("qrCaption").textContent = data.amountBrl
-          ? `Escaneie no app do seu banco · ${data.amountBrl}`
-          : "Escaneie no app do seu banco · Valor livre";
-
-        msg.className = "status-ok";
-        msg.textContent = data.amountBrl
-          ? `QR Code e Copia e Cola prontos para ${data.amountBrl} (contribuição voluntária).`
-          : "QR Code e Copia e Cola prontos para valor livre — digite o valor que desejar no seu banco.";
-      }
-
-      document.querySelectorAll("#amountChips button.chip").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          document.querySelectorAll("#amountChips button.chip").forEach((b) => b.classList.remove("selected"));
-          btn.classList.add("selected");
-          document.getElementById("customAmountInput").value = "";
-          const raw = btn.getAttribute("data-cents");
-          loadSupportPix(raw ? Number(raw) : undefined);
-        });
-      });
-
-      function applyCustomAmount() {
-        const input = document.getElementById("customAmountInput");
-        const val = Number(String(input.value).replace(",", "."));
-        const msg = document.getElementById("amountMsg");
-        if (!Number.isFinite(val) || val < 1 || val > 100000) {
-          msg.className = "status-err";
-          msg.textContent = "Informe um valor entre R$ 1,00 e R$ 100.000,00 (ou selecione Valor livre).";
-          return;
-        }
-        document.querySelectorAll("#amountChips button.chip").forEach((b) => b.classList.remove("selected"));
-        loadSupportPix(Math.round(val * 100));
-      }
-
-      async function copyText(elementId, successText) {
-        const el = document.getElementById(elementId);
-        const text = el.tagName === "TEXTAREA" || el.tagName === "INPUT" ? el.value : el.textContent;
-        const feedback = document.getElementById("copyFeedback");
-        try {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            await navigator.clipboard.writeText(text);
-          } else {
-            const tmp = document.createElement("textarea");
-            tmp.value = text;
-            document.body.appendChild(tmp);
-            tmp.select();
-            document.execCommand("copy");
-            document.body.removeChild(tmp);
-          }
-          feedback.className = "status-ok";
-          feedback.textContent = successText;
-          if (window.openrideToast) window.openrideToast(successText, "success");
-        } catch {
-          feedback.className = "status-err";
-          feedback.textContent = "Não foi possível copiar automaticamente — selecione e copie manualmente.";
-        }
-      }
-
-      loadSupportPix(undefined);
-    </script>
+    <script src="/assets/pages/apoiar.js"></script>
   </body>
 </html>

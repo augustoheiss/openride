@@ -1,0 +1,394 @@
+import express from "express";
+import { buildClearReviewerSessionCookieHeader, buildReviewerSessionCookieHeader } from "../driver-auth.js";
+import path from "node:path";
+import fs from "node:fs";
+import {
+  DriverPolicySchema,
+  type CnhCategory,
+  type KycDocumentKind,
+  type KycVerificationMethod,
+} from "@openride/protocol";
+import { loadDriverPolicyFromFile, saveDriverPolicyAtomic } from "@openride/agents";
+import { formatKycDecisionDriverEmail } from "../email-alerts.js";
+import { NO_CARD_MAPS_PROVIDERS_PRIORITY, type NoCardMapsProviderId } from "../maps-guardrail.js";
+import { getClientIp, timingSafeEqualString } from "../gateway-helpers.js";
+import { type GatewayRouteContext } from "./gateway-context.js";
+
+export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
+  const router = express.Router();
+  const {
+    auth,
+    bootAndRegisterDriver,
+    dataDir,
+    decommissionDriverAgent,
+    dispatchPendingOpenRidesForDriver,
+    drivers,
+    emailAlertNotifier,
+    enforceAllApprovedCnhValidity,
+    getPublicBaseUrl,
+    kycVault,
+    mapsGovernor,
+    mode,
+    nowFn,
+    onTrace,
+    recommendations,
+    requireKyc,
+    requireReviewerSession,
+    reviewerPassword,
+    reviewerRateLimiter,
+  } = ctx;
+
+  router.post("/api/admin/auth/login", (req, res) => {
+      const ipKey = `rev:${getClientIp(req)}`;
+      const rateCheck = reviewerRateLimiter.check(ipKey);
+      if (!rateCheck.allowed) {
+        res.setHeader("Retry-After", String(rateCheck.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas inválidas de revisor. Aguarde ${Math.ceil(rateCheck.retryAfterSeconds / 60)} min.`,
+        });
+      }
+
+      const password = String(req.body?.password ?? "");
+      if (!password || !timingSafeEqualString(password, reviewerPassword)) {
+        const afterFail = reviewerRateLimiter.recordFailure(ipKey);
+        if (!afterFail.allowed) {
+          res.setHeader("Retry-After", String(afterFail.retryAfterSeconds));
+        }
+        return res.status(401).json({ error: "Senha de revisor inválida." });
+      }
+
+      reviewerRateLimiter.reset(ipKey);
+      const session = auth.createReviewerSession(8 * 3600);
+      const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+      res.setHeader(
+        "Set-Cookie",
+        buildReviewerSessionCookieHeader(session.rawToken, session.maxAgeSeconds, isHttps),
+      );
+      return res.json({ ok: true });
+    });
+
+  router.post("/api/admin/auth/logout", (req, res) => {
+      auth.revokeReviewerSessionFromCookieHeader(req.headers.cookie);
+      res.setHeader("Set-Cookie", buildClearReviewerSessionCookieHeader());
+      return res.json({ ok: true });
+    });
+
+  router.get("/api/admin/auth/me", (req, res) => {
+      const authenticated = auth.verifyReviewerSessionFromCookieHeader(req.headers.cookie);
+      if (!authenticated) return res.status(401).json({ authenticated: false });
+      return res.json({ authenticated: true, mode, requireKyc });
+    });
+
+  router.get("/api/admin/verifications", requireReviewerSession, async (_req, res) => {
+      await enforceAllApprovedCnhValidity();
+      const queue = auth.listVerificationQueue().map((item) => ({
+        ...item,
+        agentActive: drivers.has(item.driverId),
+      }));
+      return res.json({ requireKyc, queue });
+    });
+
+  router.get("/api/admin/verifications/:driverId/docs/:docId", requireReviewerSession, (req, res) => {
+      const driverId = String(req.params.driverId);
+      const docId = String(req.params.docId);
+      const meta = auth.getVerificationDoc(driverId, docId);
+      if (!meta) {
+        return res.status(404).json({ error: "Documento não encontrado ou já expurgado (LGPD)." });
+      }
+      const decrypted = kycVault.readDocument(docId);
+      if (!decrypted) {
+        return res.status(404).json({ error: "Arquivo já expurgado do cofre." });
+      }
+      res.setHeader("Content-Type", meta.mimeType);
+      res.setHeader("Content-Disposition", "inline");
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader(
+        "Content-Security-Policy",
+        meta.mimeType === "application/pdf"
+          ? "default-src 'none'; object-src 'self'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+          : "default-src 'none'; img-src 'self'; frame-ancestors 'none'",
+      );
+      return res.send(decrypted);
+    });
+
+  router.post("/api/admin/verifications/:driverId/decision", requireReviewerSession, async (req, res) => {
+      const driverId = String(req.params.driverId);
+      const decision = String(req.body?.decision ?? "").toUpperCase();
+      if (decision !== "APPROVED" && decision !== "REJECTED" && decision !== "SUSPENDED") {
+        return res.status(400).json({ error: "Decisão inválida. Use APPROVED, REJECTED ou SUSPENDED." });
+      }
+
+      const policyFile = path.join(dataDir, "policies", `${driverId}.json`);
+      if (!fs.existsSync(policyFile)) {
+        return res.status(404).json({ error: "Motorista não encontrado." });
+      }
+
+      const earConfirmed = req.body?.earConfirmed === true;
+      const crlvConfirmed = req.body?.crlvConfirmed === true;
+      const appInsuranceConfirmed = req.body?.appInsuranceConfirmed === true;
+      const cnhCategory = req.body?.cnhCategory ? String(req.body.cnhCategory).toUpperCase() : undefined;
+      const cnhExpiresAtIso = req.body?.cnhExpiresAtIso
+        ? String(req.body.cnhExpiresAtIso).trim()
+        : undefined;
+      const rawCrlvYear = req.body?.crlvExerciseYear;
+      const crlvExerciseYear =
+        rawCrlvYear !== undefined && rawCrlvYear !== null && String(rawCrlvYear).trim() !== ""
+          ? Number(rawCrlvYear)
+          : undefined;
+      const crlvExpiresAtIso = req.body?.crlvExpiresAtIso
+        ? String(req.body.crlvExpiresAtIso).trim()
+        : undefined;
+      const reviewerNote = req.body?.reviewerNote ? String(req.body.reviewerNote).trim().slice(0, 300) : undefined;
+      const verificationMethod = (req.body?.verificationMethod ?? "cdt_vio_manual") as KycVerificationMethod;
+
+      const validCategories = new Set(["B", "C", "D", "E", "AB", "AC", "AD", "AE"]);
+      const nowMs = nowFn().getTime();
+
+      if (decision === "APPROVED") {
+        const missingDocs = auth.getMissingRequiredKycKinds(driverId);
+        if (missingDocs.length > 0) {
+          const labels = missingDocs.map((k) =>
+            k === "cnh_ear" ? "CNH Digital com EAR" : "CRLV-e (Licenciamento do Veículo)",
+          );
+          return res.status(422).json({
+            code: "MISSING_REQUIRED_KYC_DOCS",
+            missingRequiredKinds: missingDocs,
+            error: `Aprovação bloqueada: faltam documentos obrigatórios no cofre cifrado (${labels.join(" e ")}).`,
+          });
+        }
+        if (!earConfirmed) {
+          return res.status(422).json({
+            error: "Aprovação bloqueada: é obrigatório confirmar a observação EAR na CNH válida.",
+          });
+        }
+        if (!crlvConfirmed) {
+          return res.status(422).json({
+            error: "Aprovação bloqueada: é obrigatório confirmar o CRLV-e (licenciamento em dia) do veículo.",
+          });
+        }
+        if (!cnhCategory || !validCategories.has(cnhCategory)) {
+          return res.status(422).json({
+            error: "Informe uma categoria de CNH válida para transporte de passageiros (B, C, D, E, AB, AC, AD ou AE).",
+          });
+        }
+        const expMs = cnhExpiresAtIso ? Date.parse(cnhExpiresAtIso) : Number.NaN;
+        if (!cnhExpiresAtIso || !Number.isFinite(expMs) || expMs <= nowMs) {
+          return res.status(422).json({
+            error: "Informe uma data de validade da CNH estritamente futura (ISO 8601).",
+          });
+        }
+        if (
+          crlvExerciseYear !== undefined &&
+          (!Number.isInteger(crlvExerciseYear) || crlvExerciseYear < 2020 || crlvExerciseYear > 2035)
+        ) {
+          return res.status(422).json({
+            error: "Informe um ano de exercício do CRLV válido (entre 2020 e 2035).",
+          });
+        }
+        if (crlvExpiresAtIso) {
+          const crlvExpMs = Date.parse(crlvExpiresAtIso);
+          if (!Number.isFinite(crlvExpMs) || crlvExpMs <= nowMs) {
+            return res.status(422).json({
+              error: "A validade do CRLV (se informada) deve ser uma data futura (ISO 8601).",
+            });
+          }
+        }
+      } else if (!reviewerNote || reviewerNote.length < 4) {
+        return res.status(422).json({
+          error: "Informe o motivo da rejeição/suspensão (mínimo 4 caracteres).",
+        });
+      }
+
+      const verification = auth.decideVerification({
+        driverId,
+        status: decision,
+        earConfirmed: decision === "APPROVED",
+        crlvConfirmed: decision === "APPROVED",
+        appInsuranceConfirmed: decision === "APPROVED" ? appInsuranceConfirmed : false,
+        cnhCategory: decision === "APPROVED" ? (cnhCategory as CnhCategory) : undefined,
+        cnhExpiresAtIso: decision === "APPROVED" ? new Date(cnhExpiresAtIso!).toISOString() : undefined,
+        crlvExerciseYear: decision === "APPROVED" ? crlvExerciseYear : undefined,
+        crlvExpiresAtIso:
+          decision === "APPROVED" && crlvExpiresAtIso
+            ? new Date(crlvExpiresAtIso).toISOString()
+            : undefined,
+        verificationMethod,
+        reviewerNote:
+          reviewerNote ??
+          (decision === "APPROVED" ? "CNH Digital com EAR e CRLV-e do veículo conferidos e validados." : undefined),
+        nowIso: new Date(nowMs).toISOString(),
+      });
+
+      // LGPD MINIMIZATION:
+      // - On APPROVED or SUSPENDED (or full REJECTED), zero-fill and unlink ALL active docs immediately.
+      // - On REJECTED with optional partial `rejectedKinds` (e.g. ["vehicle_crlv"]), purge ONLY the rejected
+      //   document(s) so the driver does not need to re-upload valid documents (e.g. CNH already OK)!
+      const rawRejectedKinds = Array.isArray(req.body?.rejectedKinds) ? req.body.rejectedKinds : [];
+      const validRejectedKinds = rawRejectedKinds.filter(
+        (k: unknown): k is KycDocumentKind =>
+          k === "cnh_ear" || k === "vehicle_crlv" || k === "app_insurance",
+      );
+      const partialKinds =
+        decision === "REJECTED" && validRejectedKinds.length > 0 ? validRejectedKinds : undefined;
+      const purgedDocIds = auth.markDriverDocsPurged(
+        driverId,
+        new Date(nowMs).toISOString(),
+        partialKinds,
+      );
+      for (const id of purgedDocIds) {
+        kycVault.purgeDocument(id);
+      }
+
+      if (decision === "APPROVED") {
+        const currentPolicy = loadDriverPolicyFromFile(policyFile);
+        const verifiedPolicy = DriverPolicySchema.parse({
+          ...currentPolicy,
+          compliance: {
+            hasEarDeclaration: true,
+            hasAppInsuranceDeclaration: appInsuranceConfirmed,
+            verificationLevel: "kyc_verified",
+          },
+        });
+        saveDriverPolicyAtomic(policyFile, verifiedPolicy);
+        await bootAndRegisterDriver(verifiedPolicy);
+        void dispatchPendingOpenRidesForDriver(driverId, { ignoreCooldown: true });
+
+        onTrace({
+          timestampIso: new Date(nowMs).toISOString(),
+          agentId: driverId,
+          phase: "discovery",
+          summary: `Verificação CNH+EAR + CRLV-e APROVADA! Agente A2A publicado e ${purgedDocIds.length} documento(s) expurgados (LGPD).`,
+        });
+      } else {
+        await decommissionDriverAgent(driverId);
+      }
+
+      // Notify driver by email about the KYC decision (best-effort)
+      const accInfo = auth.getAccountPrivacyRecord(driverId);
+      if (accInfo?.email && emailAlertNotifier.providerName !== "disabled") {
+        const pubBase = getPublicBaseUrl(req);
+        const slugOrId = auth.getPublicSlug(driverId) || driverId;
+        const mail = formatKycDecisionDriverEmail({
+          displayName: accInfo.displayName,
+          decision,
+          reviewerNote: verification.reviewerNote,
+          publicBookingUrl:
+            decision === "APPROVED" ? `${pubBase}/book/${encodeURIComponent(slugOrId)}` : undefined,
+          publicBaseUrl: pubBase,
+        });
+        void emailAlertNotifier
+          .sendEmailAlert({
+            toEmail: accInfo.email,
+            subject: mail.subject,
+            text: mail.text,
+            html: mail.html,
+            priority: "transactional",
+          })
+          .catch(() => {});
+      }
+
+      const latestVerification = auth.getVerificationRecord(driverId) ?? verification;
+      return res.json({
+        ok: true,
+        agentActive: drivers.has(driverId),
+        purgedDocumentsCount: purgedDocIds.length,
+        partialRejectedKinds: partialKinds,
+        remainingActiveDocuments: auth.listVerificationDocs(driverId, true),
+        verification: latestVerification,
+      });
+    });
+
+  router.get("/api/admin/recommendations", requireReviewerSession, (req, res) => {
+      const rawStatus = typeof req.query.status === "string" ? req.query.status.toUpperCase() : "";
+      const statusFilter =
+        rawStatus === "PENDING" || rawStatus === "APPROVED" || rawStatus === "REJECTED"
+          ? rawStatus
+          : undefined;
+      return res.json({
+        recommendations: recommendations.listForAdmin(statusFilter),
+      });
+    });
+
+  router.post("/api/admin/recommendations/:recId/decision", requireReviewerSession, (req, res) => {
+      const recId = String(req.params.recId ?? "").trim();
+      const decision = String(req.body?.decision ?? "").toUpperCase();
+      if (decision !== "APPROVED" && decision !== "REJECTED") {
+        return res.status(400).json({ error: "Decisão inválida. Use APPROVED ou REJECTED." });
+      }
+      const moderatorNote =
+        typeof req.body?.moderatorNote === "string" ? req.body.moderatorNote : undefined;
+      const updated = recommendations.moderate({
+        recId,
+        decision,
+        moderatorNote,
+        nowIso: nowFn().toISOString(),
+      });
+      if (!updated) {
+        return res.status(404).json({ error: "Recomendação não encontrada." });
+      }
+      return res.json({ ok: true, recommendation: updated });
+    });
+
+  router.get("/api/admin/maps/status", requireReviewerSession, (_req, res) => {
+      return res.json(mapsGovernor.getDashboardSnapshot());
+    });
+
+  router.post("/api/admin/maps/mode", requireReviewerSession, (req, res) => {
+      const freeOnlyMode = Boolean(req.body?.freeOnlyMode);
+      const adminNote =
+        typeof req.body?.adminNote === "string" ? req.body.adminNote.slice(0, 200) : undefined;
+      mapsGovernor.setGlobalFreeOnlyMode(freeOnlyMode, adminNote);
+      return res.json({ ok: true, snapshot: mapsGovernor.getDashboardSnapshot() });
+    });
+
+  router.post("/api/admin/maps/providers/:provider/approve", requireReviewerSession, (req, res) => {
+      const rawProvider = String(req.params.provider ?? "").trim().toLowerCase();
+      if (!(NO_CARD_MAPS_PROVIDERS_PRIORITY as readonly string[]).includes(rawProvider)) {
+        return res.status(400).json({
+          error: "Provedor inválido. Provedores sem-cartão permitidos: tomtom, geoapify, locationiq.",
+        });
+      }
+      const confirmExplicitPermission = req.body?.confirmExplicitPermission === true;
+      const dailyCap =
+        req.body?.dailyCap !== undefined && req.body?.dailyCap !== ""
+          ? Number(req.body.dailyCap)
+          : undefined;
+      const monthlyCap =
+        req.body?.monthlyCap !== undefined && req.body?.monthlyCap !== ""
+          ? Number(req.body.monthlyCap)
+          : undefined;
+      const adminNote =
+        typeof req.body?.adminNote === "string" ? req.body.adminNote.slice(0, 200) : undefined;
+
+      const result = mapsGovernor.approveAndUnlockProvider(rawProvider as NoCardMapsProviderId, {
+        confirmExplicitPermission,
+        dailyCap,
+        monthlyCap,
+        adminNote,
+      });
+      if (!result.ok) {
+        return res.status(400).json({ error: result.error });
+      }
+      return res.json({ ok: true, provider: result.state, snapshot: mapsGovernor.getDashboardSnapshot() });
+    });
+
+  router.post("/api/admin/maps/providers/:provider/pause", requireReviewerSession, (req, res) => {
+      const rawProvider = String(req.params.provider ?? "").trim().toLowerCase();
+      if (!(NO_CARD_MAPS_PROVIDERS_PRIORITY as readonly string[]).includes(rawProvider)) {
+        return res.status(400).json({
+          error: "Provedor inválido. Provedores sem-cartão permitidos: tomtom, geoapify, locationiq.",
+        });
+      }
+      const reason = typeof req.body?.reason === "string" ? req.body.reason.slice(0, 200) : undefined;
+      const updated = mapsGovernor.pauseProvider(rawProvider as NoCardMapsProviderId, reason);
+      return res.json({ ok: true, provider: updated, snapshot: mapsGovernor.getDashboardSnapshot() });
+    });
+
+  router.post("/api/admin/maps/cache/clear", requireReviewerSession, (_req, res) => {
+      const cleared = mapsGovernor.clearCaches();
+      return res.json({ ok: true, cleared, snapshot: mapsGovernor.getDashboardSnapshot() });
+    });
+
+  return router;
+}

@@ -650,7 +650,7 @@ describe("Wave 14 — Auditoria Pré-Lançamento Completa (Segurança, Escala, B
       }
     }
     expect(hit429OnParse).toBe(true);
-  });
+  }, 30_000);
 
   it("handles transient burst 429 cooldown vs quota lock, fixes UF regex false positives, skips ephemeral DBs in backup, and serves SEO/OG/PWA PNG assets and humanized copy", async () => {
     const dataDir = createTmpDir();

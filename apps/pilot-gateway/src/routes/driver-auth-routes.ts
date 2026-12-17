@@ -1,0 +1,1017 @@
+import express from "express";
+import {
+  CURRENT_TERMS_VERSION,
+  DriverRegisterInputSchema,
+  OAUTH_STATE_COOKIE_NAME,
+  buildClearOAuthStateCookieHeader,
+  buildClearSessionCookieHeader,
+  buildClearTrustedDeviceCookieHeader,
+  buildOAuthStateCookieHeader,
+  buildPassengerSessionCookieHeader,
+  buildSessionCookieHeader,
+  buildTrustedDeviceCookieHeader,
+  normalizeBrazilLicensePlate,
+  parseCookieHeader,
+} from "../driver-auth.js";
+import { DriverPolicySchema, generatePixBrCode } from "@openride/protocol";
+import { sanitizeVehicleFeatures } from "../vehicle-catalog.js";
+import path from "node:path";
+import { saveDriverPolicyAtomic, type RunningDriverAgentServer } from "@openride/agents";
+import { formatPasswordResetEmail, formatTwoFactorOtpEmail, normalizeEmailAddress } from "../email-alerts.js";
+import crypto from "node:crypto";
+import { buildGoogleAuthUrl, createPkcePair, exchangeGoogleCodeForIdentity } from "../google-oauth.js";
+import { AvatarValidationError, MAX_AVATAR_BYTES } from "../avatar-store.js";
+import { renderPixQrSvgDataUri } from "../support-pix.js";
+import { getClientIp, sanitizeInternalRedirectPath, timingSafeEqualString } from "../gateway-helpers.js";
+import { type GatewayRouteContext } from "./gateway-context.js";
+
+export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router {
+  const router = express.Router();
+  const {
+    auth,
+    avatarStore,
+    avatarUploadRateLimiter,
+    bootAndRegisterDriver,
+    clearDriverLivePresence,
+    closeDriverSseStreams,
+    dataDir,
+    dispatchPendingOpenRidesForDriver,
+    emailAlertNotifier,
+    forgotIpRateLimiter,
+    forgotPasswordRateLimiter,
+    getDriverSession,
+    getPublicBaseUrl,
+    googleOAuth,
+    inviteCode,
+    liveNotifications,
+    loginIpRateLimiter,
+    loginRateLimiter,
+    mode,
+    networkSecret,
+    nowFn,
+    oauthRateLimiter,
+    perDriverTwoFaRateLimiter,
+    registerRateLimiter,
+    requireKyc,
+    requireOwnDriverSession,
+    resolveSessionDriver,
+    twoFaRateLimiter,
+  } = ctx;
+
+  router.post("/api/auth/register", async (req, res) => {
+      const ipKey = `reg:${getClientIp(req)}`;
+      const rateCheck = registerRateLimiter.check(ipKey);
+      if (!rateCheck.allowed) {
+        res.setHeader("Retry-After", String(rateCheck.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas de cadastro. Tente novamente em ${rateCheck.retryAfterSeconds}s.`,
+        });
+      }
+      // SEC-A1: Count EVERY registration attempt (including successful ones) to prevent mass account creation
+      registerRateLimiter.recordFailure(ipKey);
+
+      try {
+        if (inviteCode) {
+          const providedInvite = String(req.body?.inviteCode ?? "").trim();
+          if (!providedInvite || !timingSafeEqualString(providedInvite, inviteCode)) {
+            return res.status(403).json({
+              code: "INVITE_CODE_REQUIRED",
+              error: "Código de convite inválido ou ausente. Este piloto aceita apenas motoristas convidados.",
+            });
+          }
+        }
+
+        const input = DriverRegisterInputSchema.parse(req.body);
+        if (input.termsAccepted !== true) {
+          return res.status(400).json({
+            code: "TERMS_NOT_ACCEPTED",
+            error:
+              "É obrigatório ler e aceitar os Termos de Uso e a Política de Privacidade (LGPD) para criar sua conta de motorista.",
+          });
+        }
+        if (input.hasEarDeclaration !== true) {
+          return res.status(400).json({
+            code: "EAR_DECLARATION_REQUIRED",
+            error:
+              "É obrigatório declarar que sua CNH possui a observação EAR (Exerce Atividade Remunerada) conforme Lei 13.640/2018.",
+          });
+        }
+        const cleanPix = input.pixKey?.trim() ?? "";
+        if (cleanPix.length > 0) {
+          try {
+            generatePixBrCode({
+              pixKey: cleanPix,
+              merchantName: input.displayName || "OPENRIDE",
+              merchantCity: input.city || "SAO PAULO",
+              amountCents: 1000,
+              txid: "OPENRIDECHECK",
+            });
+          } catch (pixErr) {
+            return res.status(422).json({
+              code: "INVALID_PIX_KEY",
+              error:
+                pixErr instanceof Error
+                  ? `Chave Pix incompatível com o padrão EMV BR Code: ${pixErr.message}`
+                  : "Chave Pix inválida.",
+            });
+          }
+        }
+        let normalizedPlate: string | undefined;
+        if (input.vehiclePlate && input.vehiclePlate.trim().length > 0) {
+          normalizedPlate = normalizeBrazilLicensePlate(input.vehiclePlate);
+          if (!normalizedPlate) {
+            return res.status(422).json({
+              code: "INVALID_LICENSE_PLATE",
+              error: "Placa do veículo inválida. Informe padrão Mercosul (ex.: ABC1D23) ou antigo (ex.: ABC-1234).",
+            });
+          }
+        }
+        const account = auth.createAccount({
+          email: input.email,
+          password: input.password,
+          displayName: input.displayName,
+          city: input.city,
+          pixKey: cleanPix || undefined,
+          vehicleModel: input.vehicleModel,
+          vehicleColor: input.vehicleColor,
+          vehiclePlate: normalizedPlate,
+          vehicleYear: input.vehicleYear,
+          vehicleFeatures: sanitizeVehicleFeatures(input.vehicleFeatures),
+          termsVersion: input.termsVersion?.trim() || CURRENT_TERMS_VERSION,
+          termsAcceptedAtIso: nowFn().toISOString(),
+        });
+
+        if (input.emailAlertsEnabled === true) {
+          auth.upsertDriverAlertPrefs(
+            account.driverId,
+            { emailAlertsEnabled: true, alertRadiusKm: 10, alertFromBaseWhenOffline: true },
+            nowFn().toISOString(),
+          );
+        }
+
+        const policy = DriverPolicySchema.parse({
+          driverId: account.driverId,
+          displayName: input.displayName,
+          vehicleClass: input.vehicleClass,
+          serviceArea: {
+            city: input.city,
+            state: input.state.toUpperCase(),
+            coverageZones:
+              input.coverageZones && input.coverageZones.length > 0
+                ? input.coverageZones
+                : [input.city],
+          },
+          baseLocation: input.baseLocation,
+          baseFareCents: 1000,
+          pricePerKmCents: input.pricePerKmCents,
+          pricePerMinCents: 50,
+          minFareCents: input.minFareCents,
+          operatingCostPerKmCents: input.operatingCostPerKmCents,
+          minNetPerKmCents: input.minNetPerKmCents,
+          extraWaitPerMinCents: 100,
+          maxDeadheadKm: 25,
+          quoteTtlSeconds: 180,
+          holdTtlSeconds: 180,
+          maxActiveHoldsPerPassenger: 1,
+          avoidZones: [],
+          timezone: "America/Sao_Paulo",
+          workingHours: [],
+          trustedPeers: [],
+          handoff: { enabled: true, maxHops: 2, timeoutMs: 3000, maxFanOut: 3 },
+          compliance: {
+            hasEarDeclaration: input.hasEarDeclaration,
+            hasAppInsuranceDeclaration: input.hasAppInsuranceDeclaration,
+            verificationLevel: "self_declared",
+          },
+        });
+
+        const policyFile = path.join(dataDir, "policies", `${account.driverId}.json`);
+        saveDriverPolicyAtomic(policyFile, policy);
+
+        const verification = auth.ensureVerificationRecord(
+          account.driverId,
+          requireKyc ? "PENDING_DOCUMENTS" : "APPROVED",
+        );
+
+        let runningSrv: RunningDriverAgentServer | undefined;
+        if (!requireKyc) {
+          runningSrv = await bootAndRegisterDriver(policy);
+          if (input.emailAlertsEnabled === true) {
+            void dispatchPendingOpenRidesForDriver(account.driverId, { ignoreCooldown: true });
+          }
+        }
+
+        const session = auth.createSession(account.driverId, input.rememberMe);
+        const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+        res.setHeader(
+          "Set-Cookie",
+          buildSessionCookieHeader(session.rawToken, session.maxAgeSeconds, isHttps),
+        );
+
+        return res.status(201).json({
+          ok: true,
+          agentActive: Boolean(runningSrv),
+          verificationStatus: verification.status,
+          driver: {
+            driverId: account.driverId,
+            displayName: account.displayName,
+            email: account.email,
+            city: account.city,
+            bookingUrl: `/book/${account.driverId}`,
+            publicBookingUrl: `${getPublicBaseUrl(req)}/book/${encodeURIComponent(account.driverId)}`,
+            a2aAgentCardUrl: runningSrv ? `${runningSrv.url}/.well-known/agent-card.json` : undefined,
+            a2aCardPublicUrl: `${getPublicBaseUrl(req)}/a2a/${encodeURIComponent(account.driverId)}/.well-known/agent-card.json`,
+          },
+        });
+      } catch (err) {
+        return res.status(400).json({
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    });
+
+  router.post("/api/auth/login", (req, res) => {
+      const email = String(req.body?.email ?? "");
+      const password = String(req.body?.password ?? "");
+      const rememberMe = req.body?.rememberMe !== false;
+
+      const ip = getClientIp(req);
+      const ipBucketKey = `loginip:${ip}`;
+      const ipRateCheck = loginIpRateLimiter.check(ipBucketKey);
+      if (!ipRateCheck.allowed) {
+        res.setHeader("Retry-After", String(ipRateCheck.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas de login deste endereço. Aguarde ${Math.ceil(ipRateCheck.retryAfterSeconds / 60)} minuto(s) e tente novamente.`,
+        });
+      }
+
+      const rateKey = `login:${ip}:${email.trim().toLowerCase()}`;
+      const rateCheck = loginRateLimiter.check(rateKey);
+      if (!rateCheck.allowed) {
+        res.setHeader("Retry-After", String(rateCheck.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas de login inválidas. Aguarde ${Math.ceil(rateCheck.retryAfterSeconds / 60)} minuto(s) e tente novamente.`,
+        });
+      }
+
+      // SEC-A2: Reject oversized passwords BEFORE invoking scryptSync
+      if (password.length > 128) {
+        loginRateLimiter.recordFailure(rateKey);
+        loginIpRateLimiter.recordFailure(ipBucketKey);
+        return res.status(401).json({ error: "E-mail ou senha inválidos." });
+      }
+
+      const driver = auth.authenticateCredentials(email, password);
+      if (!driver) {
+        const afterFail = loginRateLimiter.recordFailure(rateKey);
+        loginIpRateLimiter.recordFailure(ipBucketKey);
+        if (!afterFail.allowed) {
+          res.setHeader("Retry-After", String(afterFail.retryAfterSeconds));
+        }
+        return res.status(401).json({ error: "E-mail ou senha inválidos." });
+      }
+
+      loginRateLimiter.reset(rateKey);
+      const nowMs = nowFn().getTime();
+      const twoFaStatus = auth.getTwoFactorStatus(driver.driverId, nowMs);
+      const isTrustedDevice = auth.verifyTrustedDeviceFromCookieHeader(
+        driver.driverId,
+        req.headers.cookie,
+        nowMs,
+      );
+
+      if (twoFaStatus.enabled && !isTrustedDevice) {
+        const challenge = auth.createTwoFactorChallenge(driver.driverId, rememberMe, nowMs);
+        if (challenge && "throttled" in challenge && challenge.throttled) {
+          res.setHeader("Retry-After", String(challenge.retryAfterSeconds));
+          return res.status(429).json({
+            error: `Um código de verificação já foi enviado recentemente. Aguarde ${challenge.retryAfterSeconds}s antes de solicitar outro.`,
+          });
+        }
+        if (challenge && !challenge.throttled) {
+          if (
+            challenge.method === "email" &&
+            challenge.emailOtpPlain &&
+            emailAlertNotifier.providerName !== "disabled"
+          ) {
+            const mail = formatTwoFactorOtpEmail({
+              displayName: driver.displayName,
+              code: challenge.emailOtpPlain,
+              expiresMinutes: 10,
+            });
+            void emailAlertNotifier
+              .sendEmailAlert({
+                toEmail: driver.email,
+                subject: mail.subject,
+                text: mail.text,
+                html: mail.html,
+                priority: "critical",
+              })
+              .catch(() => {});
+          }
+          return res.json({
+            ok: false,
+            twoFactorRequired: true,
+            challengeId: challenge.challengeId,
+            method: challenge.method,
+            expiresAtIso: challenge.expiresAtIso,
+            emailDeliveryConfigured: emailAlertNotifier.providerName !== "disabled",
+          });
+        }
+      }
+
+      const session = auth.createSession(driver.driverId, rememberMe, nowMs);
+      const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+      res.setHeader(
+        "Set-Cookie",
+        buildSessionCookieHeader(session.rawToken, session.maxAgeSeconds, isHttps),
+      );
+      return res.json({ ok: true, driver, trustedDeviceUsed: twoFaStatus.enabled && isTrustedDevice });
+    });
+
+  router.post("/api/auth/login/2fa", (req, res) => {
+      const rateKey = `2fa:${getClientIp(req)}`;
+      const rate = twoFaRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas de verificação 2FA. Aguarde ${Math.ceil(rate.retryAfterSeconds / 60)} min.`,
+        });
+      }
+
+      const challengeId = String(req.body?.challengeId ?? "").trim();
+      const challengeDriverId = auth.getTwoFactorChallengeDriverId(challengeId);
+      const driverRateKey = challengeDriverId ? `2fa:drv:${challengeDriverId}` : null;
+      if (driverRateKey) {
+        const drvRate = perDriverTwoFaRateLimiter.check(driverRateKey);
+        if (!drvRate.allowed) {
+          res.setHeader("Retry-After", String(drvRate.retryAfterSeconds));
+          return res.status(429).json({
+            error: `Muitas tentativas de verificação 2FA nesta conta. Aguarde ${Math.ceil(drvRate.retryAfterSeconds / 60)} min.`,
+          });
+        }
+      }
+
+      const code = String(req.body?.code ?? "").trim();
+      const trustDevice = req.body?.trustDevice === true;
+      const deviceLabel =
+        typeof req.body?.deviceLabel === "string" && req.body.deviceLabel.trim()
+          ? req.body.deviceLabel.trim().slice(0, 80)
+          : String(req.headers["user-agent"] ?? "Navegador").slice(0, 80);
+
+      const nowMs = nowFn().getTime();
+      const verified = auth.verifyTwoFactorChallenge(challengeId, code, nowMs);
+      if (!verified.ok) {
+        twoFaRateLimiter.recordFailure(rateKey);
+        if (driverRateKey) perDriverTwoFaRateLimiter.recordFailure(driverRateKey);
+        return res.status(401).json({ error: verified.error });
+      }
+
+      twoFaRateLimiter.reset(rateKey);
+      if (driverRateKey) perDriverTwoFaRateLimiter.reset(driverRateKey);
+      const session = auth.createSession(verified.driver.driverId, verified.rememberMe, nowMs);
+      const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+      const cookiesToSet: string[] = [
+        buildSessionCookieHeader(session.rawToken, session.maxAgeSeconds, isHttps),
+      ];
+      if (trustDevice) {
+        const trusted = auth.createTrustedDevice(verified.driver.driverId, deviceLabel, 30, nowMs);
+        cookiesToSet.push(
+          buildTrustedDeviceCookieHeader(trusted.rawToken, trusted.maxAgeSeconds, isHttps),
+        );
+      }
+      res.setHeader("Set-Cookie", cookiesToSet);
+      return res.json({
+        ok: true,
+        driver: verified.driver,
+        usedRecoveryCode: verified.usedRecoveryCode,
+        deviceTrusted: trustDevice,
+      });
+    });
+
+  router.get("/api/auth/google/start", (req, res) => {
+      if (!googleOAuth) {
+        return res.status(503).json({
+          error:
+            "Login com Google não configurado nesta instância (defina OPENRIDE_GOOGLE_CLIENT_ID e OPENRIDE_GOOGLE_CLIENT_SECRET).",
+        });
+      }
+      const oauthKey = `oauth:start:${getClientIp(req)}`;
+      const oauthRate = oauthRateLimiter.check(oauthKey);
+      if (!oauthRate.allowed) {
+        res.setHeader("Retry-After", String(oauthRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas OAuth. Aguarde ${oauthRate.retryAfterSeconds}s.`,
+        });
+      }
+      oauthRateLimiter.recordFailure(oauthKey);
+
+      const rawRole = String(req.query.role ?? "passenger");
+      const role: "driver" | "passenger" | "driver_link" =
+        rawRole === "driver_link" ? "driver_link" : rawRole === "driver" ? "driver" : "passenger";
+      let linkDriverId: string | undefined;
+      if (role === "driver_link") {
+        const ownSession = resolveSessionDriver(req);
+        if (!ownSession) {
+          return res.status(401).json({ error: "Faça login com sua senha antes de vincular sua conta Google." });
+        }
+        linkDriverId = ownSession.driverId;
+      }
+
+      const rawNext = typeof req.query.next === "string" ? req.query.next : "";
+      const fallbackNext = role === "passenger" ? "/book" : "/meu-painel";
+      const safeNext = sanitizeInternalRedirectPath(rawNext, fallbackNext);
+
+      const nowMs = nowFn().getTime();
+      const stateNonce = crypto.randomBytes(20).toString("hex");
+      const oidcNonce = crypto.randomBytes(16).toString("hex");
+      const pkce = createPkcePair();
+      const statePayload = JSON.stringify({
+        nonce: stateNonce,
+        oidcNonce,
+        cv: pkce.codeVerifier,
+        role,
+        driverId: linkDriverId,
+        next: safeNext,
+        exp: nowMs + 600_000,
+      });
+      const sig = crypto
+        .createHmac("sha256", networkSecret)
+        .update(statePayload)
+        .digest("base64url");
+      const cookieValue = `${Buffer.from(statePayload, "utf-8").toString("base64url")}.${sig}`;
+      const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+      res.setHeader("Set-Cookie", buildOAuthStateCookieHeader(cookieValue, 600, isHttps));
+
+      const redirectUri = `${getPublicBaseUrl(req)}/api/auth/google/callback`;
+      return res.redirect(
+        302,
+        buildGoogleAuthUrl({
+          clientId: googleOAuth.clientId,
+          redirectUri,
+          state: stateNonce,
+          nonce: oidcNonce,
+          codeChallenge: pkce.codeChallenge,
+        }),
+      );
+    });
+
+  router.get("/api/auth/google/callback", async (req, res) => {
+      if (!googleOAuth) {
+        return res.status(503).send("Google OAuth não configurado.");
+      }
+      const oauthCbKey = `oauth:cb:${getClientIp(req)}`;
+      const oauthCbRate = oauthRateLimiter.check(oauthCbKey);
+      if (!oauthCbRate.allowed) {
+        res.setHeader("Retry-After", String(oauthCbRate.retryAfterSeconds));
+        return res.status(429).send("Muitas tentativas OAuth. Tente novamente em instantes.");
+      }
+      oauthRateLimiter.recordFailure(oauthCbKey);
+
+      const code = typeof req.query.code === "string" ? req.query.code.trim() : "";
+      const state = typeof req.query.state === "string" ? req.query.state.trim() : "";
+      const cookies = parseCookieHeader(req.headers.cookie);
+      const rawCookie = cookies[OAUTH_STATE_COOKIE_NAME] ?? "";
+      const parts = rawCookie.split(".");
+      if (!code || !state || parts.length !== 2) {
+        res.setHeader("Set-Cookie", buildClearOAuthStateCookieHeader());
+        return res.status(400).send("Sessão OAuth inválida ou expirada. Tente entrar novamente.");
+      }
+
+      const nowMs = nowFn().getTime();
+      let parsedState: {
+        nonce: string;
+        oidcNonce?: string;
+        cv?: string;
+        role: "driver" | "passenger" | "driver_link";
+        driverId?: string;
+        next: string;
+        exp?: number;
+      };
+      try {
+        const payloadStr = Buffer.from(parts[0]!, "base64url").toString("utf-8");
+        const expectedSig = crypto
+          .createHmac("sha256", networkSecret)
+          .update(payloadStr)
+          .digest("base64url");
+        if (!timingSafeEqualString(parts[1]!, expectedSig)) {
+          throw new Error("Assinatura OAuth inválida.");
+        }
+        parsedState = JSON.parse(payloadStr) as typeof parsedState;
+        if (!timingSafeEqualString(parsedState.nonce, state)) {
+          throw new Error("State mismatch.");
+        }
+        if (typeof parsedState.exp !== "number" || parsedState.exp <= nowMs) {
+          throw new Error("Estado OAuth expirado.");
+        }
+        const singleUseOk = auth.consumeOAuthStateNonce(
+          parsedState.nonce,
+          new Date(parsedState.exp).toISOString(),
+          nowMs,
+        );
+        if (!singleUseOk) {
+          throw new Error("Estado OAuth já consumido.");
+        }
+      } catch {
+        res.setHeader("Set-Cookie", buildClearOAuthStateCookieHeader());
+        return res.status(400).send("Falha na validação de segurança OAuth (state). Tente novamente.");
+      }
+
+      try {
+        const redirectUri = `${getPublicBaseUrl(req)}/api/auth/google/callback`;
+        const identity = await exchangeGoogleCodeForIdentity({
+          cfg: googleOAuth,
+          code,
+          redirectUri,
+          codeVerifier: parsedState.cv,
+          expectedNonce: parsedState.oidcNonce,
+        });
+        const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+        const safeRedirect = sanitizeInternalRedirectPath(
+          parsedState.next,
+          parsedState.role === "passenger" ? "/book" : "/meu-painel",
+        );
+
+        if (parsedState.role === "driver_link") {
+          const ownSession = resolveSessionDriver(req);
+          res.setHeader("Set-Cookie", buildClearOAuthStateCookieHeader());
+          if (!ownSession || !parsedState.driverId || ownSession.driverId !== parsedState.driverId) {
+            return res.status(401).send("Sessão de motorista inválida para vincular conta Google.");
+          }
+          const linked = auth.linkDriverGoogleSub(ownSession.driverId, identity.sub);
+          if (!linked.ok) {
+            return res.redirect(302, `/meu-painel?googleLinkError=1`);
+          }
+          return res.redirect(302, `/meu-painel?googleLinked=1`);
+        }
+
+        if (parsedState.role === "driver") {
+          const driver = auth.findDriverByGoogleSub(identity.sub);
+          if (!driver) {
+            res.setHeader("Set-Cookie", buildClearOAuthStateCookieHeader());
+            if (auth.driverEmailExists(identity.email)) {
+              return res.redirect(302, `/meu-painel?googleLinkRequired=1`);
+            }
+            const qs = new URLSearchParams({
+              googleEmail: identity.email,
+              googleName: identity.name,
+              googleNotice: "1",
+            });
+            return res.redirect(302, `/cadastro?${qs.toString()}`);
+          }
+
+          // Enforce 2FA on Google OAuth driver sign-in (prevents 2FA bypass!)
+          const twoFaStatus = auth.getTwoFactorStatus(driver.driverId, nowMs);
+          const isTrustedDevice = auth.verifyTrustedDeviceFromCookieHeader(
+            driver.driverId,
+            req.headers.cookie,
+            nowMs,
+          );
+          if (twoFaStatus.enabled && !isTrustedDevice) {
+            res.setHeader("Set-Cookie", buildClearOAuthStateCookieHeader());
+            const challenge = auth.createTwoFactorChallenge(driver.driverId, true, nowMs);
+            if (challenge && !("throttled" in challenge && challenge.throttled)) {
+              if (
+                challenge.method === "email" &&
+                challenge.emailOtpPlain &&
+                emailAlertNotifier.providerName !== "disabled"
+              ) {
+                const mail = formatTwoFactorOtpEmail({
+                  displayName: driver.displayName,
+                  code: challenge.emailOtpPlain,
+                  expiresMinutes: 10,
+                });
+                void emailAlertNotifier
+                  .sendEmailAlert({
+                    toEmail: driver.email,
+                    subject: mail.subject,
+                    text: mail.text,
+                    html: mail.html,
+                    priority: "critical",
+                  })
+                  .catch(() => {});
+              }
+              const qs = new URLSearchParams({
+                twoFactorChallenge: challenge.challengeId,
+                twoFactorMethod: challenge.method,
+              });
+              return res.redirect(302, `/meu-painel?${qs.toString()}`);
+            }
+            return res.redirect(302, `/meu-painel?twoFactorRequired=1`);
+          }
+
+          const session = auth.createSession(driver.driverId, true, nowMs);
+          res.setHeader("Set-Cookie", [
+            buildClearOAuthStateCookieHeader(),
+            buildSessionCookieHeader(session.rawToken, session.maxAgeSeconds, isHttps),
+          ]);
+          return res.redirect(302, safeRedirect);
+        }
+
+        const pax = auth.findOrCreatePassengerFromGoogle(identity, CURRENT_TERMS_VERSION, nowMs);
+        const paxSession = auth.createPassengerSession(pax.passengerId, true, nowMs);
+        res.setHeader("Set-Cookie", [
+          buildClearOAuthStateCookieHeader(),
+          buildPassengerSessionCookieHeader(paxSession.rawToken, paxSession.maxAgeSeconds, isHttps),
+        ]);
+        return res.redirect(302, safeRedirect);
+      } catch (err) {
+        res.setHeader("Set-Cookie", buildClearOAuthStateCookieHeader());
+        return res
+          .status(400)
+          .send(err instanceof Error ? err.message : "Erro ao concluir login com Google.");
+      }
+    });
+
+  router.post("/api/auth/logout", (req, res) => {
+      const session = resolveSessionDriver(req);
+      if (session) {
+        clearDriverLivePresence(session.driverId);
+        closeDriverSseStreams(session.driverId);
+        const pushEndpoint = typeof req.body?.pushEndpoint === "string" ? req.body.pushEndpoint.trim() : "";
+        if (pushEndpoint) {
+          liveNotifications.removePushSubscription("driver", session.driverId, pushEndpoint);
+        }
+      }
+      auth.revokeSessionFromCookieHeader(req.headers.cookie);
+      res.setHeader("Set-Cookie", buildClearSessionCookieHeader());
+      return res.json({ ok: true });
+    });
+
+  router.get("/api/auth/me", (req, res) => {
+      const session = resolveSessionDriver(req);
+      if (!session) {
+        return res.status(401).json({ authenticated: false, mode });
+      }
+      return res.json({ authenticated: true, mode, driver: session });
+    });
+
+  router.post("/api/auth/forgot-password", async (req, res) => {
+      const ip = getClientIp(req);
+      const ipRate = forgotIpRateLimiter.check(`forgotip:${ip}`);
+      if (!ipRate.allowed) {
+        res.setHeader("Retry-After", String(ipRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas solicitações de redefinição deste endereço. Aguarde ${Math.ceil(ipRate.retryAfterSeconds / 60)} minuto(s).`,
+        });
+      }
+      forgotIpRateLimiter.recordFailure(`forgotip:${ip}`);
+
+      const rawEmail = String(req.body?.email ?? "").trim();
+      const normEmail = normalizeEmailAddress(rawEmail);
+      const rateKey = `forgot:${ip}:${normEmail ?? "invalid"}`;
+      const rate = forgotPasswordRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas solicitações de redefinição. Aguarde ${Math.ceil(rate.retryAfterSeconds / 60)} minuto(s).`,
+        });
+      }
+      forgotPasswordRateLimiter.recordFailure(rateKey);
+
+      if (!normEmail) {
+        return res.status(400).json({ error: "Informe um endereço de e-mail válido." });
+      }
+
+      const emailDeliveryConfigured = emailAlertNotifier.providerName !== "disabled";
+      const genericMessage = emailDeliveryConfigured
+        ? "Se existir uma conta cadastrada com este e-mail, enviamos um link de redefinição válido por 15 minutos."
+        : "O envio automático de e-mail não está configurado neste servidor no momento. Entre em contato com o operador do piloto para redefinir seu acesso.";
+
+      const acc = auth.findAccountByEmail(normEmail);
+      if (acc && emailDeliveryConfigured) {
+        const { rawToken } = auth.createPasswordResetToken(acc.driverId, 900, nowFn().getTime());
+        const resetUrl = `${getPublicBaseUrl(req)}/meu-painel?resetToken=${encodeURIComponent(rawToken)}`;
+        const mail = formatPasswordResetEmail({
+          displayName: acc.displayName,
+          resetUrl,
+          expiresMinutes: 15,
+        });
+        void emailAlertNotifier
+          .sendEmailAlert({
+            toEmail: acc.email,
+            subject: mail.subject,
+            text: mail.text,
+            html: mail.html,
+            priority: "critical",
+          })
+          .catch(() => {});
+      }
+
+      return res.json({
+        ok: true,
+        emailDeliveryConfigured,
+        message: genericMessage,
+      });
+    });
+
+  router.post("/api/auth/reset-password", (req, res) => {
+      const rateKey = `reset:${getClientIp(req)}`;
+      const rate = forgotPasswordRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas de redefinição. Aguarde ${Math.ceil(rate.retryAfterSeconds / 60)} minuto(s).`,
+        });
+      }
+
+      const token = String(req.body?.token ?? "").trim();
+      const newPassword = String(req.body?.newPassword ?? "");
+      if (newPassword.length < 8 || newPassword.length > 128) {
+        return res.status(400).json({
+          error: "A nova senha deve ter entre 8 e 128 caracteres.",
+        });
+      }
+
+      const consumed = auth.consumePasswordResetToken(token, newPassword, nowFn().getTime());
+      if (!consumed.ok) {
+        forgotPasswordRateLimiter.recordFailure(rateKey);
+        return res.status(400).json({ error: consumed.error });
+      }
+      // SEC-A6: Immediately close any open SSE alert/live-feed streams for this driver on password reset
+      closeDriverSseStreams(consumed.driverId);
+      forgotPasswordRateLimiter.reset(rateKey);
+      return res.json({
+        ok: true,
+        message: "Senha redefinida com sucesso! Todas as sessões anteriores foram encerradas. Faça login com a nova senha.",
+      });
+    });
+
+  router.post("/api/me/password", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const rateKey = `chpw:${session.driverId}`;
+      const rate = loginRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas inválidas. Aguarde ${Math.ceil(rate.retryAfterSeconds / 60)} minuto(s).`,
+        });
+      }
+
+      const currentPassword = String(req.body?.currentPassword ?? "");
+      const newPassword = String(req.body?.newPassword ?? "");
+      if (currentPassword.length > 128 || !auth.verifyDriverPassword(session.driverId, currentPassword)) {
+        loginRateLimiter.recordFailure(rateKey);
+        return res.status(403).json({ error: "Senha atual incorreta." });
+      }
+      if (newPassword.length < 8 || newPassword.length > 128) {
+        return res.status(400).json({ error: "A nova senha deve ter entre 8 e 128 caracteres." });
+      }
+      if (newPassword === currentPassword) {
+        return res.status(400).json({ error: "A nova senha deve ser diferente da senha atual." });
+      }
+
+      loginRateLimiter.reset(rateKey);
+      auth.updatePassword(session.driverId, newPassword, true);
+      // SEC-A6: Close open SSE streams on other devices immediately
+      closeDriverSseStreams(session.driverId);
+      const freshSession = auth.createSession(session.driverId, true, nowFn().getTime());
+      const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+      res.setHeader(
+        "Set-Cookie",
+        buildSessionCookieHeader(freshSession.rawToken, freshSession.maxAgeSeconds, isHttps),
+      );
+      return res.json({
+        ok: true,
+        message: "Senha alterada com sucesso. Outros dispositivos foram desconectados.",
+      });
+    });
+
+  router.put("/api/me/vehicle", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      try {
+        const updated = auth.updateVehicleInfo(session.driverId, {
+          model: req.body?.model === undefined ? undefined : (req.body.model === null ? null : String(req.body.model)),
+          color: req.body?.color === undefined ? undefined : (req.body.color === null ? null : String(req.body.color)),
+          plate: req.body?.plate === undefined ? undefined : (req.body.plate === null ? null : String(req.body.plate)),
+          year:
+            req.body?.year === undefined
+              ? undefined
+              : req.body.year === null || req.body.year === ""
+                ? null
+                : Number(req.body.year),
+          features:
+            req.body?.features === undefined
+              ? undefined
+              : req.body.features === null
+                ? null
+                : Array.isArray(req.body.features)
+                  ? req.body.features.map(String)
+                  : [],
+        });
+        return res.json({ ok: true, vehicle: updated });
+      } catch (err) {
+        return res.status(422).json({
+          error: err instanceof Error ? err.message : "Dados do veículo inválidos.",
+        });
+      }
+    });
+
+  router.post("/api/me/avatar", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const rateKey = `avatar:${session.driverId}`;
+      const rate = avatarUploadRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitos envios de foto em sequência. Aguarde ${rate.retryAfterSeconds}s.`,
+        });
+      }
+      avatarUploadRateLimiter.recordFailure(rateKey);
+
+      const rawBase64 = String(req.body?.dataBase64 ?? "").trim();
+      if (!rawBase64) {
+        return res.status(400).json({ error: "Envie a foto de perfil em base64 (JPEG, PNG ou WebP)." });
+      }
+      const cleanB64 = rawBase64.replace(/^data:[^;]+;base64,/i, "");
+      const maxB64Chars = Math.ceil((MAX_AVATAR_BYTES * 4) / 3) + 64;
+      if (cleanB64.length > maxB64Chars) {
+        return res.status(413).json({ error: "Foto muito grande (máximo 2 MB)." });
+      }
+      const buffer = Buffer.from(cleanB64, "base64");
+      try {
+        const saved = avatarStore.saveAvatar(session.driverId, buffer);
+        return res.status(201).json({
+          ok: true,
+          avatar: saved,
+          avatarUrl: `/api/public/drivers/${encodeURIComponent(session.driverId)}/avatar`,
+        });
+      } catch (err) {
+        if (err instanceof AvatarValidationError) {
+          return res.status(err.statusCode).json({ error: err.message });
+        }
+        return res.status(400).json({ error: err instanceof Error ? err.message : "Foto inválida." });
+      }
+    });
+
+  router.delete("/api/me/avatar", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const removed = avatarStore.deleteAvatar(session.driverId);
+      return res.json({ ok: true, removed });
+    });
+
+  router.put("/api/me/profile-privacy", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const updated = auth.updateDriverProfilePrivacy(session.driverId, {
+        publicProfileDiscreet:
+          typeof req.body?.publicProfileDiscreet === "boolean"
+            ? req.body.publicProfileDiscreet
+            : undefined,
+        showAvatarPublicly:
+          typeof req.body?.showAvatarPublicly === "boolean"
+            ? req.body.showAvatarPublicly
+            : undefined,
+      });
+      return res.json({ ok: true, profilePrivacy: updated });
+    });
+
+  router.get("/api/me/2fa", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const nowMs = nowFn().getTime();
+      return res.json({
+        status: auth.getTwoFactorStatus(session.driverId, nowMs),
+        trustedDevices: auth.listTrustedDevices(session.driverId, nowMs),
+        emailDeliveryConfigured: emailAlertNotifier.providerName !== "disabled",
+      });
+    });
+
+  router.post("/api/me/2fa/setup", requireOwnDriverSession, async (req, res) => {
+      const session = getDriverSession(req);
+      const rateKey = `2fa-manage:${session.driverId}`;
+      const rate = loginRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas inválidas. Aguarde ${rate.retryAfterSeconds}s.`,
+        });
+      }
+
+      const currentPassword = String(req.body?.currentPassword ?? "");
+      if (!auth.verifyDriverPassword(session.driverId, currentPassword)) {
+        loginRateLimiter.recordFailure(rateKey);
+        return res.status(403).json({
+          error: "Confirme sua senha atual para configurar ou alterar o 2FA.",
+        });
+      }
+      loginRateLimiter.reset(rateKey);
+
+      const nowMs = nowFn().getTime();
+      const existing2fa = auth.getTwoFactorStatus(session.driverId, nowMs);
+      if (existing2fa.enabled) {
+        return res.status(409).json({
+          code: "TWOFA_ALREADY_ENABLED",
+          error: "O 2FA já está ativo. Desative o 2FA atual antes de configurar um novo método.",
+        });
+      }
+
+      const method = req.body?.method === "email" ? "email" : "totp";
+      if (method === "email") {
+        if (emailAlertNotifier.providerName === "disabled") {
+          return res.status(503).json({
+            error:
+              "O envio automático de e-mail não está configurado neste servidor. Use o modo Aplicativo Autenticador (TOTP), que funciona 100% offline.",
+          });
+        }
+        const enabled = auth.enableEmailTwoFactor(session.driverId);
+        return res.json({
+          ok: true,
+          method: "email",
+          recoveryCodes: enabled.recoveryCodes,
+          status: auth.getTwoFactorStatus(session.driverId, nowFn().getTime()),
+        });
+      }
+
+      const setup = auth.prepareTotpSetup(session.driverId, nowMs);
+      const qrSvgDataUri = await renderPixQrSvgDataUri(setup.otpAuthUri);
+      return res.json({
+        ok: true,
+        method: "totp",
+        secretBase32: setup.secretBase32,
+        otpAuthUri: setup.otpAuthUri,
+        expiresAtIso: setup.expiresAtIso,
+        qrSvgDataUri,
+      });
+    });
+
+  router.post("/api/me/2fa/confirm-totp", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const rateKey = `2fa-manage:${session.driverId}`;
+      const rate = loginRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas inválidas. Aguarde ${rate.retryAfterSeconds}s.`,
+        });
+      }
+
+      const currentPassword = String(req.body?.currentPassword ?? "");
+      if (!auth.verifyDriverPassword(session.driverId, currentPassword)) {
+        loginRateLimiter.recordFailure(rateKey);
+        return res.status(403).json({
+          error: "Confirme sua senha atual para concluir a ativação do 2FA.",
+        });
+      }
+
+      const nowMs = nowFn().getTime();
+      if (auth.getTwoFactorStatus(session.driverId, nowMs).enabled) {
+        return res.status(409).json({
+          code: "TWOFA_ALREADY_ENABLED",
+          error: "O 2FA já está ativo. Desative o 2FA atual antes de reconfigurar.",
+        });
+      }
+
+      // Security: strictly validates against server-side pending secret (ignores any client secretBase32!)
+      const code = String(req.body?.code ?? "").trim();
+      const result = auth.enableTotpTwoFactor(session.driverId, code, nowMs);
+      if (!result.ok) {
+        loginRateLimiter.recordFailure(rateKey);
+        return res.status(422).json({ error: result.error });
+      }
+      loginRateLimiter.reset(rateKey);
+      return res.json({
+        ok: true,
+        method: "totp",
+        recoveryCodes: result.recoveryCodes,
+        status: auth.getTwoFactorStatus(session.driverId, nowFn().getTime()),
+      });
+    });
+
+  router.post("/api/me/2fa/disable", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const rateKey = `disable2fa:${session.driverId}`;
+      const rate = loginRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas inválidas. Aguarde ${rate.retryAfterSeconds}s.`,
+        });
+      }
+      const currentPassword = String(req.body?.currentPassword ?? "");
+      if (!auth.verifyDriverPassword(session.driverId, currentPassword)) {
+        loginRateLimiter.recordFailure(rateKey);
+        return res.status(403).json({ error: "Senha atual incorreta." });
+      }
+      loginRateLimiter.reset(rateKey);
+      auth.disableTwoFactor(session.driverId);
+      res.setHeader("Set-Cookie", buildClearTrustedDeviceCookieHeader());
+      return res.json({
+        ok: true,
+        status: auth.getTwoFactorStatus(session.driverId, nowFn().getTime()),
+      });
+    });
+
+  router.delete("/api/me/2fa/devices", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const revokedCount = auth.revokeTrustedDevices(session.driverId);
+      res.setHeader("Set-Cookie", buildClearTrustedDeviceCookieHeader());
+      return res.json({ ok: true, revokedCount });
+    });
+
+  router.delete("/api/me/2fa/devices/:deviceId", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const revokedCount = auth.revokeTrustedDevices(session.driverId, String(req.params.deviceId));
+      return res.json({ ok: true, revokedCount });
+    });
+
+  return router;
+}

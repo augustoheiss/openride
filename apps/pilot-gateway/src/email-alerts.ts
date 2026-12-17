@@ -811,6 +811,60 @@ export function formatMapsGuardrailAlertEmail(input: {
   };
 }
 
+export function formatBackupFailureAlertEmail(input: {
+  stage: "local_sqlite" | "offsite_upload";
+  errorMessage: string;
+  dataDir: string;
+  occurredAtIso: string;
+  publicBaseUrl?: string;
+}): { subject: string; text: string; html: string } {
+  const stageLabel =
+    input.stage === "offsite_upload"
+      ? "Replicação Off-Site (S3/R2/B2)"
+      : "Backup Local Atômico SQLite (VACUUM INTO)";
+  const subject = stripCrlf(`🚨 ALERTA CRÍTICO OpenRide — Falha no Backup (${stageLabel})`);
+  const cleanErr = input.errorMessage.slice(0, 600);
+  const text = [
+    `ALERTA CRÍTICO DE BACKUP — OpenRide`,
+    "",
+    `Etapa com falha: ${stageLabel}`,
+    `Data/Hora (UTC): ${input.occurredAtIso}`,
+    `Diretório de dados: ${input.dataDir}`,
+    input.publicBaseUrl ? `Instância: ${input.publicBaseUrl}` : "",
+    "",
+    `Erro registrado:`,
+    cleanErr,
+    "",
+    `Ação recomendada: verifique espaço em disco, permissões do volume /app/data e credenciais S3/R2/B2 na VPS.`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const bodyHtml = [
+    `<div style="padding:12px 14px;border-radius:10px;background:#450a0a;border:1px solid #ef4444;color:#fecaca;margin-bottom:14px;font-size:13px;"><strong>Falha detectada em ${escapeHtml(stageLabel)}</strong><br/>${escapeHtml(cleanErr)}</div>`,
+    `<table role="presentation" width="100%" cellspacing="0" cellpadding="6" style="border-collapse:collapse;margin-bottom:14px;font-size:13px;background:#0f172a;border:1px solid #1e293b;border-radius:8px;">`,
+    `<tr><td style="color:#94a3b8;">Etapa</td><td style="font-weight:700;color:#f8fafc;">${escapeHtml(stageLabel)}</td></tr>`,
+    `<tr><td style="color:#94a3b8;">Horário (UTC)</td><td style="font-weight:700;color:#f8fafc;">${escapeHtml(input.occurredAtIso)}</td></tr>`,
+    `<tr><td style="color:#94a3b8;">Diretório</td><td style="font-weight:700;color:#f8fafc;">${escapeHtml(input.dataDir)}</td></tr>`,
+    input.publicBaseUrl
+      ? `<tr><td style="color:#94a3b8;">Instância</td><td style="font-weight:700;color:#34d399;">${escapeHtml(input.publicBaseUrl)}</td></tr>`
+      : "",
+    `</table>`,
+    `<p style="margin:0;font-size:13px;color:#cbd5e1;">Verifique espaço em disco da VPS, integridade do SQLite e credenciais do bucket off-site (S3/R2/B2).</p>`,
+  ].join("");
+
+  return {
+    subject,
+    text,
+    html: renderEmailShell(
+      "Falha no Backup OpenRide",
+      "OpenRide · Alerta Crítico de Infraestrutura",
+      bodyHtml,
+      "Enviado automaticamente pelo serviço de backup OpenRide com prioridade crítica.",
+    ),
+  };
+}
+
 export function formatTestAlertEmail(
   radiusKm: number,
   publicBaseUrl: string,

@@ -1,0 +1,505 @@
+import { escapeHtml, formatLocalPtBr, runLockedAction, state } from "./state.js";
+import { loadDashboard } from "./account.js";
+import { loadWalletSummary } from "./wallet.js";
+
+export async function updateRideStatus(bookingId, status, triggerBtn) {
+  return runLockedAction(`status:${bookingId}:${status}`, triggerBtn, async () => {
+    const msg = document.getElementById("bookingActionMsg");
+    const res = await fetch(`/api/me/bookings/${encodeURIComponent(bookingId)}/status`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status }),
+    });
+    const data = await res.json().catch(() => ({}));
+    msg.innerHTML = res.ok
+      ? `<span class="ok">Status atualizado para ${escapeHtml(status)} (passageiro notificado ao vivo na rota)!</span>`
+      : `<span class="err">${escapeHtml(data.error || "Falha ao atualizar status.")}</span>`;
+    await loadDashboard();
+  });
+}
+
+export async function sendRealGps(bookingId) {
+  const msg = document.getElementById("bookingActionMsg");
+  if (!("geolocation" in navigator)) {
+    msg.innerHTML = `<span class="err">Navegador sem suporte a GPS.</span>`;
+    return;
+  }
+  msg.textContent = "Obtendo GPS do dispositivo...";
+  navigator.geolocation.getCurrentPosition(
+    async (pos) => {
+      const speedKmh = pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : 32;
+      const res = await fetch(`/api/me/bookings/${encodeURIComponent(bookingId)}/location`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          speedKmh,
+        }),
+      });
+      msg.innerHTML = res.ok
+        ? `<span class="ok">Posição GPS real enviada ao passageiro (${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)})!</span>`
+        : `<span class="err">Falha ao enviar GPS.</span>`;
+    },
+    () => {
+      msg.innerHTML = `<span class="err">Permissão de GPS negada no navegador.</span>`;
+    },
+    { enableHighAccuracy: true, timeout: 6000 },
+  );
+}
+
+export async function advanceOnRoute(bookingId) {
+  const msg = document.getElementById("bookingActionMsg");
+  const trk = state.latestTrackingsByBooking.get(bookingId);
+  if (!trk || trk.pickupLat === undefined || trk.dropoffLat === undefined) {
+    msg.innerHTML = `<span class="err">Coordenadas da rota indisponíveis para esta corrida.</span>`;
+    return;
+  }
+  const prevStep = state.simProgressByBooking.get(bookingId) ?? 0;
+  const nextStep = Math.min(4, prevStep + 1);
+  state.simProgressByBooking.set(bookingId, nextStep);
+  const fraction = nextStep / 4;
+
+  const lat = trk.pickupLat + (trk.dropoffLat - trk.pickupLat) * fraction;
+  const lng = trk.pickupLng + (trk.dropoffLng - trk.pickupLng) * fraction;
+
+  const res = await fetch(`/api/me/bookings/${encodeURIComponent(bookingId)}/location`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ lat, lng, speedKmh: 42 }),
+  });
+  msg.innerHTML = res.ok
+    ? `<span class="ok">Carro avançou para ${Math.round(fraction * 100)}% da rota (Demo)!</span>`
+    : `<span class="err">Falha ao atualizar posição na rota.</span>`;
+  await loadDashboard();
+}
+
+export async function completeBooking(bookingId, triggerBtn) {
+  return runLockedAction(`complete:${bookingId}`, triggerBtn, async () => {
+    const msg = document.getElementById("bookingActionMsg");
+    const res = await fetch(`/api/me/bookings/${encodeURIComponent(bookingId)}/complete`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    const data = await res.json().catch(() => ({}));
+    msg.innerHTML = res.ok
+      ? `<span class="ok">Corrida ${escapeHtml(bookingId)} CONCLUÍDA e creditada na sua Carteira!</span>`
+      : `<span class="err">${escapeHtml(data.error || "Falha ao concluir corrida.")}</span>`;
+    await loadDashboard();
+    if (res.ok && state.walletLoadedOnce) await loadWalletSummary();
+  });
+}
+
+export async function cancelDriverBooking(bookingId, isInterruptInProgress, triggerBtn) {
+  let reason = "driver_cancelled_from_panel";
+  if (isInterruptInProgress) {
+    const entered = window.openridePromptModal
+      ? await window.openridePromptModal({
+          title: "Interromper corrida em andamento",
+          message: `Informe obrigatoriamente o motivo da interrupção da corrida ${bookingId} (mínimo 5 caracteres — ficará registrado para segurança de ambos):`,
+          inputLabel: "Motivo da interrupção",
+          placeholder: "Ex.: Problema mecânico no veículo",
+          confirmLabel: "Interromper corrida",
+          cancelLabel: "Voltar",
+          danger: true,
+          minLength: 5,
+        })
+      : window.prompt(
+          `Interrupção de corrida EM ANDAMENTO (${bookingId}). Informe obrigatoriamente o motivo (mín. 5 caracteres):`,
+        );
+    if (entered === null || entered.trim().length < 5) {
+      if (entered !== null && window.openrideToast) {
+        window.openrideToast("Informe um motivo válido (mínimo 5 caracteres) para interromper.", "error");
+      }
+      return;
+    }
+    reason = entered.trim();
+  } else {
+    const confirmed = window.openrideConfirmModal
+      ? await window.openrideConfirmModal({
+          title: "Confirmar cancelamento da corrida",
+          message:
+            `Tem certeza que deseja cancelar a corrida ${bookingId}? O passageiro será avisado. (No modo Pagar no Embarque via Pix Direto, nenhum valor foi cobrado pelo site; no modo pré-pago via API Pix, o estorno de 100% é disparado automaticamente.)`,
+          confirmLabel: "Sim, cancelar corrida",
+          cancelLabel: "Voltar e manter corrida",
+          danger: true,
+        })
+      : window.confirm(`Tem certeza que deseja cancelar a corrida ${bookingId}?`);
+    if (!confirmed) return;
+  }
+
+  return runLockedAction(`cancel:${bookingId}`, triggerBtn, async () => {
+    const msg = document.getElementById("bookingActionMsg");
+    const res = await fetch(`/api/me/bookings/${encodeURIComponent(bookingId)}/cancel`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        reason,
+        lat: state.lastDriverCoords?.lat,
+        lng: state.lastDriverCoords?.lng,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    msg.innerHTML = res.ok
+      ? `<span class="ok">${escapeHtml(data.response?.explanation || "Corrida cancelada.")}</span>`
+      : `<span class="err">${escapeHtml(data.error || "Falha ao cancelar.")}</span>`;
+    await loadDashboard();
+  });
+}
+
+export async function openDriverChat(bookingId) {
+  state.activeChatBookingId = bookingId;
+  state.driverChatMessagesCache = [];
+  document.getElementById("driverChatTitle").textContent = `Reserva ${bookingId}`;
+  const dlg = document.getElementById("driverChatDialog");
+  if (dlg && typeof dlg.showModal === "function") dlg.showModal();
+  await loadDriverChatMessages(bookingId);
+}
+
+export function closeDriverChat() {
+  const dlg = document.getElementById("driverChatDialog");
+  if (dlg && dlg.open) dlg.close();
+  state.activeChatBookingId = null;
+}
+
+export function renderDriverChatMessages() {
+  const box = document.getElementById("driverChatMessages");
+  if (!box) return;
+  if (state.driverChatMessagesCache.length === 0) {
+    box.innerHTML = `<div class="muted" style="font-size:0.82rem;">Nenhuma mensagem ainda nesta corrida.</div>`;
+    return;
+  }
+  box.innerHTML = state.driverChatMessagesCache
+    .map((m) => {
+      const cls = m.senderRole === "driver" ? "me" : "other";
+      const ts = new Date(m.createdAtIso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+      return `<div class="chat-msg ${cls}">
+        <div style="font-size:0.72rem;color:var(--muted);margin-bottom:2px;"><strong>${escapeHtml(m.senderName)}</strong> · ${escapeHtml(ts)}</div>
+        <div>${escapeHtml(m.body)}</div>
+      </div>`;
+    })
+    .join("");
+  box.scrollTop = box.scrollHeight;
+}
+
+export async function loadDriverChatMessages(bookingId) {
+  try {
+    const res = await fetch(`/api/me/bookings/${encodeURIComponent(bookingId)}/chat`, {
+      credentials: "same-origin",
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    state.driverChatMessagesCache = data.messages || [];
+    renderDriverChatMessages();
+  } catch {
+    // ignore
+  }
+}
+
+export async function submitDriverPassengerRecommendation(bookingId) {
+  const ratingStr = window.openridePromptModal
+    ? await window.openridePromptModal({
+        title: "Recomendação anônima sobre o passageiro",
+        message: `Informe uma nota de 1 a 5 para a corrida ${bookingId}:`,
+        inputLabel: "Nota (1 a 5)",
+        inputType: "number",
+        defaultValue: "5",
+        confirmLabel: "Continuar",
+        cancelLabel: "Cancelar",
+        minLength: 1,
+      })
+    : window.prompt(`Recomendação ANÔNIMA sobre o passageiro da corrida ${bookingId} — informe uma nota de 1 a 5:`, "5");
+  if (ratingStr === null || !ratingStr.trim()) return;
+  const rating = Number(ratingStr);
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+    if (window.openrideToast) window.openrideToast("Nota inválida (use 1 a 5).", "error");
+    return;
+  }
+  const comment = window.openridePromptModal
+    ? await window.openridePromptModal({
+        title: "Comentário anônimo",
+        message: "Escreva um breve comentário (passará por moderação antes de ser publicado):",
+        inputLabel: "Comentário (mínimo 4 caracteres)",
+        placeholder: "Ex.: Passageiro pontual e educado",
+        confirmLabel: "Enviar recomendação",
+        cancelLabel: "Cancelar",
+        minLength: 4,
+      })
+    : window.prompt("Escreva um breve comentário anônimo (será aprovado por um administrador antes de ser publicado):");
+  if (comment === null || comment.trim().length < 4) {
+    if (comment !== null && window.openrideToast) {
+      window.openrideToast("Comentário muito curto (mín. 4 caracteres).", "error");
+    }
+    return;
+  }
+  try {
+    const res = await fetch(`/api/me/bookings/${encodeURIComponent(bookingId)}/recommendation`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rating, comment: comment.trim() }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (window.openrideToast) {
+      window.openrideToast(
+        res.ok ? (data.message || "Recomendação anônima enviada para moderação!") : (data.error || "Falha ao enviar."),
+        res.ok ? "success" : "error",
+      );
+    }
+  } catch {
+    if (window.openrideToast) window.openrideToast("Erro de rede ao enviar recomendação.", "error");
+  }
+}
+
+export async function retryRefund(bookingId, triggerBtn) {
+  return runLockedAction(`refund:${bookingId}`, triggerBtn, async () => {
+    const msg = document.getElementById("bookingActionMsg");
+    const res = await fetch(`/api/me/bookings/${encodeURIComponent(bookingId)}/retry-refund`, {
+      method: "POST",
+      credentials: "same-origin",
+    });
+    const data = await res.json().catch(() => ({}));
+    msg.innerHTML = res.ok
+      ? `<span class="ok">Estorno Pix reprocessado com sucesso!</span>`
+      : `<span class="err">${escapeHtml(data.error || "Ainda não foi possível concluir o estorno.")}</span>`;
+    await loadDashboard();
+  });
+}
+
+export async function blockWindow() {
+  const endpoint =
+    state.authMode === "cookie"
+      ? "/api/me/block"
+      : `/api/driver/${encodeURIComponent(state.activeDriverId)}/block`;
+  const headers = { "Content-Type": "application/json" };
+  if (state.authMode === "legacy-token") headers.Authorization = `Bearer ${state.legacyToken}`;
+
+  const rawStart = document.getElementById("blkStart").value.trim();
+  const rawEnd = document.getElementById("blkEnd").value.trim();
+  const startDate = new Date(rawStart);
+  const endDate = new Date(rawEnd);
+  if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime()) || startDate >= endDate) {
+    document.getElementById("blockMsg").innerHTML = `<span class="err">Informe um horário de início e fim válidos (início antes do fim).</span>`;
+    return;
+  }
+
+  const res = await fetch(endpoint, {
+    method: "POST",
+    credentials: "same-origin",
+    headers,
+    body: JSON.stringify({
+      startAtIso: startDate.toISOString(),
+      endAtIso: endDate.toISOString(),
+      reason: "folga_manual",
+    }),
+  });
+  const data = await res.json();
+  document.getElementById("blockMsg").innerHTML = res.ok
+    ? `<span class="ok">Horário bloqueado na sua agenda!</span>`
+    : `<span class="err">${escapeHtml(data.reason || data.error || "Erro ao bloquear.")}</span>`;
+  await loadDashboard();
+}
+
+export async function loadOpenRequests() {
+  if (state.authMode !== "cookie") return;
+  const list = document.getElementById("openRequestsList");
+  if (!list) return;
+  const highlightedReqId = new URLSearchParams(location.search).get("request");
+  try {
+    const res = await fetch("/api/me/open-requests", { credentials: "same-origin" });
+    if (!res.ok) return;
+    const data = await res.json();
+    const items = data.openRequests || [];
+    if (items.length === 0) {
+      list.innerHTML = highlightedReqId
+        ? "Nenhum pedido aberto no momento (o pedido do link pode já ter sido fechado)."
+        : "Nenhum pedido aberto ou proposta direta no momento.";
+      return;
+    }
+    const anchorSourceLabels = {
+      active_ride_dropoff: "ponto final da sua corrida atual",
+      live_gps: "seu GPS atual",
+      base_location: "sua região base",
+    };
+    list.innerHTML = items
+      .map((r) => {
+        const isDirect = r.visibility === "direct_only";
+        const isTrustedNet = r.visibility === "trusted_network";
+        const minBrl = (r.minPriceCents / 100).toFixed(2);
+        const maxBrl = (r.maxPriceCents / 100).toFixed(2);
+        const floorBrl = (r.driverMinFloorCents / 100).toFixed(2).replace(".", ",");
+        const anchorDesc = anchorSourceLabels[r.anchorSource] || "sua posição";
+        const directPill = isDirect
+          ? `<span class="or-direct-badge">⭐ Proposta Direta Exclusiva</span>`
+          : isTrustedNet
+            ? `<span class="pill" style="font-size:0.72rem;">🤝 Rede de Indicação</span>`
+            : "";
+        const prefParts = [];
+        if (r.preferredVehicleClass) prefParts.push(r.preferredVehicleClass.toUpperCase());
+        if (r.preferredVehicleModel) prefParts.push(r.preferredVehicleModel);
+        if (Array.isArray(r.preferredFeatures) && r.preferredFeatures.length > 0) {
+          prefParts.push(r.preferredFeatures.join(", "));
+        }
+        const vehPrefBadge =
+          prefParts.length > 0
+            ? `<div class="muted" style="font-size:0.8rem;margin-top:2px;color:var(--accent);">🚘 Preferência: ${escapeHtml(prefParts.join(" · "))}${r.allowOtherVehiclesInRadius === false ? " (estrito)" : ""}</div>`
+            : "";
+        const paxCountTxt =
+          typeof r.passengerRequestedRidesCount === "number" && r.passengerRequestedRidesCount > 0
+            ? ` (${r.passengerRequestedRidesCount} ${r.passengerRequestedRidesCount === 1 ? "viagem solicitada" : "viagens solicitadas"})`
+            : "";
+        const radiusPill = r.withinAlertRadius
+          ? `<span class="pill" style="font-size:0.72rem;">✓ No seu raio (${r.deadheadKm.toFixed(1).replace(".", ",")} km de ${escapeHtml(anchorDesc)})</span>`
+          : `<span class="pill demo" style="font-size:0.72rem;">${r.deadheadKm.toFixed(1).replace(".", ",")} km de ${escapeHtml(anchorDesc)}</span>`;
+        const marginBadge = r.belowFloor
+          ? `<div style="margin-top:4px;color:var(--amber);font-size:0.82rem;font-weight:600;">⚠ ${escapeHtml(r.floorWarning || `Abaixo do seu piso estimado (R$ ${floorBrl}) — você decide se aceita.`)}</div>`
+          : `<div style="margin-top:4px;color:var(--green);font-size:0.82rem;font-weight:600;">✓ Dentro do seu piso (piso estimado R$ ${floorBrl})</div>`;
+        const conflictBadge = r.hasScheduleConflict
+          ? `<div style="margin-top:4px;color:var(--err, #f87171);font-size:0.82rem;font-weight:600;">⚠ Conflito com um horário já ocupado na sua agenda.</div>`
+          : "";
+        const reqIdEsc = escapeHtml(r.requestId);
+        const isHighlighted = highlightedReqId && r.requestId === highlightedReqId;
+        const highlightStyle = isHighlighted
+          ? "border:2px solid var(--green);box-shadow:0 0 0 3px rgba(52,211,153,0.22);"
+          : isDirect
+            ? "border:1.5px solid rgba(245,158,11,0.6);"
+            : "";
+        const declineBtn = isDirect
+          ? `<button type="button" class="danger small" data-openreq-action="decline" data-req-id="${reqIdEsc}">Recusar Proposta</button>`
+          : "";
+        return `
+          <div class="slot" id="openReq-${reqIdEsc}" style="flex-direction:column;align-items:stretch;gap:8px;${highlightStyle}">
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <strong>${escapeHtml(r.pickup.zoneLabel)} → ${escapeHtml(r.dropoff.zoneLabel)}</strong>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                  ${directPill}
+                  ${radiusPill}
+                  <span class="pill">R$ ${escapeHtml(minBrl.replace(".", ","))} – R$ ${escapeHtml(maxBrl.replace(".", ","))}</span>
+                </div>
+              </div>
+              <div class="muted" style="font-size:0.82rem;margin-top:3px;">
+                Passageiro: <strong>${escapeHtml(r.passengerName)}</strong>${escapeHtml(paxCountTxt)} · ${r.estimatedDistanceKm.toFixed(2).replace(".", ",")} km · ~${r.estimatedDurationMin} min · ${escapeHtml(formatLocalPtBr(r.scheduledAtIso))}
+              </div>
+              ${vehPrefBadge}
+              ${r.notes ? `<div class="muted" style="font-size:0.81rem;margin-top:2px;">Obs.: ${escapeHtml(r.notes)}</div>` : ""}
+              ${marginBadge}
+              ${conflictBadge}
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <label for="acceptFare-${reqIdEsc}" style="margin:0;font-size:0.82rem;">Aceitar por (R$):</label>
+              <input id="acceptFare-${reqIdEsc}" type="number" step="0.50" min="${minBrl}" max="${maxBrl}" value="${maxBrl}" style="width:120px;margin:0;" />
+              <button type="button" class="green small" data-openreq-action="accept" data-req-id="${reqIdEsc}">${isDirect ? "Aceitar Proposta Direta" : "Aceitar Corrida Primeiro"}</button>
+              ${declineBtn}
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+    if (highlightedReqId) {
+      const target = document.getElementById(`openReq-${highlightedReqId}`);
+      if (target) target.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  } catch {
+    // ignore transient fetch errors
+  }
+}
+
+export async function acceptOpenRequest(requestId, triggerBtn) {
+  return runLockedAction(`accept:${requestId}`, triggerBtn, async () => {
+    const msg = document.getElementById("openRequestsMsg");
+    const fareInput = document.getElementById(`acceptFare-${requestId}`);
+    const acceptedFareCents = Math.round(Number(fareInput?.value || 0) * 100);
+    if (!Number.isSafeInteger(acceptedFareCents) || acceptedFareCents <= 0) {
+      msg.innerHTML = `<span class="err">Informe um valor válido dentro da faixa.</span>`;
+      return;
+    }
+    msg.textContent = "Confirmando corrida...";
+    const res = await fetch(`/api/me/open-requests/${encodeURIComponent(requestId)}/accept`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ acceptedFareCents }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.ok) {
+      const contactNote = data.passengerContact ? ` · Contato: ${escapeHtml(data.passengerContact)}` : "";
+      const navHtml = data.navigationLinks
+        ? `<div class="or-maps-links-row">
+            <a class="or-maps-link-btn" href="${escapeHtml(data.navigationLinks.pickupNavigationUrl)}" target="_blank" rel="noopener">📍 Ir até Embarque / GPS (Maps ↗)</a>
+            <a class="or-maps-link-btn primary-route" href="${escapeHtml(data.navigationLinks.fullRouteUrl)}" target="_blank" rel="noopener">🗺️ Rota Completa A → B (Maps ↗)</a>
+          </div>`
+        : "";
+      msg.innerHTML = `<span class="ok">Corrida ${escapeHtml(data.bookingId)} aceita (Embarque ${escapeHtml(data.boardingCode)}) por R$ ${(data.acceptedFareCents / 100).toFixed(2).replace(".", ",")}${contactNote}</span>${navHtml}`;
+      if (window.openrideToast) window.openrideToast(`Corrida aceita! Embarque ${data.boardingCode}`, "success");
+      await loadDashboard();
+    } else {
+      msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível aceitar este pedido.")}</span>`;
+      await loadOpenRequests();
+    }
+  });
+}
+
+export async function declineDirectRequest(requestId, triggerBtn) {
+  return runLockedAction(`decline:${requestId}`, triggerBtn, async () => {
+    const msg = document.getElementById("openRequestsMsg");
+    const res = await fetch(`/api/me/open-requests/${encodeURIComponent(requestId)}/decline`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: "Indisponível para este horário/valor no momento." }),
+    });
+    const data = await res.json().catch(() => ({}));
+    msg.innerHTML = res.ok
+      ? `<span class="ok">Proposta direta recusada. O passageiro foi avisado e pode abrir o pedido para outros motoristas da região.</span>`
+      : `<span class="err">${escapeHtml(data.error || "Erro ao recusar proposta.")}</span>`;
+    await loadOpenRequests();
+  });
+}
+
+export async function unblockWindow(slotId, triggerBtn) {
+  return runLockedAction(`unblock:${slotId}`, triggerBtn, async () => {
+    const msg = document.getElementById("blockMsg");
+    const res = await fetch(`/api/me/block/${encodeURIComponent(slotId)}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+    });
+    const data = await res.json().catch(() => ({}));
+    msg.innerHTML = res.ok
+      ? `<span class="ok">Bloqueio removido — horário liberado na agenda!</span>`
+      : `<span class="err">${escapeHtml(data.error || "Erro ao remover bloqueio.")}</span>`;
+    await loadDashboard();
+  });
+}
+
+export function initRidesChatListeners() {
+  document.getElementById("driverChatForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!state.activeChatBookingId) return;
+    const input = document.getElementById("driverChatInput");
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    const res = await fetch(`/api/me/bookings/${encodeURIComponent(state.activeChatBookingId)}/chat`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    const data = await res.json();
+    if (res.ok && data.message) {
+      if (!state.driverChatMessagesCache.some((m) => m.messageId === data.message.messageId)) {
+        state.driverChatMessagesCache.push(data.message);
+        renderDriverChatMessages();
+      }
+    } else if (window.openrideToast) {
+      window.openrideToast(data.error || "Erro ao enviar mensagem.", "error");
+    }
+  });
+}

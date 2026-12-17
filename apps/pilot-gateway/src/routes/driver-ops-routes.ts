@@ -1,0 +1,2005 @@
+import express from "express";
+import {
+  CURRENT_TERMS_VERSION,
+  buildClearSessionCookieHeader,
+  buildClearTrustedDeviceCookieHeader,
+  type AuthenticatedDriver,
+  type ModelMatchAlertScope,
+} from "../driver-auth.js";
+import path from "node:path";
+import fs from "node:fs";
+import { loadDriverPolicyFromFile, saveDriverPolicyAtomic } from "@openride/agents";
+import {
+  DriverPolicySchema,
+  OPENRIDE_APP_VERSION,
+  generatePixBrCode,
+  type KycDocumentKind,
+} from "@openride/protocol";
+import { buildRideNavigationLinks } from "../dispatch-matcher.js";
+import { normalizeBrazilWhatsAppE164 } from "../whatsapp-alerts.js";
+import {
+  formatKycSubmittedReviewerEmail,
+  formatNewRecommendationAdminEmail,
+  formatTestAlertEmail,
+  normalizeEmailAddress,
+} from "../email-alerts.js";
+import crypto from "node:crypto";
+import { extractCdtPdfMetadata } from "../cdt-pdf-parser.js";
+import { KycDocumentValidationError } from "../kyc-vault.js";
+import { assertSafePixApiBaseUrl } from "@openride/mcp-driver-tools";
+import { SsrfBlockedError, assertSafeAgentUrlWithDns } from "@openride/directory";
+import { RideChatService } from "../ride-chat.js";
+import { snapToH3Center } from "@openride/telemetry";
+import { getClientIp, pickEditablePolicyFields, safeWriteSse } from "../gateway-helpers.js";
+import { type GatewayRouteContext } from "./gateway-context.js";
+
+export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router {
+  const router = express.Router();
+  const {
+    alertTestIpRateLimiter,
+    alertTestRateLimiter,
+    auth,
+    avatarStore,
+    broadcastTelemetrySnapshot,
+    chatRateLimiter,
+    clearDriverLivePresence,
+    closeDriverSseStreams,
+    dataDir,
+    decommissionDriverAgent,
+    demoPixMap,
+    directory,
+    dispatchPendingOpenRidesForDriver,
+    driverAlertClients,
+    driverGpsRateLimiter,
+    driverLastKnownCoords,
+    driverLiveEphemeralIds,
+    drivers,
+    emailAlertNotifier,
+    enforceAllApprovedCnhValidity,
+    executeSafeCancellation,
+    getDriverSession,
+    getOrCreateDriverFinanceStore,
+    getPublicBaseUrl,
+    getResolvedPublicBaseUrl,
+    googleOAuth,
+    kycUploadRateLimiter,
+    kycVault,
+    legalOperatorName,
+    liveFeedSseClients,
+    liveNotifications,
+    loginRateLimiter,
+    mode,
+    multiplexer,
+    nowFn,
+    nudgeRateLimiter,
+    onTrace,
+    openRideBoard,
+    passenger,
+    paymentAdapter,
+    pushBookingChatEvent,
+    pushBookingNudgeEvent,
+    pushBookingTrackingUpdate,
+    pushSubRateLimiter,
+    recommendationRateLimiter,
+    recommendations,
+    requireDriverAccessForParam,
+    requireKyc,
+    requireOwnDriverSession,
+    reviewerAlertEmail,
+    rideChat,
+    telemetry,
+    traces,
+    trackDriverEphemeralId,
+    whatsappAlertNotifier,
+  } = ctx;
+
+  router.get("/api/me/dashboard", requireOwnDriverSession, async (req, res) => {
+      const session = (req as express.Request & { driverSession: AuthenticatedDriver }).driverSession;
+      await enforceAllApprovedCnhValidity();
+      const srv = drivers.get(session.driverId);
+      const policyFile = path.join(dataDir, "policies", `${session.driverId}.json`);
+      const policy =
+        srv?.policy ?? (fs.existsSync(policyFile) ? loadDriverPolicyFromFile(policyFile) : null);
+      if (!policy) {
+        return res.status(404).json({ error: "Perfil do motorista não encontrado." });
+      }
+      const pix = auth.getPixConfig(session.driverId);
+      const pixApi = auth.getPixApiConfig(session.driverId);
+      const verification = auth.ensureVerificationRecord(
+        session.driverId,
+        requireKyc ? "PENDING_DOCUMENTS" : "APPROVED",
+      );
+      const activeSlots = srv ? srv.ledger.listActiveSlots(srv.driverId) : [];
+      const activeBookingIds = activeSlots
+        .filter((s) => s.status === "CONFIRMED")
+        .map((s) => s.bookingId)
+        .filter((id): id is string => Boolean(id));
+      const pubBase = getPublicBaseUrl(req);
+      const publicSlug = auth.getPublicSlug(session.driverId);
+      const financeCloudSyncEnabled = auth.getFinanceCloudSyncEnabled(session.driverId);
+      return res.json({
+        mode,
+        appVersion: OPENRIDE_APP_VERSION,
+        publicBaseUrl: pubBase,
+        publicSlug,
+        publicBookingUrl: `${pubBase}/book/${encodeURIComponent(publicSlug || session.driverId)}`,
+        fallbackBookingUrl: `${pubBase}/book/${encodeURIComponent(session.driverId)}`,
+        a2aCardPublicUrl: `${pubBase}/a2a/${encodeURIComponent(session.driverId)}/.well-known/agent-card.json`,
+        financeStorageMode: financeCloudSyncEnabled ? "cloud_opt_in" : "local_first",
+        financeCloudSyncEnabled,
+        requireKyc,
+        agentActive: Boolean(srv),
+        driverId: session.driverId,
+        email: session.email,
+        url: srv?.url,
+        hasPixKeyConfigured: Boolean(pix?.pixKey),
+        pixApiProvider: pixApi?.provider ?? "bcb_simulator",
+        hasExternalPixApiConfigured: Boolean(
+          pixApi && pixApi.provider !== "bcb_simulator" && pixApi.apiBaseUrl && pixApi.apiToken,
+        ),
+        verification,
+        verificationDocs: auth.listVerificationDocs(session.driverId, true),
+        missingRequiredKinds: auth.getMissingRequiredKycKinds(session.driverId),
+        vehicle: auth.getVehicleInfo(session.driverId),
+        profilePrivacy: auth.getDriverProfilePrivacy(session.driverId),
+        hasAvatar: avatarStore.hasAvatar(session.driverId),
+        avatarUrl: avatarStore.hasAvatar(session.driverId)
+          ? `/api/public/drivers/${encodeURIComponent(session.driverId)}/avatar`
+          : undefined,
+        completedRidesCount: srv ? (srv.ledger.countCompletedRides?.(srv.driverId) ?? 0) : 0,
+        twoFactor: auth.getTwoFactorStatus(session.driverId, nowFn().getTime()),
+        trustedDevices: auth.listTrustedDevices(session.driverId, nowFn().getTime()),
+        onlineState: auth.getDriverOnlineState(session.driverId),
+        pushSubscriptionsCount: liveNotifications.listPushSubscriptions("driver", session.driverId).length,
+        hasGoogleLinked: Boolean(auth.getDriverExtendedPrivacyExport(session.driverId, nowFn().getTime())?.hasGoogleLinked),
+        googleOAuthEnabled: Boolean(googleOAuth),
+        policy,
+        activeSlots,
+        passengerContactsByBooking: srv
+          ? openRideBoard.getClaimedContactsForDriver(srv.driverId, activeBookingIds)
+          : {},
+        settlements: srv
+          ? srv.ledger.listBookingSettlements(srv.driverId).map((s) => ({
+              ...s,
+              cancelTokenHash: undefined,
+            }))
+          : [],
+        trackings: srv
+          ? srv.ledger.listBookingTrackings(srv.driverId).map((t) => ({
+              ...t,
+              navigationLinks:
+                t.pickupLat !== undefined && t.pickupLng !== undefined
+                  ? buildRideNavigationLinks(
+                      { lat: t.pickupLat, lng: t.pickupLng },
+                      t.dropoffLat !== undefined && t.dropoffLng !== undefined
+                        ? { lat: t.dropoffLat, lng: t.dropoffLng }
+                        : undefined,
+                    )
+                  : undefined,
+            }))
+          : [],
+        alertPrefs: auth.getDriverAlertPrefs(session.driverId),
+        whatsappProvider: whatsappAlertNotifier.providerName,
+        emailProvider: emailAlertNotifier.providerName,
+        recentTraces: traces.filter((t) => t.agentId === session.driverId).slice(-25),
+      });
+    });
+
+  router.put("/api/me/public-link", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const rawSlug =
+        req.body && typeof req.body.publicSlug === "string" ? req.body.publicSlug : null;
+      const result = auth.updatePublicSlug(session.driverId, rawSlug);
+      if (!result.ok) {
+        return res.status(result.status).json({ error: result.error });
+      }
+      const pubBase = getPublicBaseUrl(req);
+      const slugOrId = result.publicSlug || session.driverId;
+      return res.json({
+        ok: true,
+        driverId: session.driverId,
+        publicSlug: result.publicSlug,
+        publicBookingUrl: `${pubBase}/book/${encodeURIComponent(slugOrId)}`,
+        fallbackBookingUrl: `${pubBase}/book/${encodeURIComponent(session.driverId)}`,
+      });
+    });
+
+  router.get("/api/me/alerts", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      return res.json({
+        prefs: auth.getDriverAlertPrefs(session.driverId),
+        whatsappProvider: whatsappAlertNotifier.providerName,
+        emailProvider: emailAlertNotifier.providerName,
+      });
+    });
+
+  router.put("/api/me/alerts", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const rawPhone =
+        req.body?.whatsapp !== undefined
+          ? String(req.body.whatsapp ?? "").trim()
+          : undefined;
+
+      let normalizedE164: string | null | undefined;
+      if (rawPhone !== undefined) {
+        if (rawPhone === "") {
+          normalizedE164 = null;
+        } else {
+          const parsed = normalizeBrazilWhatsAppE164(rawPhone);
+          if (!parsed) {
+            return res.status(422).json({
+              error: "Número de WhatsApp inválido. Informe DDD + número (ex.: (11) 99999-8888).",
+            });
+          }
+          normalizedE164 = parsed;
+        }
+      }
+
+      const rawAlertEmail =
+        req.body?.alertEmail !== undefined
+          ? String(req.body.alertEmail ?? "").trim()
+          : undefined;
+
+      let normalizedAlertEmail: string | null | undefined;
+      if (rawAlertEmail !== undefined) {
+        if (rawAlertEmail === "") {
+          normalizedAlertEmail = null;
+        } else {
+          const parsedEmail = normalizeEmailAddress(rawAlertEmail);
+          if (!parsedEmail) {
+            return res.status(422).json({
+              error: "Endereço de e-mail inválido para alertas (ex.: motorista@example.com).",
+            });
+          }
+          normalizedAlertEmail = parsedEmail;
+        }
+      }
+
+      const radiusKm = Number(req.body?.alertRadiusKm ?? 10);
+      if (!Number.isFinite(radiusKm) || radiusKm < 1 || radiusKm > 80) {
+        return res.status(422).json({ error: "O raio de alerta deve estar entre 1 km e 80 km." });
+      }
+
+      const existing = auth.getDriverAlertPrefs(session.driverId);
+      const nextWhatsappEnabled =
+        req.body?.whatsappAlertsEnabled !== undefined
+          ? req.body.whatsappAlertsEnabled === true
+          : existing.whatsappAlertsEnabled;
+      const nextEmailEnabled =
+        req.body?.emailAlertsEnabled !== undefined
+          ? req.body.emailAlertsEnabled === true
+          : existing.emailAlertsEnabled;
+      const fromBase = req.body?.alertFromBaseWhenOffline !== false;
+
+      const effectivePhone =
+        normalizedE164 === undefined ? existing.whatsappE164 : normalizedE164 ?? undefined;
+      const effectiveEmail =
+        normalizedAlertEmail === undefined
+          ? existing.alertEmail
+          : normalizedAlertEmail === null
+            ? session.email.trim().toLowerCase()
+            : normalizedAlertEmail;
+
+      if (nextWhatsappEnabled && !effectivePhone && req.body?.whatsappAlertsEnabled === true) {
+        return res.status(422).json({
+          error: "Informe seu número de WhatsApp com DDD para ativar os alertas automáticos.",
+        });
+      }
+      if (nextEmailEnabled && !effectiveEmail && req.body?.emailAlertsEnabled === true) {
+        return res.status(422).json({
+          error: "Informe um e-mail válido para ativar os alertas automáticos por e-mail.",
+        });
+      }
+
+      const rawModelScope = req.body?.alertOnModelMatchScope;
+      const alertOnModelMatchScope: ModelMatchAlertScope | undefined =
+        rawModelScope === "anywhere" || rawModelScope === "state" || rawModelScope === "off"
+          ? rawModelScope
+          : undefined;
+
+      const saved = auth.upsertDriverAlertPrefs(
+        session.driverId,
+        {
+          whatsappE164: normalizedE164,
+          whatsappAlertsEnabled: nextWhatsappEnabled,
+          alertEmail: normalizedAlertEmail,
+          emailAlertsEnabled: nextEmailEnabled,
+          alertRadiusKm: radiusKm,
+          alertFromBaseWhenOffline: fromBase,
+          alertOnModelMatchScope,
+        },
+        nowFn().toISOString(),
+      );
+
+      if (saved.emailAlertsEnabled || saved.whatsappAlertsEnabled) {
+        void dispatchPendingOpenRidesForDriver(session.driverId, { ignoreCooldown: true });
+      }
+
+      return res.json({
+        ok: true,
+        prefs: saved,
+        whatsappProvider: whatsappAlertNotifier.providerName,
+        emailProvider: emailAlertNotifier.providerName,
+      });
+    });
+
+  router.post("/api/me/alerts/test", requireOwnDriverSession, async (req, res) => {
+      const session = getDriverSession(req);
+      // SEC-A1: Prevent open spam relay by unverified accounts + enforce per-IP rate limit
+      if (requireKyc && !drivers.has(session.driverId)) {
+        return res.status(403).json({
+          code: "KYC_REQUIRED_FOR_ALERT_TEST",
+          error:
+            "O disparo de alerta de teste é liberado automaticamente assim que sua verificação CNH+EAR e CRLV-e for aprovada. Suas preferências já estão salvas!",
+        });
+      }
+      const ipBucketKey = `alerttestip:${getClientIp(req)}`;
+      const ipRate = alertTestIpRateLimiter.check(ipBucketKey);
+      if (!ipRate.allowed) {
+        res.setHeader("Retry-After", String(ipRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitos testes de alerta deste endereço. Aguarde ${ipRate.retryAfterSeconds}s.`,
+        });
+      }
+      const channel = req.body?.channel === "email" ? "email" : "whatsapp";
+      const bucketKey = channel === "email" ? `emailtest:${session.driverId}` : `watest:${session.driverId}`;
+      const rate = alertTestRateLimiter.check(bucketKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitos testes de ${channel === "email" ? "e-mail" : "WhatsApp"} seguidos. Aguarde ${rate.retryAfterSeconds}s.`,
+        });
+      }
+      alertTestRateLimiter.recordFailure(bucketKey);
+      alertTestIpRateLimiter.recordFailure(ipBucketKey);
+
+      const pref = auth.getDriverAlertPrefs(session.driverId);
+
+      if (channel === "email") {
+        if (!pref.alertEmail) {
+          return res.status(422).json({ error: "Salve primeiro um endereço de e-mail válido." });
+        }
+        if (emailAlertNotifier.providerName === "disabled") {
+          return res.status(503).json({
+            error:
+              "Envio automático por e-mail ainda não está ativado neste servidor. Suas preferências já estão salvas!",
+          });
+        }
+        const mail = formatTestAlertEmail(pref.alertRadiusKm, getResolvedPublicBaseUrl());
+        const result = await emailAlertNotifier.sendEmailAlert({
+          toEmail: pref.alertEmail,
+          subject: mail.subject,
+          text: mail.text,
+          html: mail.html,
+          priority: "broadcast",
+        });
+        if (!result.ok) {
+          return res.status(502).json({ error: result.error || "Falha ao enviar teste por e-mail." });
+        }
+        return res.json({
+          ok: true,
+          channel: "email",
+          provider: result.provider,
+          externalId: result.externalId,
+        });
+      }
+
+      if (!pref.whatsappE164) {
+        return res.status(422).json({ error: "Salve primeiro seu número de WhatsApp com DDD." });
+      }
+      if (whatsappAlertNotifier.providerName === "disabled") {
+        return res.status(503).json({
+          error:
+            "Envio automático WhatsApp ainda não foi ativado no servidor (configure OPENRIDE_WHATSAPP_PROVIDER no .env da Hostinger). Suas preferências já estão salvas!",
+        });
+      }
+
+      const result = await whatsappAlertNotifier.sendTextAlert({
+        toE164: pref.whatsappE164,
+        text: `✅ Teste OpenRide: seus alertas automáticos de viagem avulsa estão ativos para um raio de ${pref.alertRadiusKm} km (${getResolvedPublicBaseUrl()}/meu-painel).`,
+      });
+      if (!result.ok) {
+        return res.status(502).json({ error: result.error || "Falha ao enviar teste no WhatsApp." });
+      }
+      return res.json({
+        ok: true,
+        channel: "whatsapp",
+        provider: result.provider,
+        externalId: result.externalId,
+      });
+    });
+
+  router.get("/api/me/privacy/export", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      res.setHeader("Cache-Control", "no-store");
+      const nowMs = nowFn().getTime();
+      const srv = drivers.get(session.driverId);
+      const policyFile = path.join(dataDir, "policies", `${session.driverId}.json`);
+      const policy =
+        srv?.policy ?? (fs.existsSync(policyFile) ? loadDriverPolicyFromFile(policyFile) : null);
+      const prefs = auth.getDriverAlertPrefs(session.driverId);
+      const cloudFinanceOptIn = auth.getFinanceCloudSyncEnabled(session.driverId);
+      let cloudFinanceData: Record<string, unknown> | null = null;
+      if (cloudFinanceOptIn) {
+        const fStore = getOrCreateDriverFinanceStore(session.driverId);
+        cloudFinanceData = {
+          entries: fStore.listEntries(session.driverId),
+          workSessions: fStore.listWorkSessions(session.driverId),
+          goals: fStore.getGoals(session.driverId),
+          vehicleProfile: fStore.getVehicleProfile(session.driverId),
+          apiKeys: fStore.listFinanceApiKeys(session.driverId),
+        };
+      }
+
+      // Read operational ledger even if driver agent is currently suspended/offline in RAM
+      const activeSlots = multiplexer.sharedLedger.listActiveSlots(session.driverId);
+      const settlements = multiplexer.sharedLedger
+        .listBookingSettlements(session.driverId)
+        .map((s) => ({ ...s, cancelTokenHash: undefined }));
+      const liveTrackings = multiplexer.sharedLedger.listBookingTrackings(session.driverId);
+
+      const extendedAccount = auth.getDriverExtendedPrivacyExport(session.driverId, nowMs);
+      const pushSubscriptions = liveNotifications
+        .listPushSubscriptions("driver", session.driverId)
+        .map((s) => ({
+          subId: s.subId,
+          endpointHost: (() => {
+            try {
+              return new URL(s.endpoint).host;
+            } catch {
+              return "unknown";
+            }
+          })(),
+          userAgent: s.userAgent ?? null,
+          createdAtIso: s.createdAtIso,
+          updatedAtIso: s.updatedAtIso,
+        }));
+
+      const payload = {
+        exportedAtIso: new Date(nowMs).toISOString(),
+        termsVersion: CURRENT_TERMS_VERSION,
+        legalOperatorName,
+        account: auth.getAccountPrivacyRecord(session.driverId) ?? null,
+        profileAndSecurity: extendedAccount,
+        hasAvatarOnDisk: avatarStore.hasAvatar(session.driverId),
+        vehicle: auth.getVehicleInfo(session.driverId),
+        policy,
+        verification: auth.getVerificationRecord(session.driverId) ?? null,
+        verificationDocuments: auth.listVerificationDocs(session.driverId, false),
+        alertPreferences: {
+          whatsappAlertsEnabled: prefs.whatsappAlertsEnabled,
+          whatsappMasked: prefs.whatsappMasked ?? null,
+          emailAlertsEnabled: prefs.emailAlertsEnabled,
+          alertEmail: prefs.alertEmail ?? null,
+          alertEmailMasked: prefs.alertEmailMasked ?? null,
+          alertRadiusKm: prefs.alertRadiusKm,
+          alertFromBaseWhenOffline: prefs.alertFromBaseWhenOffline,
+          alertOnModelMatchScope: prefs.alertOnModelMatchScope,
+          minAlertCooldownSec: prefs.minAlertCooldownSec,
+          updatedAtIso: prefs.updatedAtIso ?? null,
+        },
+        alertDeliveryLogs: openRideBoard.listAlertsForDriver(session.driverId),
+        chatMessages: rideChat.listByDriver(session.driverId),
+        recommendations: recommendations.listByDriverForExport(session.driverId),
+        webPushSubscriptions: pushSubscriptions,
+        centralActivityLogs: liveNotifications.listLogs("driver", session.driverId, 250),
+        financeStorageMode: cloudFinanceOptIn ? "cloud_opt_in" : "local_first",
+        financeStorageNote: cloudFinanceOptIn
+          ? "Cofre Remoto (opt-in) ativo: dados financeiros pessoais no servidor incluídos abaixo."
+          : "Modo Local-First ativo: seus lançamentos da Carteira ficam apenas no IndexedDB do seu dispositivo (zero cópia no servidor).",
+        cloudFinanceData,
+        activeSlots,
+        settlements,
+        bookingLiveTrackings: liveTrackings,
+        telemetryStorage:
+          "Mapa público usa RAM TTL 60s + agregação H3 anônima; enquanto Online, o último ponto de turno fica em auth.sqlite (limpo ao ficar Offline/Sair) e pontos de corridas ativas em booking_live_tracking (expurgados na exclusão de conta).",
+      };
+
+      if (req.query.download === "1") {
+        res.setHeader(
+          "Content-Disposition",
+          `attachment; filename="openride-lgpd-export-${session.driverId}.json"`,
+        );
+      }
+      return res.json(payload);
+    });
+
+  router.delete("/api/me/account", requireOwnDriverSession, async (req, res) => {
+      const session = getDriverSession(req);
+      const rateKey = `del:${session.driverId}`;
+      const rate = loginRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas inválidas. Aguarde ${rate.retryAfterSeconds}s.`,
+        });
+      }
+
+      const password = typeof req.body?.password === "string" ? req.body.password : "";
+      if (!auth.verifyDriverPassword(session.driverId, password)) {
+        loginRateLimiter.recordFailure(rateKey);
+        return res.status(403).json({
+          error: "Senha incorreta. Confirme sua senha atual para excluir a conta.",
+        });
+      }
+      loginRateLimiter.reset(rateKey);
+
+      const srv = drivers.get(session.driverId);
+      if (srv) {
+        const trackings = srv.ledger.listBookingTrackings(session.driverId);
+        const hasActiveRide = trackings.some(
+          (t) => t.liveStatus === "EN_ROUTE_PICKUP" || t.liveStatus === "IN_PROGRESS",
+        );
+        if (hasActiveRide) {
+          return res.status(409).json({
+            code: "ACTIVE_RIDE_IN_PROGRESS",
+            error: "Finalize ou cancele sua corrida em andamento antes de excluir sua conta.",
+          });
+        }
+      }
+
+      // 1. Purge any remaining encrypted KYC vault documents from disk
+      let purgedVaultDocs = 0;
+      for (const doc of auth.listVerificationDocs(session.driverId, true)) {
+        if (kycVault.purgeDocument(doc.docId)) {
+          purgedVaultDocs += 1;
+        }
+      }
+
+      // 2. Purge live GPS, ephemeral telemetry from RAM, and close live SSE streams
+      clearDriverLivePresence(session.driverId);
+      closeDriverSseStreams(session.driverId);
+
+      // 3. Purge any personal cloud wallet records + persisted GPS tracking rows per LGPD Art. 18
+      const purgedTrackingRows = multiplexer.sharedLedger.purgeLiveTrackingByDriver(session.driverId);
+      const purgedFinanceRows = multiplexer.sharedFinanceStore.purgeAllPersonalFinanceData(
+        session.driverId,
+      ).deletedRows;
+      multiplexer.purgeLegacyDriverFileIfPresent(session.driverId);
+
+      // 4. Decommission live A2A agent and remove from federated directory
+      await decommissionDriverAgent(session.driverId);
+
+      // 5. Remove policy JSON file on disk
+      const policyFile = path.join(dataDir, "policies", `${session.driverId}.json`);
+      if (fs.existsSync(policyFile)) {
+        fs.rmSync(policyFile, { force: true });
+      }
+
+      // 6. Delete SQLite account + avatar + chat + recommendations + live push/logs (driver + booking subs) + alert logs (LGPD Art. 18)
+      avatarStore.deleteAvatar(session.driverId);
+      rideChat.purgeByDriver(session.driverId);
+      recommendations.purgeByDriver(session.driverId);
+      const purgedLive = liveNotifications.purgeDriverAndRelatedBookings(session.driverId);
+      const purgedBoard = openRideBoard.purgeDriverData(session.driverId);
+      auth.deleteAccount(session.driverId);
+
+      // 7. Postcondition verification
+      const verifiedZeroAccount = !auth.getAccountPrivacyRecord(session.driverId);
+
+      // 8. Clear session + trusted device cookies and return zero-PII SHA-256 erasure receipt
+      res.setHeader("Set-Cookie", [
+        buildClearSessionCookieHeader(),
+        buildClearTrustedDeviceCookieHeader(),
+      ]);
+      const erasureId = `lgpd_${crypto.randomBytes(8).toString("hex")}`;
+      const subjectHash = crypto
+        .createHash("sha256")
+        .update(`erasure-audit:${session.driverId}`)
+        .digest("hex");
+
+      return res.json({
+        ok: true,
+        erasureReceipt: {
+          erasureId,
+          subjectHash,
+          purgedVaultDocs,
+          purgedFinanceRows,
+          purgedTrackingRows,
+          purgedPushSubs: purgedLive.deletedSubs,
+          purgedActivityLogs: purgedLive.deletedLogs,
+          purgedAlertLogs: purgedBoard.deletedAlertLogs,
+          verifiedZeroAccount,
+          deletedAtIso: nowFn().toISOString(),
+          retentionNote:
+            "Registros fiscais/financeiros estritamente necessários ao cumprimento de obrigação legal ou defesa regular de direitos podem ser retidos conforme Art. 16, I da LGPD.",
+        },
+      });
+    });
+
+  router.put("/api/me/policy", requireOwnDriverSession, async (req, res) => {
+      const session = (req as express.Request & { driverSession: AuthenticatedDriver }).driverSession;
+      const srv = drivers.get(session.driverId);
+      const policyFile = path.join(dataDir, "policies", `${session.driverId}.json`);
+      const currentPolicy =
+        srv?.policy ?? (fs.existsSync(policyFile) ? loadDriverPolicyFromFile(policyFile) : null);
+      if (!currentPolicy) return res.status(404).json({ error: "Perfil não encontrado." });
+      try {
+        const editable = pickEditablePolicyFields(req.body);
+        const merged = DriverPolicySchema.parse({
+          ...currentPolicy,
+          ...editable,
+          driverId: session.driverId,
+          // Never allow self-forging compliance or bypassing anti-SSRF via trustedPeers here
+          compliance: currentPolicy.compliance,
+          trustedPeers: currentPolicy.trustedPeers,
+        });
+        const updated = srv ? srv.updatePolicy(merged) : merged;
+        saveDriverPolicyAtomic(policyFile, updated);
+        // BUG-03 fix: keep auth.sqlite display_name and city synchronized with policy JSON
+        auth.updateAccountProfile(session.driverId, {
+          displayName: updated.displayName,
+          city: updated.serviceArea.city,
+        });
+        if (srv) {
+          await directory.registerAgent({
+            url: srv.url,
+            baseLocation: srv.policy.baseLocation,
+            ttlSeconds: 600,
+          }).catch(() => {});
+        }
+        return res.json({ ok: true, policy: updated });
+      } catch (err) {
+        return res.status(422).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+  router.get("/api/me/verification", requireOwnDriverSession, async (req, res) => {
+      const session = getDriverSession(req);
+      await enforceAllApprovedCnhValidity();
+      const verification = auth.ensureVerificationRecord(
+        session.driverId,
+        requireKyc ? "PENDING_DOCUMENTS" : "APPROVED",
+      );
+      return res.json({
+        requireKyc,
+        agentActive: drivers.has(session.driverId),
+        verification,
+        activeDocuments: auth.listVerificationDocs(session.driverId, true),
+        missingRequiredKinds: auth.getMissingRequiredKycKinds(session.driverId),
+      });
+    });
+
+  router.post("/api/me/verification/documents", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const rateKey = `kyc:${session.driverId}`;
+      const rate = kycUploadRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitos envios de documentos em sequência. Aguarde ${rate.retryAfterSeconds}s.`,
+        });
+      }
+      kycUploadRateLimiter.recordFailure(rateKey);
+
+      const kind = String(req.body?.kind ?? "") as KycDocumentKind;
+      if (kind !== "cnh_ear" && kind !== "app_insurance" && kind !== "vehicle_crlv") {
+        return res.status(400).json({
+          error: "Tipo de documento inválido. Use 'cnh_ear', 'app_insurance' ou 'vehicle_crlv'.",
+        });
+      }
+
+      const rawBase64 = String(req.body?.dataBase64 ?? "").trim();
+      if (!rawBase64) {
+        return res.status(400).json({ error: "Envie o conteúdo do arquivo em base64." });
+      }
+      // Strip optional Data URL prefix ("data:application/pdf;base64,...")
+      const cleanB64 = rawBase64.replace(/^data:[^;]+;base64,/i, "");
+      const buffer = Buffer.from(cleanB64, "base64");
+
+      try {
+        const stored = kycVault.storeDocument(buffer);
+        const { doc, verification, replacedDocIds, missingRequiredKinds, readyForReview } =
+          auth.attachVerificationDoc({
+            docId: stored.docId,
+            driverId: session.driverId,
+            kind,
+            mimeType: stored.mimeType,
+            byteSize: stored.byteSize,
+            sha256: stored.sha256,
+          });
+
+        for (const oldDocId of replacedDocIds) {
+          kycVault.purgeDocument(oldDocId);
+        }
+
+        // Wave 14 (Onda 2): Zero-dependency CDT PDF metadata extractor (auto-fills blank vehicle fields!)
+        let extractedMetadata: ReturnType<typeof extractCdtPdfMetadata> | undefined;
+        const autoFilledVehicleFields: string[] = [];
+        if (stored.mimeType === "application/pdf") {
+          extractedMetadata = extractCdtPdfMetadata(buffer, kind);
+          if (kind === "vehicle_crlv" && extractedMetadata.detectedAny) {
+            try {
+              const currentVeh = auth.getVehicleInfo(session.driverId);
+              const patch: { model?: string; color?: string; plate?: string; year?: number } = {};
+              if (!currentVeh.plate && extractedMetadata.vehiclePlate) {
+                patch.plate = extractedMetadata.vehiclePlate;
+                autoFilledVehicleFields.push("plate");
+              }
+              if (!currentVeh.model && extractedMetadata.vehicleModel) {
+                patch.model = extractedMetadata.vehicleModel;
+                autoFilledVehicleFields.push("model");
+              }
+              if (!currentVeh.color && extractedMetadata.vehicleColor) {
+                patch.color = extractedMetadata.vehicleColor;
+                autoFilledVehicleFields.push("color");
+              }
+              if (!currentVeh.year && extractedMetadata.vehicleYear) {
+                patch.year = extractedMetadata.vehicleYear;
+                autoFilledVehicleFields.push("year");
+              }
+              if (autoFilledVehicleFields.length > 0) {
+                auth.updateVehicleInfo(session.driverId, patch);
+              }
+            } catch {
+              // Best-effort auto-fill: never fail KYC upload if extracted plate/year doesn't match strict format
+            }
+          }
+        }
+
+        onTrace({
+          timestampIso: nowFn().toISOString(),
+          agentId: session.driverId,
+          phase: "discovery",
+          summary: `Documento KYC '${kind}' enviado ao cofre criptografado AES-256-GCM (status: ${verification.status}).`,
+        });
+
+        if (reviewerAlertEmail && emailAlertNotifier.providerName !== "disabled") {
+          const uploadedKinds = auth
+            .listVerificationDocs(session.driverId, true)
+            .map((d) => d.kind);
+          const mail = formatKycSubmittedReviewerEmail({
+            driverId: session.driverId,
+            displayName: session.displayName,
+            city: session.city,
+            uploadedKinds,
+            justUploadedKind: kind,
+            missingRequiredKinds,
+            readyForReview,
+            publicBaseUrl: getPublicBaseUrl(req),
+          });
+          void emailAlertNotifier
+            .sendEmailAlert({
+              toEmail: reviewerAlertEmail,
+              subject: mail.subject,
+              text: mail.text,
+              html: mail.html,
+              priority: "transactional",
+            })
+            .catch(() => {});
+        }
+
+        return res.status(201).json({
+          ok: true,
+          doc,
+          verification,
+          missingRequiredKinds,
+          readyForReview,
+          extractedMetadata,
+          autoFilledVehicleFields,
+        });
+      } catch (err) {
+        if (err instanceof KycDocumentValidationError) {
+          return res.status(err.statusCode).json({ error: err.message });
+        }
+        return res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+  router.put("/api/me/pix", requireOwnDriverSession, async (req, res) => {
+      const session = (req as express.Request & { driverSession: AuthenticatedDriver }).driverSession;
+      const pixKey = String(req.body?.pixKey ?? "").trim();
+      // BUG-04 fix: BCB EMV Tag 26 sub-payload limit caps Pix keys at 77 characters + dry-run validation
+      if (pixKey.length > 77) {
+        return res.status(422).json({
+          error: "Chave Pix muito longa (máximo 77 caracteres conforme padrão EMV do Banco Central).",
+        });
+      }
+      if (pixKey.length > 0) {
+        try {
+          generatePixBrCode({
+            pixKey,
+            merchantName: session.displayName || "OPENRIDE",
+            merchantCity: session.city || "SAO PAULO",
+            amountCents: 1000,
+            txid: "OPENRIDECHECK",
+          });
+        } catch (err) {
+          return res.status(422).json({
+            error:
+              err instanceof Error
+                ? `Chave Pix incompatível com o padrão EMV BR Code: ${err.message}`
+                : "Chave Pix inválida.",
+          });
+        }
+      }
+
+      let validatedApiBaseUrl: string | undefined;
+      if (req.body?.pixApiProvider) {
+        const allowed = new Set(["bcb_simulator", "efi", "inter", "asaas", "generic_bcb"]);
+        const provider = String(req.body.pixApiProvider);
+        if (!allowed.has(provider)) {
+          return res.status(422).json({ error: "Provedor de API Pix inválido." });
+        }
+        const rawBaseUrl = req.body?.apiBaseUrl ? String(req.body.apiBaseUrl).trim() : "";
+        if (rawBaseUrl) {
+          try {
+            // SEC-04 fix: anti-SSRF + HTTPS enforcement before persisting apiBaseUrl
+            await assertSafePixApiBaseUrl(rawBaseUrl, {
+              allowLoopback: mode !== "real",
+              requireHttps: mode === "real",
+              allowUnresolvedHostname: true,
+            });
+            validatedApiBaseUrl = rawBaseUrl;
+          } catch (err) {
+            return res.status(403).json({
+              code: "SSRF_BLOCKED",
+              error:
+                err instanceof Error
+                  ? err.message
+                  : "URL da API Pix bloqueada por proteção anti-SSRF.",
+            });
+          }
+        }
+        auth.updatePixApiConfig(session.driverId, {
+          provider: provider as "bcb_simulator" | "efi" | "inter" | "asaas" | "generic_bcb",
+          apiBaseUrl: validatedApiBaseUrl,
+          apiToken: req.body?.apiToken ? String(req.body.apiToken) : undefined,
+        });
+      }
+
+      auth.updatePixKey(session.driverId, pixKey);
+      return res.json({ ok: true, hasPixKeyConfigured: Boolean(pixKey) });
+    });
+
+  router.get("/api/me/peers", requireOwnDriverSession, (req, res) => {
+      const session = (req as express.Request & { driverSession: AuthenticatedDriver }).driverSession;
+      const srv = drivers.get(session.driverId);
+      if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
+
+      const existingIds = new Set(srv.policy.trustedPeers.map((p) => p.agentId));
+      const candidates = directory
+        .discover()
+        .filter((a) => a.driverId !== session.driverId && !existingIds.has(a.driverId))
+        .map((a) => ({
+          driverId: a.driverId,
+          displayName: a.displayName,
+          city: a.city,
+          state: a.state,
+          vehicleClass: a.vehicleClass,
+          url: a.url,
+        }));
+
+      return res.json({
+        trustedPeers: srv.policy.trustedPeers,
+        availablePeers: candidates,
+      });
+    });
+
+  router.post("/api/me/peers", requireOwnDriverSession, async (req, res) => {
+      const session = (req as express.Request & { driverSession: AuthenticatedDriver }).driverSession;
+      const srv = drivers.get(session.driverId);
+      if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
+
+      try {
+        const requestedDriverId =
+          typeof req.body?.driverId === "string" ? req.body.driverId.trim() : "";
+        const requestedUrl = typeof req.body?.url === "string" ? req.body.url.trim() : "";
+        const referralCreditCents = Math.max(
+          0,
+          Math.min(10_000, Math.round(Number(req.body?.referralCreditCents ?? 300))),
+        );
+
+        let targetUrl = requestedUrl;
+        let isTrustedLocalTarget = false;
+        if (!targetUrl && requestedDriverId) {
+          const localTarget = drivers.get(requestedDriverId);
+          const dirTarget = directory.discover().find((a) => a.driverId === requestedDriverId);
+          if (localTarget) {
+            targetUrl = localTarget.url;
+            isTrustedLocalTarget = true;
+          } else {
+            targetUrl = dirTarget?.url ?? "";
+          }
+        }
+
+        if (!targetUrl) {
+          return res.status(400).json({ error: "Informe um motorista da rede ou a URL A2A do colega." });
+        }
+
+        // Anti-SSRF check with DNS verification (always blocks cloud metadata & RFC1918 private IPs!)
+        if (!isTrustedLocalTarget) {
+          await assertSafeAgentUrlWithDns(targetUrl, { allowLoopback: mode !== "real" });
+        }
+
+        const discovered = await passenger.discoverDriver(targetUrl);
+        const peerAgentId = discovered.metadata?.driverId;
+        const peerDisplayName = discovered.metadata?.displayName;
+        if (!peerAgentId || !peerDisplayName) {
+          return res.status(422).json({
+            error: "A URL informada não publicou um AgentCard OpenRide válido.",
+          });
+        }
+
+        if (peerAgentId === session.driverId) {
+          return res.status(400).json({
+            error: "Você não pode adicionar a si mesmo como colega de handoff.",
+          });
+        }
+
+        const nextPeers = [
+          ...srv.policy.trustedPeers.filter((p) => p.agentId !== peerAgentId),
+          {
+            agentId: peerAgentId,
+            displayName: peerDisplayName,
+            url: targetUrl,
+            referralCreditCents,
+          },
+        ];
+
+        const updated = srv.updatePolicy({
+          ...srv.policy,
+          driverId: session.driverId,
+          trustedPeers: nextPeers,
+        });
+        saveDriverPolicyAtomic(path.join(dataDir, "policies", `${session.driverId}.json`), updated);
+
+        return res.status(201).json({ ok: true, trustedPeers: updated.trustedPeers });
+      } catch (err) {
+        const status = err instanceof SsrfBlockedError ? 403 : 422;
+        return res.status(status).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+  router.delete("/api/me/peers/:peerAgentId", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const srv = drivers.get(session.driverId);
+      if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
+
+      const peerId = String(req.params.peerAgentId);
+      const nextPeers = srv.policy.trustedPeers.filter((p) => p.agentId !== peerId);
+      const updated = srv.updatePolicy({
+        ...srv.policy,
+        driverId: session.driverId,
+        trustedPeers: nextPeers,
+      });
+      saveDriverPolicyAtomic(path.join(dataDir, "policies", `${session.driverId}.json`), updated);
+      return res.json({ ok: true, trustedPeers: updated.trustedPeers });
+    });
+
+  router.post("/api/me/bookings/:bookingId/complete", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const srv = drivers.get(session.driverId);
+      if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
+
+      const bookingId = String(req.params.bookingId);
+      const completed = srv.ledger.markBookingCompleted(
+        session.driverId,
+        bookingId,
+        nowFn().toISOString(),
+      );
+      if (!completed.ok) {
+        const status = completed.code === "BOOKING_NOT_FOUND" ? 404 : 409;
+        return res.status(status).json({ code: completed.code, error: completed.reason });
+      }
+
+      // Auto-sync completed ride into server Finance Engine ONLY if driver explicitly opted into Cloud Vault!
+      // In default Local-First mode, ZERO personal financial rows are written on the server; the browser pulls
+      // operational completed rides from /api/me/wallet/ride-feed into local IndexedDB.
+      try {
+        if (auth.getFinanceCloudSyncEnabled(session.driverId)) {
+          const financeStore = getOrCreateDriverFinanceStore(session.driverId);
+          const goals = financeStore.getGoals(session.driverId);
+          financeStore.syncFromBookingSettlements(
+            session.driverId,
+            [completed.settlement],
+            goals.timezone,
+          );
+        }
+        if (
+          completed.settlement.viaHandoffFromDriverId &&
+          completed.settlement.referralCreditCents &&
+          completed.settlement.referralCreditCents > 0 &&
+          auth.getFinanceCloudSyncEnabled(completed.settlement.viaHandoffFromDriverId)
+        ) {
+          const refDriverId = completed.settlement.viaHandoffFromDriverId;
+          const refStore = getOrCreateDriverFinanceStore(refDriverId);
+          const occurredAt = completed.settlement.completedAtIso ?? nowFn().toISOString();
+          refStore.recordEntry(
+            refDriverId,
+            {
+              entryType: "partner_in",
+              category: "Crédito Handoff Recebido",
+              amountCents: completed.settlement.referralCreditCents,
+              date: occurredAt.slice(0, 10),
+              occurredAtIso: occurredAt,
+              description: `Indicação concluída por ${srv.policy.displayName} (${bookingId})`,
+              source: "openride_handoff",
+              sourceRef: `handoff_in:${bookingId}`,
+            },
+            occurredAt,
+          );
+        }
+      } catch {
+        // Wallet sync is best-effort; never fail ride completion
+      }
+
+      liveNotifications.purgeByBooking(session.driverId, bookingId);
+      pushBookingTrackingUpdate(session.driverId, bookingId);
+      onTrace({
+        timestampIso: new Date().toISOString(),
+        agentId: session.driverId,
+        phase: "booking_confirmed",
+        summary: `Corrida ${bookingId} marcada como CONCLUÍDA (cancelamento/estorno travados por segurança).`,
+      });
+      return res.json({
+        ok: true,
+        settlement: { ...completed.settlement, cancelTokenHash: undefined },
+      });
+    });
+
+  router.post("/api/me/bookings/:bookingId/status", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const srv = drivers.get(session.driverId);
+      if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
+
+      const bookingId = String(req.params.bookingId);
+      const nextStatus = String(req.body?.status ?? "").toUpperCase();
+      if (nextStatus !== "EN_ROUTE_PICKUP" && nextStatus !== "IN_PROGRESS") {
+        return res.status(400).json({
+          error: "Status inválido. Use 'EN_ROUTE_PICKUP' ou 'IN_PROGRESS' (para finalizar use /complete).",
+        });
+      }
+
+      const settlement = srv.ledger.getBookingSettlement(session.driverId, bookingId);
+      const slot = srv.ledger.getBookingById(session.driverId, bookingId);
+      if (!slot && !settlement) {
+        return res.status(404).json({ error: "Reserva não encontrada." });
+      }
+      if (settlement?.rideStatus === "COMPLETED" || settlement?.rideStatus === "CANCELLED") {
+        return res.status(409).json({
+          error: `Não é possível alterar o status de uma corrida já ${settlement.rideStatus}.`,
+        });
+      }
+
+      const existing = srv.ledger.getBookingTracking(session.driverId, bookingId);
+      const lat =
+        req.body?.lat !== undefined && Number.isFinite(Number(req.body.lat))
+          ? Number(req.body.lat)
+          : nextStatus === "IN_PROGRESS" && existing?.pickupLat !== undefined
+            ? existing.pickupLat
+            : existing?.driverLat ?? srv.policy.baseLocation.lat;
+      const lng =
+        req.body?.lng !== undefined && Number.isFinite(Number(req.body.lng))
+          ? Number(req.body.lng)
+          : nextStatus === "IN_PROGRESS" && existing?.pickupLng !== undefined
+            ? existing.pickupLng
+            : existing?.driverLng ?? srv.policy.baseLocation.lng;
+      const speedKmh =
+        req.body?.speedKmh !== undefined && Number.isFinite(Number(req.body.speedKmh))
+          ? Math.max(0, Math.min(180, Number(req.body.speedKmh)))
+          : nextStatus === "IN_PROGRESS"
+            ? 38
+            : 30;
+
+      const tracking = srv.ledger.upsertBookingTracking({
+        bookingId,
+        driverId: session.driverId,
+        liveStatus: nextStatus,
+        driverLat: lat,
+        driverLng: lng,
+        driverSpeedKmh: speedKmh,
+      });
+      if (nextStatus === "IN_PROGRESS") {
+        srv.ledger.markBookingStarted?.(session.driverId, bookingId, nowFn().toISOString());
+      }
+
+      pushBookingTrackingUpdate(session.driverId, bookingId);
+      onTrace({
+        timestampIso: new Date().toISOString(),
+        agentId: session.driverId,
+        phase: "booking_confirmed",
+        summary:
+          nextStatus === "EN_ROUTE_PICKUP"
+            ? `Motorista a caminho do embarque (${bookingId}).`
+            : `Corrida ${bookingId} INICIADA — a caminho do destino (cancelamento automático bloqueado).`,
+      });
+
+      return res.json({ ok: true, tracking });
+    });
+
+  router.post("/api/me/bookings/:bookingId/location", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const srv = drivers.get(session.driverId);
+      if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
+
+      const bookingId = String(req.params.bookingId);
+      const lat = Number(req.body?.lat);
+      const lng = Number(req.body?.lng);
+      const speedKmh =
+        req.body?.speedKmh !== undefined && Number.isFinite(Number(req.body.speedKmh))
+          ? Math.max(0, Math.min(180, Number(req.body.speedKmh)))
+          : 36;
+
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+        return res.status(400).json({ error: "Coordenadas lat/lng inválidas." });
+      }
+
+      const slot = srv.ledger.getBookingById(session.driverId, bookingId);
+      const settlement = srv.ledger.getBookingSettlement(session.driverId, bookingId);
+      const existing = srv.ledger.getBookingTracking(session.driverId, bookingId);
+      if (!slot && !settlement && !existing) {
+        return res.status(404).json({ error: "Reserva não encontrada." });
+      }
+      if (
+        settlement?.rideStatus === "COMPLETED" ||
+        settlement?.rideStatus === "CANCELLED" ||
+        existing?.liveStatus === "COMPLETED" ||
+        existing?.liveStatus === "CANCELLED"
+      ) {
+        return res.status(409).json({
+          error: "Não é possível atualizar a localização de uma corrida já concluída ou cancelada.",
+        });
+      }
+      const liveStatus = existing?.liveStatus ?? "IN_PROGRESS";
+
+      const tracking = srv.ledger.upsertBookingTracking({
+        bookingId,
+        driverId: session.driverId,
+        liveStatus,
+        driverLat: lat,
+        driverLng: lng,
+        driverSpeedKmh: speedKmh,
+      });
+
+      pushBookingTrackingUpdate(session.driverId, bookingId);
+      return res.json({ ok: true, tracking });
+    });
+
+  router.post("/api/me/bookings/:bookingId/cancel", requireOwnDriverSession, async (req, res) => {
+      const session = getDriverSession(req);
+      const srv = drivers.get(session.driverId);
+      if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
+
+      const bookingId = String(req.params.bookingId);
+      const rawReason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+      const existingTracking = srv.ledger.getBookingTracking(session.driverId, bookingId);
+      const nowIso = nowFn().toISOString();
+
+      if (existingTracking?.liveStatus === "IN_PROGRESS") {
+        if (rawReason.length < 5 || rawReason === "driver_requested") {
+          return res.status(422).json({
+            code: "REASON_REQUIRED_IN_PROGRESS",
+            error:
+              "Para interromper uma viagem já em andamento, informe obrigatoriamente o motivo real (mínimo 5 caracteres) para registro de segurança e auditoria.",
+          });
+        }
+        const lat = Number.isFinite(Number(req.body?.lat)) ? Number(req.body.lat) : undefined;
+        const lng = Number.isFinite(Number(req.body?.lng)) ? Number(req.body.lng) : undefined;
+        srv.ledger.recordEarlyTerminationAudit?.({
+          driverId: session.driverId,
+          bookingId,
+          reason: rawReason,
+          lat,
+          lng,
+          nowIso,
+        });
+      }
+
+      const reason = (rawReason || "driver_requested").slice(0, 240);
+      const result = await executeSafeCancellation({
+        srv,
+        bookingId,
+        actor: "driver",
+        reason,
+        cancelledAtIso: nowIso,
+      });
+
+      if (!result.ok) {
+        return res.status(result.httpStatus).json({ code: result.code, error: result.error });
+      }
+      return res.json({ ok: true, response: result.receipt });
+    });
+
+  router.get("/api/me/bookings/:bookingId/chat", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const srv = drivers.get(session.driverId);
+      if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
+      const bookingId = String(req.params.bookingId ?? "").trim();
+      const slot = srv.ledger.getBookingById(session.driverId, bookingId);
+      const settlement = srv.ledger.getBookingSettlement(session.driverId, bookingId);
+      if (!slot && !settlement) {
+        return res.status(404).json({ error: "Reserva não encontrada." });
+      }
+      return res.json({
+        bookingId,
+        messages: rideChat.listMessages(session.driverId, bookingId, 100),
+      });
+    });
+
+  router.post("/api/me/bookings/:bookingId/chat", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const rateKey = `chat:drv:${session.driverId}`;
+      const rate = chatRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas mensagens enviadas em sequência. Aguarde ${rate.retryAfterSeconds}s.`,
+        });
+      }
+      chatRateLimiter.recordFailure(rateKey);
+
+      const srv = drivers.get(session.driverId);
+      if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
+      const bookingId = String(req.params.bookingId ?? "").trim();
+      const slot = srv.ledger.getBookingById(session.driverId, bookingId);
+      const settlement = srv.ledger.getBookingSettlement(session.driverId, bookingId);
+      if (!slot && !settlement) {
+        return res.status(404).json({ error: "Reserva não encontrada." });
+      }
+      if (settlement?.rideStatus === "CANCELLED") {
+        return res.status(409).json({ error: "O chat foi encerrado porque esta corrida foi cancelada." });
+      }
+      if (settlement?.rideStatus === "COMPLETED" && settlement.completedAtIso) {
+        const elapsedAfterComplete = nowFn().getTime() - Date.parse(settlement.completedAtIso);
+        if (Number.isFinite(elapsedAfterComplete) && elapsedAfterComplete > 24 * 3600_000) {
+          return res.status(409).json({ error: "O chat foi encerrado após 24h da conclusão da corrida." });
+        }
+      }
+      const text = String(req.body?.text ?? "").trim();
+      if (!text) {
+        return res.status(400).json({ error: "Digite uma mensagem para enviar." });
+      }
+      let message;
+      try {
+        message = rideChat.postMessage({
+          bookingId,
+          driverId: session.driverId,
+          passengerId: settlement?.passengerId ?? slot?.passengerId,
+          senderRole: "driver",
+          senderName: srv.policy.displayName,
+          body: text,
+          nowIso: nowFn().toISOString(),
+        });
+      } catch (err) {
+        return res.status(409).json({ error: err instanceof Error ? err.message : "Erro ao enviar mensagem." });
+      }
+      pushBookingChatEvent(session.driverId, bookingId, message);
+      void liveNotifications.publish({
+        ownerType: "passenger_booking",
+        ownerId: `${session.driverId}:${bookingId}`,
+        category: "chat_message",
+        title: `💬 Mensagem de ${srv.policy.displayName}`,
+        body: text.slice(0, 180),
+        url: `/book/${encodeURIComponent(session.driverId)}`,
+        pushTag: `chat-${bookingId}`,
+        metadata: { bookingId, driverId: session.driverId },
+      });
+      return res.status(201).json({ ok: true, message });
+    });
+
+  router.post("/api/me/bookings/:bookingId/nudge", requireOwnDriverSession, async (req, res) => {
+      const session = getDriverSession(req);
+      const bookingId = String(req.params.bookingId ?? "").trim();
+      const rateKey = `nudge:drv:${session.driverId}:${bookingId}`;
+      const rate = nudgeRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Aguarde ${rate.retryAfterSeconds}s antes de chamar atenção novamente.`,
+        });
+      }
+      const srv = drivers.get(session.driverId);
+      if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
+      const slot = srv.ledger.getBookingById(session.driverId, bookingId);
+      const settlement = srv.ledger.getBookingSettlement(session.driverId, bookingId);
+      if (!slot && !settlement) {
+        return res.status(404).json({ error: "Reserva não encontrada." });
+      }
+      if (settlement?.rideStatus === "COMPLETED" || settlement?.rideStatus === "CANCELLED") {
+        return res.status(409).json({
+          error: "Não é possível enviar 'Chamar Atenção' para uma corrida já concluída ou cancelada.",
+        });
+      }
+      nudgeRateLimiter.recordFailure(rateKey);
+
+      const nowIso = nowFn().toISOString();
+      const note =
+        typeof req.body?.message === "string" && req.body.message.trim()
+          ? req.body.message.trim().slice(0, 120)
+          : "chamou sua atenção na corrida!";
+      let chatMsg: ReturnType<RideChatService["postMessage"]> | null = null;
+      try {
+        chatMsg = rideChat.postMessage({
+          bookingId,
+          driverId: session.driverId,
+          passengerId: settlement?.passengerId ?? slot?.passengerId,
+          senderRole: "system",
+          senderName: srv.policy.displayName,
+          body: `👋 ${srv.policy.displayName} ${note}`,
+          nowIso,
+        });
+        pushBookingChatEvent(session.driverId, bookingId, chatMsg);
+      } catch {
+        // Keep nudge delivery functional even if chat reached the 200-message cap
+      }
+      pushBookingNudgeEvent(session.driverId, bookingId, {
+        fromRole: "driver",
+        fromName: srv.policy.displayName,
+        message: note,
+        createdAtIso: nowIso,
+      });
+      const pushed = await liveNotifications.publish({
+        ownerType: "passenger_booking",
+        ownerId: `${session.driverId}:${bookingId}`,
+        category: "nudge",
+        title: `👋 ${srv.policy.displayName} chamou sua atenção!`,
+        body: `${note} (Corrida ${bookingId})`,
+        url: `/book/${encodeURIComponent(session.driverId)}`,
+        nudge: true,
+        pushTag: `nudge-${bookingId}`,
+        metadata: { bookingId, driverId: session.driverId, fromRole: "driver" },
+      });
+      return res.json({ ok: true, nudgeSent: true, pushSent: pushed.pushSent, message: chatMsg });
+    });
+
+  router.get("/api/public/push/vapid-key", (_req, res) => {
+      return res.json({
+        enabled: true,
+        publicKey: liveNotifications.getVapidPublicKey(),
+      });
+    });
+
+  router.get("/api/me/live-feed", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const limit = Number(req.query.limit ?? 80);
+      return res.json({
+        ok: true,
+        driverId: session.driverId,
+        onlineState: auth.getDriverOnlineState(session.driverId),
+        pushSubscriptionsCount: liveNotifications.listPushSubscriptions("driver", session.driverId).length,
+        vapidPublicKey: liveNotifications.getVapidPublicKey(),
+        logs: liveNotifications.listLogs("driver", session.driverId, Number.isFinite(limit) ? limit : 80),
+      });
+    });
+
+  router.get("/api/me/live-feed/stream", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      let bucket = liveFeedSseClients.get(session.driverId);
+      if (!bucket) {
+        bucket = new Set();
+        liveFeedSseClients.set(session.driverId, bucket);
+      }
+      if (bucket.size >= 5) {
+        return res.status(429).json({
+          error: "Muitas abas simultâneas conectadas à Central Ao Vivo. Feche uma aba e tente novamente.",
+        });
+      }
+
+      res.setHeader("Content-Type", "text/event-stream");
+      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("Connection", "keep-alive");
+      res.flushHeaders?.();
+      bucket.add(res);
+
+      let cleaned = false;
+      let keepAlive: ReturnType<typeof setInterval> | undefined;
+      let unsubscribe: (() => void) | undefined;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        if (keepAlive) clearInterval(keepAlive);
+        unsubscribe?.();
+        const b = liveFeedSseClients.get(session.driverId);
+        if (b) {
+          b.delete(res);
+          if (b.size === 0) liveFeedSseClients.delete(session.driverId);
+        }
+      };
+
+      safeWriteSse(
+        res,
+        `data: ${JSON.stringify({
+          type: "snapshot",
+          onlineState: auth.getDriverOnlineState(session.driverId),
+          pushSubscriptionsCount: liveNotifications.listPushSubscriptions("driver", session.driverId).length,
+          logs: liveNotifications.listLogs("driver", session.driverId, 50),
+        })}\n\n`,
+        cleanup,
+      );
+
+      unsubscribe = liveNotifications.subscribeLiveFeed("driver", session.driverId, (record) => {
+        safeWriteSse(
+          res,
+          `data: ${JSON.stringify({
+            type: record.nudge ? "nudge" : "log",
+            record,
+            onlineState: auth.getDriverOnlineState(session.driverId),
+          })}\n\n`,
+          cleanup,
+        );
+      });
+
+      keepAlive = setInterval(() => {
+        safeWriteSse(res, `: ping\n\n`, cleanup);
+      }, 25_000);
+      keepAlive.unref();
+
+      req.on("close", cleanup);
+      res.on("close", cleanup);
+    });
+
+  router.post("/api/me/push/subscribe", requireOwnDriverSession, async (req, res) => {
+      const session = getDriverSession(req);
+      const rateKey = `pushsub:drv:${session.driverId}`;
+      const rate = pushSubRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas inscrições Web Push em sequência. Aguarde ${rate.retryAfterSeconds}s.`,
+        });
+      }
+      pushSubRateLimiter.recordFailure(rateKey);
+
+      const sub = req.body?.subscription ?? req.body;
+      if (!sub || typeof sub.endpoint !== "string" || !sub.keys) {
+        return res.status(400).json({ error: "Inscrição Web Push inválida (endpoint e keys obrigatórios)." });
+      }
+      try {
+        const saved = await liveNotifications.savePushSubscription({
+          ownerType: "driver",
+          ownerId: session.driverId,
+          subscription: {
+            endpoint: sub.endpoint,
+            keys: {
+              p256dh: String(sub.keys.p256dh ?? ""),
+              auth: String(sub.keys.auth ?? ""),
+            },
+          },
+          userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined,
+        });
+        return res.status(201).json({
+          ok: true,
+          subId: saved.subId,
+          pushSubscriptionsCount: liveNotifications.listPushSubscriptions("driver", session.driverId).length,
+        });
+      } catch (err) {
+        return res.status(400).json({
+          error: err instanceof Error ? err.message : "Falha ao salvar inscrição Web Push.",
+        });
+      }
+    });
+
+  router.post("/api/me/push/unsubscribe", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const rateKey = `pushunsub:drv:${session.driverId}`;
+      const rate = pushSubRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas operações Web Push em sequência. Aguarde ${rate.retryAfterSeconds}s.`,
+        });
+      }
+      pushSubRateLimiter.recordFailure(rateKey);
+
+      const endpoint = typeof req.body?.endpoint === "string" ? req.body.endpoint.trim() : undefined;
+      const removed = liveNotifications.removePushSubscription("driver", session.driverId, endpoint);
+      return res.json({
+        ok: true,
+        removed,
+        pushSubscriptionsCount: liveNotifications.listPushSubscriptions("driver", session.driverId).length,
+      });
+    });
+
+  router.post("/api/me/push/test", requireOwnDriverSession, async (req, res) => {
+      const session = getDriverSession(req);
+      const rateKey = `push-test:${session.driverId}`;
+      const rate = alertTestRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Aguarde ${rate.retryAfterSeconds}s antes de enviar outro teste de notificação.`,
+        });
+      }
+      alertTestRateLimiter.recordFailure(rateKey);
+      const result = await liveNotifications.publish({
+        ownerType: "driver",
+        ownerId: session.driverId,
+        category: "nudge",
+        title: "👋 Teste OpenRide — Central Ao Vivo & Push Ativos!",
+        body: "Seus alertas no navegador e celular (mesmo com a aba fechada) estão funcionando perfeitamente.",
+        url: "/central",
+        nudge: true,
+        pushTag: "openride-push-test",
+      });
+      return res.json({
+        ok: true,
+        pushSent: result.pushSent,
+        pushFailed: result.pushFailed,
+        record: result.record,
+      });
+    });
+
+  router.post("/api/me/bookings/:bookingId/recommendation", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const rateKey = `rec:drv:${session.driverId}`;
+      const rate = recommendationRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas recomendações enviadas em sequência. Aguarde ${rate.retryAfterSeconds}s.`,
+        });
+      }
+      recommendationRateLimiter.recordFailure(rateKey);
+
+      const srv = drivers.get(session.driverId);
+      if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
+      const bookingId = String(req.params.bookingId ?? "").trim();
+      const settlement = srv.ledger.getBookingSettlement(session.driverId, bookingId);
+      if (!settlement) {
+        return res.status(404).json({ error: "Reserva não encontrada." });
+      }
+      if (settlement.rideStatus !== "COMPLETED") {
+        return res.status(409).json({
+          error: "Recomendações só podem ser enviadas após a conclusão da corrida.",
+        });
+      }
+      const rating = Number(req.body?.rating);
+      const comment = String(req.body?.comment ?? "").trim();
+      if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+        return res.status(400).json({ error: "Informe uma nota inteira entre 1 e 5 estrelas." });
+      }
+      if (comment.length < 4) {
+        return res.status(400).json({ error: "Escreva um breve comentário (mínimo 4 caracteres)." });
+      }
+      const submitted = recommendations.submit({
+        bookingId,
+        driverId: session.driverId,
+        passengerId: settlement.passengerId,
+        authorRole: "driver",
+        rating,
+        comment,
+        nowIso: nowFn().toISOString(),
+      });
+      if (!submitted.ok) {
+        const status =
+          submitted.code === "COMMENT_TOO_SHORT" || submitted.code === "INVALID_RATING" ? 400 : 409;
+        return res.status(status).json({ error: submitted.error });
+      }
+      if (reviewerAlertEmail && emailAlertNotifier.providerName !== "disabled") {
+        const mail = formatNewRecommendationAdminEmail({
+          authorRole: "driver",
+          targetId: settlement.passengerId,
+          rating,
+          comment,
+          publicBaseUrl: getPublicBaseUrl(req),
+        });
+        void emailAlertNotifier
+          .sendEmailAlert({
+            toEmail: reviewerAlertEmail,
+            subject: mail.subject,
+            text: mail.text,
+            html: mail.html,
+            priority: "transactional",
+          })
+          .catch(() => {});
+      }
+      return res.status(201).json({
+        ok: true,
+        recommendationId: submitted.record.recId,
+        status: submitted.record.status,
+        message:
+          "Recomendação anônima enviada com sucesso! Ela ficará aguardando aprovação de um administrador antes de ser publicada.",
+      });
+    });
+
+  router.post("/api/me/bookings/:bookingId/retry-refund", requireOwnDriverSession, async (req, res) => {
+      const session = getDriverSession(req);
+      const srv = drivers.get(session.driverId);
+      if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
+
+      const bookingId = String(req.params.bookingId);
+      const settlement = srv.ledger.getBookingSettlement(session.driverId, bookingId);
+      if (!settlement) {
+        return res.status(404).json({ error: "Reserva não encontrada." });
+      }
+      if (settlement.rideStatus === "COMPLETED") {
+        return res.status(409).json({
+          code: "BOOKING_ALREADY_COMPLETED",
+          error: "Estorno bloqueado por segurança: corrida já concluída.",
+        });
+      }
+      if (
+        settlement.paymentStatus !== "refund_pending" ||
+        !settlement.endToEndId ||
+        !settlement.refundId ||
+        settlement.refundedCents <= 0
+      ) {
+        return res.status(409).json({
+          error: `Esta reserva não possui estorno pendente (status atual: ${settlement.paymentStatus}).`,
+        });
+      }
+
+      const retryRes = await paymentAdapter.refundPixPayment({
+        providerDriverId: session.driverId,
+        bookingId,
+        endToEndId: settlement.endToEndId,
+        refundId: settlement.refundId,
+        amountCents: settlement.refundedCents,
+        reason: settlement.cancelReason ?? "retry_refund",
+      });
+
+      if (!retryRes.ok) {
+        return res.status(502).json({ code: retryRes.code, error: retryRes.reason });
+      }
+
+      const updated = srv.ledger.completeBookingRefund({
+        driverId: session.driverId,
+        bookingId,
+        status: "refunded",
+        refundId: settlement.refundId,
+        refundedCents: settlement.refundedCents,
+        note: `Estorno Pix BCB reprocessado com sucesso (${retryRes.providerReference}).`,
+      });
+
+      return res.json({
+        ok: true,
+        refund: retryRes,
+        settlement: updated ? { ...updated, cancelTokenHash: undefined } : undefined,
+      });
+    });
+
+  router.get("/api/me/gps/status", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      return res.json({
+        ok: true,
+        ...auth.getDriverOnlineState(session.driverId),
+      });
+    });
+
+  router.post("/api/me/gps", requireOwnDriverSession, async (req, res) => {
+      const session = getDriverSession(req);
+      const gpsRateKey = `gps:${session.driverId}`;
+      const gpsRate = driverGpsRateLimiter.check(gpsRateKey);
+      if (!gpsRate.allowed) {
+        res.setHeader("Retry-After", String(gpsRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas atualizações de GPS em sequência. Aguarde ${gpsRate.retryAfterSeconds}s.`,
+        });
+      }
+      driverGpsRateLimiter.recordFailure(gpsRateKey);
+
+      await enforceAllApprovedCnhValidity();
+      const srv = drivers.get(session.driverId);
+      if (!srv) {
+        const v = auth.getVerificationRecord(session.driverId);
+        const nowMs = nowFn().getTime();
+        const isCnhExpired = v?.status === "SUSPENDED" && Boolean(v.cnhExpiresAtIso && Date.parse(v.cnhExpiresAtIso) <= nowMs);
+        const isCrlvExpired = v?.status === "SUSPENDED" && Boolean(v.crlvExpiresAtIso && Date.parse(v.crlvExpiresAtIso) <= nowMs);
+        return res.status(403).json({
+          code: isCnhExpired ? "DRIVER_CNH_EXPIRED" : isCrlvExpired ? "DRIVER_CRLV_EXPIRED" : "DRIVER_NOT_VERIFIED",
+          error: isCnhExpired
+            ? "Sua CNH venceu e o perfil foi suspenso. Reenvie a CNH renovada (e CRLV-e em dia) para ficar online."
+            : isCrlvExpired
+              ? "O CRLV-e do seu veículo venceu e o perfil foi suspenso. Reenvie a documentação atualizada para ficar online."
+              : "Seu perfil precisa estar aprovado na verificação CNH + EAR e CRLV-e antes de ficar online no mapa.",
+        });
+      }
+
+      const lat = Number(req.body?.lat);
+      const lng = Number(req.body?.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+        return res.status(400).json({ error: "Coordenadas lat/lng inválidas." });
+      }
+
+      const rawSpeed = Number(req.body?.speedKmh);
+      const speedKmh = Number.isFinite(rawSpeed) ? Math.max(0, Math.min(160, rawSpeed)) : 0;
+      const rawHeading = Number(req.body?.headingDeg);
+      const headingDeg = Number.isFinite(rawHeading)
+        ? ((rawHeading % 360) + 360) % 360
+        : 0;
+
+      const nowIso = nowFn().toISOString();
+      const wasOnlineBefore = auth.getDriverOnlineState(session.driverId).online;
+      driverLastKnownCoords.set(session.driverId, { lat, lng, updatedAtMs: nowFn().getTime() });
+      const onlineState = auth.setDriverOnlineState(session.driverId, {
+        online: true,
+        lat,
+        lng,
+        nowIso,
+      });
+      if (!wasOnlineBefore) {
+        void liveNotifications.publish({
+          ownerType: "driver",
+          ownerId: session.driverId,
+          category: "status_online",
+          title: "🟢 Você ficou Online (Turno Ativo)",
+          body: "Turno online ativado com GPS. Você permanecerá Online mesmo se fechar a aba — só sai ao clicar em 'Ficar Offline' ou sair da conta.",
+          url: "/central",
+          badge: "ONLINE",
+          sendWebPush: false,
+        });
+      }
+      if (auth.getFinanceCloudSyncEnabled(session.driverId)) {
+        try {
+          getOrCreateDriverFinanceStore(session.driverId).touchWorkSessionFromGps(
+            session.driverId,
+            nowIso,
+          );
+        } catch {
+          // Never block live GPS telemetry
+        }
+      }
+
+      // Auto-sync any active ride (EN_ROUTE_PICKUP / IN_PROGRESS) for this driver so passenger sees live movement!
+      const activeTrackings = srv.ledger
+        .listBookingTrackings(session.driverId)
+        .filter((t) => t.liveStatus === "EN_ROUTE_PICKUP" || t.liveStatus === "IN_PROGRESS");
+
+      const updatedBookingIds: string[] = [];
+      for (const trk of activeTrackings) {
+        srv.ledger.upsertBookingTracking({
+          bookingId: trk.bookingId,
+          driverId: session.driverId,
+          liveStatus: trk.liveStatus,
+          driverLat: lat,
+          driverLng: lng,
+          driverSpeedKmh: speedKmh,
+        });
+        pushBookingTrackingUpdate(session.driverId, trk.bookingId);
+        updatedBookingIds.push(trk.bookingId);
+      }
+
+      const requestedStatus = req.body?.status === "on_trip" ? "on_trip" : "available";
+      const effectiveStatus = updatedBookingIds.length > 0 ? "on_trip" : requestedStatus;
+      const directEphemeralId = `drv-live-${session.driverId}`;
+
+      let vehicle;
+      if (effectiveStatus === "on_trip") {
+        // LGPD privacy: while on a ride, keep EXACT coordinates only in private booking_live_tracking;
+        // on the public /map snapshot, hide bookableDriverId and snap to the H3 Res-9 cell center!
+        telemetry.removeVehicle(directEphemeralId);
+        const hourKey = nowFn().toISOString().slice(0, 13);
+        const tripHash = crypto
+          .createHash("sha256")
+          .update(`${session.driverId}:${hourKey}`)
+          .digest("hex")
+          .slice(0, 10);
+        const tripEphemeralId = `eph-trip-${tripHash}`;
+        const snapped = snapToH3Center(lat, lng);
+        trackDriverEphemeralId(session.driverId, tripEphemeralId);
+        vehicle = telemetry.ingestPing({
+          ephemeralId: tripEphemeralId,
+          lat: snapped.lat,
+          lng: snapped.lng,
+          speedKmh,
+          headingDeg,
+          status: "on_trip",
+          vehicleClass: srv.policy.vehicleClass,
+        });
+      } else {
+        const trackedIds = driverLiveEphemeralIds.get(session.driverId);
+        if (trackedIds) {
+          for (const id of trackedIds) {
+            if (id !== directEphemeralId) telemetry.removeVehicle(id);
+          }
+        }
+        trackDriverEphemeralId(session.driverId, directEphemeralId);
+        vehicle = telemetry.ingestPing({
+          ephemeralId: directEphemeralId,
+          lat,
+          lng,
+          speedKmh,
+          headingDeg,
+          status: "available",
+          vehicleClass: srv.policy.vehicleClass,
+          bookableDriverId: session.driverId,
+        });
+      }
+      broadcastTelemetrySnapshot();
+      void dispatchPendingOpenRidesForDriver(session.driverId, { ignoreCooldown: false });
+
+      return res.json({
+        ok: true,
+        online: true,
+        onlineState,
+        vehicle,
+        syncedActiveBookings: updatedBookingIds,
+      });
+    });
+
+  router.post("/api/me/gps/offline", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const wasOnline = auth.getDriverOnlineState(session.driverId).online;
+      driverLastKnownCoords.delete(session.driverId);
+      auth.setDriverOnlineState(session.driverId, { online: false });
+      if (wasOnline) {
+        void liveNotifications.publish({
+          ownerType: "driver",
+          ownerId: session.driverId,
+          category: "status_offline",
+          title: "⏹ Você ficou Offline",
+          body: "Turno encerrado manualmente e localização removida do Mapa Vivo.",
+          url: "/central",
+          badge: "OFFLINE",
+          sendWebPush: false,
+        });
+      }
+      if (auth.getFinanceCloudSyncEnabled(session.driverId)) {
+        try {
+          getOrCreateDriverFinanceStore(session.driverId).closeActiveWorkSession(
+            session.driverId,
+            nowFn().toISOString(),
+          );
+        } catch {
+          // Never block offline toggle
+        }
+      }
+      let removed = telemetry.removeVehicle(`drv-live-${session.driverId}`);
+      const trackedIds = driverLiveEphemeralIds.get(session.driverId);
+      if (trackedIds) {
+        for (const id of trackedIds) {
+          if (telemetry.removeVehicle(id)) removed = true;
+        }
+        driverLiveEphemeralIds.delete(session.driverId);
+      }
+      if (removed) {
+        broadcastTelemetrySnapshot();
+      }
+      return res.json({ ok: true, online: false, removed });
+    });
+
+  router.delete("/api/me/block/:slotId", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const srv = drivers.get(session.driverId);
+      if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
+      const removed = srv.ledger.removeManualBlock(session.driverId, String(req.params.slotId));
+      if (!removed) {
+        return res.status(404).json({ error: "Bloqueio manual não encontrado." });
+      }
+      return res.json({ ok: true });
+    });
+
+  router.post("/api/me/block", requireOwnDriverSession, (req, res) => {
+      const session = (req as express.Request & { driverSession: AuthenticatedDriver }).driverSession;
+      const srv = drivers.get(session.driverId);
+      if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
+      try {
+        const result = srv.ledger.blockSlot({
+          driverId: session.driverId,
+          startAtIso: String(req.body?.startAtIso ?? ""),
+          endAtIso: String(req.body?.endAtIso ?? ""),
+          reason: req.body?.reason ? String(req.body.reason) : "bloqueio_manual",
+        });
+        return res.status(result.ok ? 200 : 409).json(result);
+      } catch (err) {
+        return res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+  router.get("/api/me/events", requireOwnDriverSession, (req, res) => {
+      const session = (req as express.Request & { driverSession: AuthenticatedDriver }).driverSession;
+      const driverId = session.driverId;
+
+      res.setHeader("Content-Type", "text/event-stream");
+      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("Connection", "keep-alive");
+      res.flushHeaders();
+
+      let bucket = driverAlertClients.get(driverId);
+      if (!bucket) {
+        bucket = new Set();
+        driverAlertClients.set(driverId, bucket);
+      }
+      bucket.add(res);
+
+      res.write(
+        `data: ${JSON.stringify({
+          timestampIso: new Date().toISOString(),
+          agentId: driverId,
+          phase: "discovery",
+          summary: "Central de notificações privada conectada via Cookie HttpOnly (SSE).",
+        })}\n\n`,
+      );
+
+      req.on("close", () => {
+        bucket?.delete(res);
+      });
+    });
+
+  router.get("/api/driver/:driverId/events", requireDriverAccessForParam, (req, res) => {
+      const driverId = String(req.params.driverId);
+      if (!drivers.has(driverId)) {
+        return res.status(404).json({ error: "Driver not found" });
+      }
+      res.setHeader("Content-Type", "text/event-stream");
+      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("Connection", "keep-alive");
+      res.flushHeaders();
+
+      let bucket = driverAlertClients.get(driverId);
+      if (!bucket) {
+        bucket = new Set();
+        driverAlertClients.set(driverId, bucket);
+      }
+      bucket.add(res);
+
+      res.write(
+        `data: ${JSON.stringify({
+          timestampIso: new Date().toISOString(),
+          agentId: driverId,
+          phase: "discovery",
+          summary: "Central de notificações ao vivo conectada (SSE).",
+        })}\n\n`,
+      );
+
+      req.on("close", () => {
+        bucket?.delete(res);
+      });
+    });
+
+  router.get("/api/driver/:driverId/dashboard", requireDriverAccessForParam, (req, res) => {
+      const srv = drivers.get(String(req.params.driverId));
+      if (!srv) return res.status(404).json({ error: "Driver not found" });
+      const pix = auth.getPixConfig(srv.driverId) ?? demoPixMap.get(srv.driverId);
+      return res.json({
+        mode,
+        driverId: srv.driverId,
+        url: srv.url,
+        hasPixKeyConfigured: Boolean(pix?.pixKey),
+        policy: srv.policy,
+        activeSlots: srv.ledger.listActiveSlots(srv.driverId),
+        settlements: srv.ledger.listBookingSettlements(srv.driverId).map((s) => ({
+          ...s,
+          cancelTokenHash: undefined,
+        })),
+        trackings: srv.ledger.listBookingTrackings(srv.driverId),
+        recentTraces: traces.filter((t) => t.agentId === srv.driverId).slice(-25),
+      });
+    });
+
+  router.put("/api/driver/:driverId/policy", requireDriverAccessForParam, async (req, res) => {
+      const driverId = String(req.params.driverId);
+      const srv = drivers.get(driverId);
+      if (!srv) return res.status(404).json({ error: "Driver not found" });
+      try {
+        const editable = pickEditablePolicyFields(req.body);
+        const updated = srv.updatePolicy({
+          ...srv.policy,
+          ...editable,
+          driverId,
+          // Never allow overriding compliance or bypassing anti-SSRF via trustedPeers here
+          compliance: srv.policy.compliance,
+          trustedPeers: srv.policy.trustedPeers,
+        });
+        saveDriverPolicyAtomic(path.join(dataDir, "policies", `${driverId}.json`), updated);
+        await directory.registerAgent({
+          url: srv.url,
+          baseLocation: srv.policy.baseLocation,
+          ttlSeconds: 600,
+        }).catch(() => {});
+        return res.json({ ok: true, policy: updated });
+      } catch (err) {
+        return res.status(422).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+  router.post("/api/driver/:driverId/block", requireDriverAccessForParam, (req, res) => {
+      const driverId = String(req.params.driverId);
+      const srv = drivers.get(driverId);
+      if (!srv) return res.status(404).json({ error: "Driver not found" });
+      try {
+        const result = srv.ledger.blockSlot({
+          driverId,
+          startAtIso: String(req.body?.startAtIso ?? ""),
+          endAtIso: String(req.body?.endAtIso ?? ""),
+          reason: req.body?.reason ? String(req.body.reason) : "bloqueio_manual",
+        });
+        return res.status(result.ok ? 200 : 409).json(result);
+      } catch (err) {
+        return res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+  return router;
+}

@@ -1,0 +1,869 @@
+import { escapeHtml, formatCents, runLockedAction, state } from "./state.js";
+import { showLoggedIn, showLoggedOut } from "./main.js";
+import { stopDriverLiveGps } from "./gps-push.js";
+import { loadOpenRequests } from "./rides-chat.js";
+import { waitForLocalWallet } from "./wallet.js";
+
+export async function loadPeers() {
+  if (state.authMode !== "cookie") return;
+  const res = await fetch("/api/me/peers", { credentials: "same-origin" });
+  if (!res.ok) return;
+  const data = await res.json();
+
+  const peersEl = document.getElementById("peersList");
+  if (!data.trustedPeers || data.trustedPeers.length === 0) {
+    peersEl.textContent = "Nenhum colega de handoff cadastrado ainda.";
+  } else {
+    peersEl.innerHTML = data.trustedPeers
+      .map(
+        (p) => `
+        <div class="slot">
+          <div><strong>${escapeHtml(p.displayName)}</strong> (<code>${escapeHtml(p.agentId)}</code>) · Crédito indicação: R$ ${formatCents(p.referralCreditCents)}</div>
+          <button type="button" class="danger small" data-peer-action="remove" data-peer-id="${escapeHtml(p.agentId)}">Remover</button>
+        </div>`,
+      )
+      .join("");
+  }
+
+  const sel = document.getElementById("peerDirectorySelect");
+  sel.innerHTML = "";
+  const candidates = data.availablePeers || [];
+  if (candidates.length === 0) {
+    sel.add(new Option("-- Nenhum outro motorista disponível nesta rede --", ""));
+  } else {
+    sel.add(new Option("-- Selecione um colega da rede --", ""));
+    for (const c of candidates) {
+      sel.add(
+        new Option(`${c.displayName} (${c.city}/${c.state} · ${c.vehicleClass})`, c.driverId),
+      );
+    }
+  }
+}
+
+export async function addTrustedPeer() {
+  const msg = document.getElementById("peerMsg");
+  const driverId = document.getElementById("peerDirectorySelect").value.trim();
+  const url = document.getElementById("peerUrlInput").value.trim();
+  const creditCents = Math.round(Number(document.getElementById("peerCreditInput").value || 0) * 100);
+  msg.textContent = "Verificando motorista parceiro...";
+
+  const res = await fetch("/api/me/peers", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      driverId: driverId || undefined,
+      url: url || undefined,
+      referralCreditCents: creditCents,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.ok) {
+    document.getElementById("peerUrlInput").value = "";
+    msg.innerHTML = `<span class="ok">Motorista parceiro adicionado à sua lista de confiança!</span>`;
+    await loadPeers();
+  } else {
+    msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível adicionar colega.")}</span>`;
+  }
+}
+
+export async function removeTrustedPeer(peerAgentId) {
+  const res = await fetch(`/api/me/peers/${encodeURIComponent(peerAgentId)}`, {
+    method: "DELETE",
+    credentials: "same-origin",
+  });
+  if (res.ok) {
+    document.getElementById("peerMsg").innerHTML = `<span class="ok">Colega removido do handoff.</span>`;
+    await loadPeers();
+  }
+}
+
+export function renderGoogleLinkStatus(linked) {
+  state.lastGoogleLinkedState = Boolean(linked);
+  const row = document.getElementById("googleLinkRow");
+  const txt = document.getElementById("googleLinkStatusText");
+  const btn = document.getElementById("googleLinkActionBtn");
+  if (!row) return;
+  row.classList.toggle("hidden", !state.driverGoogleOAuthEnabled);
+  if (txt) {
+    txt.textContent = state.lastGoogleLinkedState
+      ? "🔑 Login com Google vinculado a esta conta."
+      : "Login com Google ainda não vinculado (vincule explicitamente estando logado).";
+  }
+  if (btn) {
+    btn.classList.toggle("hidden", state.lastGoogleLinkedState);
+  }
+}
+
+export async function loadDashboard() {
+  if (state.authMode === "cookie") {
+    const res = await fetch("/api/me/dashboard", { credentials: "same-origin" });
+    if (!res.ok) {
+      state.authMode = "none";
+      showLoggedOut("real");
+      return;
+    }
+    const data = await res.json();
+    showLoggedIn(data);
+    return;
+  }
+
+  if (state.authMode === "legacy-token" && state.legacyToken) {
+    const targetId = state.activeDriverId || "driver-alfa";
+    const res = await fetch(`/api/driver/${encodeURIComponent(targetId)}/dashboard`, {
+      headers: { Authorization: `Bearer ${state.legacyToken}` },
+    });
+    if (!res.ok) {
+      sessionStorage.removeItem("openride_admin_token");
+      state.legacyToken = "";
+      state.authMode = "none";
+      document.getElementById("authMsg").innerHTML = `<span class="err">Token inválido (HTTP ${res.status}).</span>`;
+      showLoggedOut("demo");
+      return;
+    }
+    const data = await res.json();
+    showLoggedIn(data);
+  }
+}
+
+export function cancelTwoFaLogin() {
+  state.pendingTwoFaChallengeId = null;
+  document.getElementById("twofaLoginForm").classList.add("hidden");
+  document.getElementById("loginForm").classList.remove("hidden");
+  document.getElementById("twofaCodeInput").value = "";
+}
+
+export async function logout() {
+  if (state.driverGpsWatchId !== null || state.driverIsOnline) {
+    await stopDriverLiveGps();
+  }
+  let pushEndpoint = "";
+  try {
+    if ("serviceWorker" in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration("/sw.js").catch(() => null);
+      const sub = reg ? await reg.pushManager.getSubscription().catch(() => null) : null;
+      if (sub) {
+        pushEndpoint = sub.endpoint || "";
+        await sub.unsubscribe().catch(() => {});
+      }
+    }
+  } catch {
+    // ignore
+  }
+  if (state.authMode === "cookie") {
+    await fetch("/api/auth/logout", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(pushEndpoint ? { pushEndpoint } : {}),
+    }).catch(() => {});
+  }
+  try {
+    localStorage.removeItem("openride_last_driver_v1");
+  } catch {
+    // ignore
+  }
+  sessionStorage.removeItem("openride_admin_token");
+  state.legacyToken = "";
+  state.authMode = "none";
+  const meRes = await fetch("/api/auth/me", { credentials: "same-origin" }).catch(() => null);
+  const me = meRes ? await meRes.json().catch(() => ({ mode: "real" })) : { mode: "real" };
+  showLoggedOut(me.mode || "real");
+}
+
+export async function loadDriverVehicleCatalogOnce(selectedFeatures) {
+  if (state.vehicleCatalogLoaded) return;
+  state.vehicleCatalogLoaded = true;
+  try {
+    const res = await fetch("/api/public/vehicle-catalog");
+    if (!res.ok) return;
+    const data = await res.json();
+    const dl = document.getElementById("driverVehicleCatalogDatalist");
+    if (dl && Array.isArray(data.models)) {
+      dl.innerHTML = data.models
+        .map((m) => `<option value="${escapeHtml(m.displayName)}"></option>`)
+        .join("");
+    }
+    const grid = document.getElementById("meVehicleFeaturesGrid");
+    const selSet = new Set(selectedFeatures || []);
+    if (grid && Array.isArray(data.features)) {
+      grid.innerHTML = data.features
+        .map(
+          (f) => `<label class="feature-check" title="${escapeHtml(f.description || "")}">
+            <input type="checkbox" name="meVehicleFeature" value="${escapeHtml(f.code)}" ${selSet.has(f.code) ? "checked" : ""} />
+            <span>${escapeHtml(f.label)}</span>
+          </label>`,
+        )
+        .join("");
+    }
+  } catch {
+    state.vehicleCatalogLoaded = false;
+  }
+}
+
+export function renderAvatarAndPrivacy(data) {
+  const img = document.getElementById("meAvatarPreview");
+  const delBtn = document.getElementById("deleteAvatarBtn");
+  const pubCheck = document.getElementById("showAvatarPubliclyCheck");
+  if (img && delBtn) {
+    if (data.hasAvatar && data.avatarUrl) {
+      img.src = `${data.avatarUrl}?v=${Date.now()}`;
+      img.classList.remove("hidden");
+      delBtn.classList.remove("hidden");
+    } else {
+      img.classList.add("hidden");
+      delBtn.classList.add("hidden");
+    }
+  }
+  if (pubCheck && data.profilePrivacy) {
+    pubCheck.checked = Boolean(data.profilePrivacy.showAvatarPublicly);
+  }
+}
+
+export async function uploadDriverAvatar() {
+  const fileEl = document.getElementById("meAvatarFile");
+  const msg = document.getElementById("avatarPrivacyMsg");
+  const file = fileEl?.files?.[0];
+  if (!file) {
+    msg.innerHTML = `<span class="err">Selecione uma imagem JPEG, PNG ou WebP (máx. 2 MB).</span>`;
+    return;
+  }
+  if (file.size > 2 * 1024 * 1024) {
+    msg.innerHTML = `<span class="err">Imagem maior que 2 MB.</span>`;
+    return;
+  }
+  msg.textContent = "Removendo metadados EXIF/GPS e salvando foto...";
+  try {
+    const dataBase64 = await new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result || ""));
+      r.onerror = () => reject(new Error("Erro ao ler imagem."));
+      r.readAsDataURL(file);
+    });
+    const res = await fetch("/api/me/avatar", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dataBase64 }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Erro ao salvar foto.")}</span>`;
+      return;
+    }
+    fileEl.value = "";
+    msg.innerHTML = `<span class="ok">Foto de perfil salva com metadados EXIF removidos (LGPD)!</span>`;
+    if (window.openrideToast) window.openrideToast("Foto de perfil atualizada!", "success");
+    await loadDashboard();
+  } catch (err) {
+    msg.innerHTML = `<span class="err">${escapeHtml(err instanceof Error ? err.message : "Erro ao enviar foto.")}</span>`;
+  }
+}
+
+export async function deleteDriverAvatar() {
+  const msg = document.getElementById("avatarPrivacyMsg");
+  const res = await fetch("/api/me/avatar", { method: "DELETE", credentials: "same-origin" });
+  if (res.ok) {
+    msg.innerHTML = `<span class="ok">Foto de perfil removida.</span>`;
+    await loadDashboard();
+  }
+}
+
+export async function saveProfilePrivacy() {
+  const msg = document.getElementById("avatarPrivacyMsg");
+  const showAvatarPublicly = document.getElementById("showAvatarPubliclyCheck").checked;
+  const res = await fetch("/api/me/profile-privacy", {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ showAvatarPublicly, publicProfileDiscreet: true }),
+  });
+  if (res.ok) {
+    msg.innerHTML = `<span class="ok">${showAvatarPublicly ? "Foto visível também no seu link público." : "Modo discreto: foto revelada somente após você aceitar a corrida."}</span>`;
+  }
+}
+
+export function renderTwoFactorSection(status, devices) {
+  const pill = document.getElementById("twofaStatusPill");
+  const offBox = document.getElementById("twofaOffControls");
+  const onBox = document.getElementById("twofaOnControls");
+  const devInfo = document.getElementById("twofaTrustedDevicesInfo");
+  if (!pill || !offBox || !onBox) return;
+  const enabled = Boolean(status?.enabled);
+  pill.className = enabled ? "pill" : "pill demo";
+  pill.textContent = enabled
+    ? `Ativo (${status.method === "totp" ? "App Autenticador TOTP" : "Código por E-mail"})`
+    : "Desativado";
+  offBox.classList.toggle("hidden", enabled);
+  onBox.classList.toggle("hidden", !enabled);
+  if (enabled && devInfo) {
+    devInfo.textContent =
+      `Códigos de recuperação restantes: ${status.remainingBackupCodes ?? 0} · Dispositivos confiáveis ativos (30 dias): ${(devices || []).length}`;
+  }
+}
+
+export async function beginTotp2faSetup() {
+  const msg = document.getElementById("twofaCardMsg");
+  const currentPassword = document.getElementById("twofaSetupPwInput")?.value || "";
+  if (!currentPassword) {
+    msg.innerHTML = `<span class="err">Informe sua senha atual no campo acima para iniciar o 2FA.</span>`;
+    return;
+  }
+  msg.textContent = "Gerando segredo TOTP e QR Code...";
+  const res = await fetch("/api/me/2fa/setup", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ method: "totp", currentPassword }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Erro ao iniciar 2FA.")}</span>`;
+    return;
+  }
+  state.pendingTotpSecret = data.secretBase32;
+  document.getElementById("twofaQrImg").src = data.qrSvgDataUri;
+  document.getElementById("twofaSecretCode").textContent = data.secretBase32;
+  document.getElementById("twofaTotpSetupBox").classList.remove("hidden");
+  msg.textContent = "Escaneie o QR Code no aplicativo autenticador e confirme com o código de 6 dígitos.";
+}
+
+export async function confirmTotp2faSetup() {
+  const msg = document.getElementById("twofaCardMsg");
+  const code = document.getElementById("twofaVerifySetupInput").value.trim();
+  const currentPassword = document.getElementById("twofaSetupPwInput")?.value || "";
+  if (!currentPassword) {
+    msg.innerHTML = `<span class="err">Informe sua senha atual para confirmar a ativação do 2FA.</span>`;
+    return;
+  }
+  const res = await fetch("/api/me/2fa/confirm-totp", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code, currentPassword }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Código inválido.")}</span>`;
+    return;
+  }
+  state.pendingTotpSecret = null;
+  document.getElementById("twofaTotpSetupBox").classList.add("hidden");
+  document.getElementById("twofaVerifySetupInput").value = "";
+  if (document.getElementById("twofaSetupPwInput")) document.getElementById("twofaSetupPwInput").value = "";
+  if (Array.isArray(data.recoveryCodes)) {
+    document.getElementById("twofaRecoveryCodesList").textContent = data.recoveryCodes.join("   ");
+    document.getElementById("twofaRecoveryBox").classList.remove("hidden");
+  }
+  msg.innerHTML = `<span class="ok">2FA via Aplicativo Autenticador ativado com sucesso!</span>`;
+  if (window.openrideToast) window.openrideToast("2FA ativado!", "success");
+  await loadDashboard();
+}
+
+export async function enableEmail2fa() {
+  const msg = document.getElementById("twofaCardMsg");
+  const currentPassword = document.getElementById("twofaSetupPwInput")?.value || "";
+  if (!currentPassword) {
+    msg.innerHTML = `<span class="err">Informe sua senha atual no campo acima para ativar o 2FA por e-mail.</span>`;
+    return;
+  }
+  const res = await fetch("/api/me/2fa/setup", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ method: "email", currentPassword }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível ativar 2FA por e-mail.")}</span>`;
+    return;
+  }
+  if (document.getElementById("twofaSetupPwInput")) document.getElementById("twofaSetupPwInput").value = "";
+  if (Array.isArray(data.recoveryCodes)) {
+    document.getElementById("twofaRecoveryCodesList").textContent = data.recoveryCodes.join("   ");
+    document.getElementById("twofaRecoveryBox").classList.remove("hidden");
+  }
+  msg.innerHTML = `<span class="ok">2FA por E-mail ativado com sucesso!</span>`;
+  if (window.openrideToast) window.openrideToast("2FA por e-mail ativado!", "success");
+  await loadDashboard();
+}
+
+export async function disableDriver2fa() {
+  const msg = document.getElementById("twofaCardMsg");
+  const currentPassword = document.getElementById("twofaDisablePwInput").value;
+  if (!currentPassword) {
+    msg.innerHTML = `<span class="err">Informe sua senha atual para desativar o 2FA.</span>`;
+    return;
+  }
+  const res = await fetch("/api/me/2fa/disable", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ currentPassword }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Senha incorreta.")}</span>`;
+    return;
+  }
+  document.getElementById("twofaDisablePwInput").value = "";
+  document.getElementById("twofaRecoveryBox").classList.add("hidden");
+  msg.innerHTML = `<span class="ok">2FA desativado e dispositivos confiáveis revogados.</span>`;
+  await loadDashboard();
+}
+
+export async function revokeAllTrustedDevices() {
+  const msg = document.getElementById("twofaCardMsg");
+  const res = await fetch("/api/me/2fa/devices", { method: "DELETE", credentials: "same-origin" });
+  const data = await res.json();
+  if (res.ok) {
+    msg.innerHTML = `<span class="ok">${Number(data.revokedCount || 0)} dispositivo(s) confiável(is) revogado(s).</span>`;
+    await loadDashboard();
+  }
+}
+
+export async function saveVehicleInfo() {
+  const msg = document.getElementById("vehicleMsg");
+  msg.textContent = "Salvando dados do veículo...";
+  const yearRaw = document.getElementById("meVehicleYear")?.value?.trim() || "";
+  const features = Array.from(document.querySelectorAll("input[name='meVehicleFeature']:checked")).map((cb) => cb.value);
+  try {
+    const res = await fetch("/api/me/vehicle", {
+      method: "PUT",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: document.getElementById("meVehicleModel").value.trim(),
+        year: yearRaw ? Number(yearRaw) : null,
+        color: document.getElementById("meVehicleColor").value.trim(),
+        plate: document.getElementById("meVehiclePlate").value.trim(),
+        features,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      msg.innerHTML = `<span class="ok">Dados e diferenciais do veículo salvos (placa cifrada com segurança)!</span>`;
+      if (window.openrideToast) window.openrideToast("Veículo atualizado!", "success");
+      await loadDashboard();
+    } else {
+      msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Erro ao salvar veículo.")}</span>`;
+    }
+  } catch {
+    msg.innerHTML = `<span class="err">Erro de rede ao salvar dados do veículo.</span>`;
+  }
+}
+
+export async function changeDriverPassword() {
+  const msg = document.getElementById("passwordMsg");
+  const currentPassword = document.getElementById("currentPasswordInput").value;
+  const newPassword = document.getElementById("newPasswordInput").value;
+  const confirmPw = document.getElementById("confirmNewPasswordInput").value;
+  if (!currentPassword || newPassword.length < 8) {
+    msg.innerHTML = `<span class="err">Informe sua senha atual e uma nova senha com pelo menos 8 caracteres.</span>`;
+    return;
+  }
+  if (newPassword !== confirmPw) {
+    msg.innerHTML = `<span class="err">A confirmação da nova senha não confere.</span>`;
+    return;
+  }
+  msg.textContent = "Atualizando senha...";
+  try {
+    const res = await fetch("/api/me/password", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      document.getElementById("currentPasswordInput").value = "";
+      document.getElementById("newPasswordInput").value = "";
+      document.getElementById("confirmNewPasswordInput").value = "";
+      msg.innerHTML = `<span class="ok">${escapeHtml(data.message || "Senha alterada com sucesso!")}</span>`;
+      if (window.openrideToast) window.openrideToast("Senha atualizada!", "success");
+    } else {
+      msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível alterar a senha.")}</span>`;
+    }
+  } catch {
+    msg.innerHTML = `<span class="err">Erro de rede ao alterar senha.</span>`;
+  }
+}
+
+export async function savePixKey() {
+  return runLockedAction("savePixKey", null, async () => {
+    const pixKey = document.getElementById("pixKeyInput").value.trim();
+    const pixApiProvider = document.getElementById("pixApiProviderSelect").value;
+    const apiBaseUrl = document.getElementById("pixApiBaseUrlInput").value.trim();
+    const apiToken = document.getElementById("pixApiTokenInput").value.trim();
+    const body = { pixKey };
+    if (pixApiProvider) {
+      body.pixApiProvider = pixApiProvider;
+      if (apiBaseUrl) body.apiBaseUrl = apiBaseUrl;
+      if (apiToken) body.apiToken = apiToken;
+    }
+    const res = await fetch("/api/me/pix", {
+      method: "PUT",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    const msg = document.getElementById("pixMsg");
+    if (res.ok) {
+      document.getElementById("pixKeyInput").value = "";
+      document.getElementById("pixApiTokenInput").value = "";
+      msg.innerHTML = `<span class="ok">${data.hasPixKeyConfigured ? "Chave Pix salva com segurança!" : "Chave Pix removida."}</span>`;
+      if (window.openrideToast) window.openrideToast("Chave Pix atualizada!", "success");
+      await loadDashboard();
+    } else {
+      msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Erro ao salvar Pix.")}</span>`;
+    }
+  });
+}
+
+export async function savePolicy() {
+  return runLockedAction("savePolicy", null, async () => {
+    const payload = {
+      pricePerKmCents: Math.round(Number(document.getElementById("pricePerKm").value) * 100),
+      minFareCents: Math.round(Number(document.getElementById("minFare").value) * 100),
+      operatingCostPerKmCents: Math.round(Number(document.getElementById("operatingCost").value) * 100),
+      minNetPerKmCents: Math.round(Number(document.getElementById("minNetPerKm").value) * 100),
+      defaultPaymentMode: document.getElementById("paymentModeSelect").value,
+      cancellationPolicy: {
+        freeGraceMinutesAfterBooking: 5,
+        freeCancelMinHoursBeforePickup: Number(document.getElementById("freeCancelHours").value || 1),
+        latePassengerRefundPercent: Math.round(Number(document.getElementById("lateRefundPercent").value || 80)),
+        driverCancelRefundPercent: 100,
+      },
+    };
+    const endpoint =
+      state.authMode === "cookie"
+        ? "/api/me/policy"
+        : `/api/driver/${encodeURIComponent(state.activeDriverId)}/policy`;
+    const headers = { "Content-Type": "application/json" };
+    if (state.authMode === "legacy-token") headers.Authorization = `Bearer ${state.legacyToken}`;
+
+    const res = await fetch(endpoint, {
+      method: "PUT",
+      credentials: "same-origin",
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    document.getElementById("policyMsg").innerHTML = res.ok
+      ? `<span class="ok">Tarifas e regras de cancelamento salvas com sucesso!</span>`
+      : `<span class="err">${escapeHtml(data.error || "Erro ao salvar tarifas.")}</span>`;
+    if (res.ok) {
+      if (window.openrideToast) window.openrideToast("Tarifas e regras salvas!", "success");
+      await loadDashboard();
+    }
+  });
+}
+
+export function renderWhatsAppAlertPrefs(prefs, waProvider, emailProvider) {
+  const emailInput = document.getElementById("emailAlertAddress");
+  const emailEnabledCheck = document.getElementById("emailAlertsEnabled");
+  const phoneInput = document.getElementById("waAlertPhone");
+  const radiusInput = document.getElementById("waAlertRadiusKm");
+  const enabledCheck = document.getElementById("waAlertsEnabled");
+  const fromBaseCheck = document.getElementById("waAlertFromBase");
+  const emailPill = document.getElementById("emailProviderPill");
+  const pill = document.getElementById("waProviderPill");
+  if (emailInput && prefs.alertEmail && !emailInput.value) {
+    emailInput.value = prefs.alertEmail;
+  }
+  if (emailEnabledCheck) emailEnabledCheck.checked = Boolean(prefs.emailAlertsEnabled);
+  if (phoneInput && prefs.whatsappE164 && !phoneInput.value) {
+    phoneInput.value = prefs.whatsappE164;
+  }
+  if (radiusInput) radiusInput.value = String(prefs.alertRadiusKm ?? 10);
+  const modelScopeSel = document.getElementById("alertModelScopeSelect");
+  if (modelScopeSel) modelScopeSel.value = prefs.alertOnModelMatchScope || "off";
+  if (enabledCheck) enabledCheck.checked = Boolean(prefs.whatsappAlertsEnabled);
+  if (fromBaseCheck) fromBaseCheck.checked = prefs.alertFromBaseWhenOffline !== false;
+  if (emailPill) {
+    if (emailProvider === "resend" || emailProvider === "brevo" || emailProvider === "smtp") {
+      emailPill.className = "pill";
+      emailPill.textContent = `E-mail Ativo (${emailProvider.toUpperCase()})`;
+    } else {
+      emailPill.className = "pill demo";
+      emailPill.textContent = "E-mail aguardando ativação no servidor";
+    }
+  }
+  if (pill) {
+    if (waProvider === "meta_cloud") {
+      pill.className = "pill";
+      pill.textContent = "WhatsApp Oficial (Meta Cloud API)";
+    } else if (waProvider === "evolution_api") {
+      pill.className = "pill";
+      pill.textContent = "WhatsApp Ativo (Evolution API)";
+    } else {
+      pill.className = "pill demo";
+      pill.textContent = "WhatsApp aguardando ativação no servidor";
+    }
+  }
+}
+
+export async function saveWhatsAppAlertPrefs() {
+  const msg = document.getElementById("waAlertMsg");
+  msg.className = "muted";
+  msg.textContent = "Salvando preferências de alerta...";
+  const res = await fetch("/api/me/alerts", {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      alertEmail: document.getElementById("emailAlertAddress").value.trim(),
+      emailAlertsEnabled: document.getElementById("emailAlertsEnabled").checked,
+      whatsapp: document.getElementById("waAlertPhone").value.trim(),
+      alertRadiusKm: Number(document.getElementById("waAlertRadiusKm").value || 10),
+      alertOnModelMatchScope: document.getElementById("alertModelScopeSelect")?.value || "off",
+      whatsappAlertsEnabled: document.getElementById("waAlertsEnabled").checked,
+      alertFromBaseWhenOffline: document.getElementById("waAlertFromBase").checked,
+    }),
+  });
+  const data = await res.json();
+  if (res.ok && data.prefs) {
+    renderWhatsAppAlertPrefs(data.prefs, data.whatsappProvider, data.emailProvider);
+    msg.innerHTML = `<span class="ok">Preferências salvas! Raio de ${escapeHtml(data.prefs.alertRadiusKm)} km.</span>`;
+    if (window.openrideToast) window.openrideToast("Preferências de alerta salvas!", "success");
+    await loadOpenRequests();
+  } else {
+    msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Erro ao salvar preferências.")}</span>`;
+  }
+}
+
+export async function sendEmailAlertTest() {
+  const msg = document.getElementById("waAlertMsg");
+  msg.className = "muted";
+  msg.textContent = "Enviando e-mail de teste...";
+  const res = await fetch("/api/me/alerts/test", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ channel: "email" }),
+  });
+  const data = await res.json();
+  msg.innerHTML = res.ok
+    ? `<span class="ok">E-mail de teste enviado via ${escapeHtml(data.provider)}!</span>`
+    : `<span class="err">${escapeHtml(data.error || "Não foi possível enviar e-mail de teste.")}</span>`;
+}
+
+export async function sendWhatsAppAlertTest() {
+  const msg = document.getElementById("waAlertMsg");
+  msg.className = "muted";
+  msg.textContent = "Enviando mensagem de teste no seu WhatsApp...";
+  const res = await fetch("/api/me/alerts/test", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ channel: "whatsapp" }),
+  });
+  const data = await res.json();
+  msg.innerHTML = res.ok
+    ? `<span class="ok">Mensagem de teste enviada via ${escapeHtml(data.provider)}!</span>`
+    : `<span class="err">${escapeHtml(data.error || "Não foi possível enviar teste.")}</span>`;
+}
+
+export async function exportMyLgpdData() {
+  const msg = document.getElementById("privacyRightsMsg");
+  msg.className = "muted";
+  msg.textContent = "Gerando exportação JSON dos seus dados (LGPD Art. 18)...";
+  try {
+    const res = await fetch("/api/me/privacy/export?download=1", { credentials: "same-origin" });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      msg.innerHTML = `<span class="err">${escapeHtml(errData.error || "Não foi possível exportar seus dados.")}</span>`;
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `openride-lgpd-export-${state.activeDriverId || "conta"}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    msg.innerHTML = `<span class="ok">Exportação JSON baixada com sucesso!</span>`;
+  } catch {
+    msg.innerHTML = `<span class="err">Erro de rede ao exportar seus dados.</span>`;
+  }
+}
+
+export async function deleteMyDriverAccount() {
+  const msg = document.getElementById("privacyRightsMsg");
+  const pwInput = document.getElementById("deleteAccountPassword");
+  const password = pwInput?.value || "";
+  if (!password) {
+    msg.innerHTML = `<span class="err">Informe sua senha atual para confirmar a exclusão.</span>`;
+    return;
+  }
+  const confirmed = window.openrideConfirmModal
+    ? await window.openrideConfirmModal({
+        title: "Excluir conta permanentemente?",
+        message:
+          "Esta ação é irreversível: sua conta, sessões, preferências, documentos enviados e perfil público serão removidos. Deseja continuar?",
+        confirmLabel: "Sim, excluir minha conta",
+        cancelLabel: "Cancelar",
+        danger: true,
+      })
+    : window.confirm("Tem certeza que deseja excluir sua conta permanentemente?");
+  if (!confirmed) return;
+
+  return runLockedAction("deleteMyDriverAccount", null, async () => {
+    msg.className = "muted";
+    msg.textContent = "Excluindo conta e apagando dados associados...";
+    const res = await fetch("/api/me/account", {
+      method: "DELETE",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.ok) {
+      const deletedDriverId = state.activeDriverId;
+      if (pwInput) pwInput.value = "";
+      try {
+        localStorage.removeItem("openride_last_driver_v1");
+        const lw = await waitForLocalWallet();
+        if (lw && deletedDriverId && typeof lw.wipeDriverData === "function") {
+          await lw.wipeDriverData(deletedDriverId);
+        }
+      } catch {
+        // ignore local wipe error
+      }
+      if (window.openrideToast) window.openrideToast("Conta excluída com sucesso (LGPD).", "success");
+      showLoggedOut("real");
+      return;
+    }
+    msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível excluir a conta.")}</span>`;
+  });
+}
+
+export function initAccountListeners() {
+  document.getElementById("loginForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById("authMsg");
+    msg.textContent = "Autenticando...";
+    const res = await fetch("/api/auth/login", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: document.getElementById("emailInput").value.trim(),
+        password: document.getElementById("passwordInput").value,
+        rememberMe: document.getElementById("rememberMeInput").checked,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      msg.innerHTML = `<span class="err">${escapeHtml(data.error || "E-mail ou senha inválidos.")}</span>`;
+      return;
+    }
+    if (data.twoFactorRequired && data.challengeId) {
+      state.pendingTwoFaChallengeId = data.challengeId;
+      document.getElementById("loginForm").classList.add("hidden");
+      document.getElementById("twofaLoginForm").classList.remove("hidden");
+      document.getElementById("twofaPromptMsg").textContent =
+        data.method === "email"
+          ? "Enviamos um código de 6 dígitos para o seu e-mail cadastrado. Digite abaixo (ou use um código de recuperação)."
+          : "Abra seu aplicativo autenticador (Google Authenticator / Authy) e digite o código de 6 dígitos abaixo.";
+      document.getElementById("twofaCodeInput").focus();
+      msg.textContent = "";
+      return;
+    }
+    state.authMode = "cookie";
+    msg.textContent = "";
+    await loadDashboard();
+  });
+
+  document.getElementById("twofaLoginForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!state.pendingTwoFaChallengeId) return;
+    const msg = document.getElementById("authMsg");
+    msg.textContent = "Verificando código 2FA...";
+    const res = await fetch("/api/auth/login/2fa", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        challengeId: state.pendingTwoFaChallengeId,
+        code: document.getElementById("twofaCodeInput").value.trim(),
+        trustDevice: document.getElementById("twofaTrustDeviceInput").checked,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Código 2FA inválido.")}</span>`;
+      return;
+    }
+    state.pendingTwoFaChallengeId = null;
+    document.getElementById("twofaCodeInput").value = "";
+    document.getElementById("twofaLoginForm").classList.add("hidden");
+    document.getElementById("loginForm").classList.remove("hidden");
+    state.authMode = "cookie";
+    msg.textContent = "";
+    await loadDashboard();
+  });
+
+  document.getElementById("legacyTokenForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    state.legacyToken = document.getElementById("tokenInput").value.trim();
+    sessionStorage.setItem("openride_admin_token", state.legacyToken);
+    state.authMode = "legacy-token";
+    await loadDashboard();
+  });
+
+  document.getElementById("forgotPasswordForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById("forgotMsg");
+    msg.textContent = "Solicitando link de redefinição...";
+    try {
+      const res = await fetch("/api/auth/forgot-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: document.getElementById("forgotEmailInput").value.trim() }),
+      });
+      const data = await res.json();
+      msg.innerHTML = res.ok
+        ? `<span class="ok">${escapeHtml(data.message)}</span>`
+        : `<span class="err">${escapeHtml(data.error || "Não foi possível enviar o link.")}</span>`;
+    } catch {
+      msg.innerHTML = `<span class="err">Erro de rede ao solicitar redefinição.</span>`;
+    }
+  });
+
+  document.getElementById("resetPasswordForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById("resetMsg");
+    const token = document.getElementById("resetTokenHidden").value.trim();
+    const newPassword = document.getElementById("resetNewPasswordInput").value;
+    const confirmPw = document.getElementById("resetConfirmPasswordInput").value;
+    if (newPassword !== confirmPw) {
+      msg.innerHTML = `<span class="err">As senhas não conferem.</span>`;
+      return;
+    }
+    msg.textContent = "Salvando nova senha...";
+    try {
+      const res = await fetch("/api/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, newPassword }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        msg.innerHTML = `<span class="ok">${escapeHtml(data.message)}</span>`;
+        document.getElementById("resetNewPasswordInput").value = "";
+        document.getElementById("resetConfirmPasswordInput").value = "";
+        if (window.history && window.history.replaceState) {
+          window.history.replaceState({}, "", "/meu-painel");
+        }
+      } else {
+        msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Token inválido ou expirado.")}</span>`;
+      }
+    } catch {
+      msg.innerHTML = `<span class="err">Erro de rede ao redefinir senha.</span>`;
+    }
+  });
+}

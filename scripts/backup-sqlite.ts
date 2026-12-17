@@ -180,7 +180,7 @@ const isDirectEntry =
   path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
 
 if (isDirectEntry) {
-  try {
+  (async () => {
     const modeArg = process.argv.find((a) => a.startsWith("--mode="))?.slice("--mode=".length);
     const dataDirArg = process.argv.find((a) => a.startsWith("--data-dir="))?.slice("--data-dir=".length);
     const mode = (modeArg ?? process.env.OPENRIDE_MODE ?? "real").toLowerCase();
@@ -191,17 +191,43 @@ if (isDirectEntry) {
     const retentionDays =
       Number.isFinite(parsedRetention) && parsedRetention >= 1 ? Math.floor(parsedRetention) : 14;
 
-    const result = backupSqliteDatabases({ dataDir, retentionDays });
+    const {
+      resolveS3OffsiteConfigFromEnv,
+      runBackupWithOffsiteAndAlerts,
+    } = await import("./backup-offsite.js");
+
+    const alertEmail =
+      process.env.OPENRIDE_BACKUP_ALERT_EMAIL ||
+      process.env.OPENRIDE_REVIEWER_ALERT_EMAIL ||
+      process.env.OPENRIDE_LEGAL_CONTACT_EMAIL ||
+      "";
+    const webhookUrl = process.env.OPENRIDE_BACKUP_ALERT_WEBHOOK_URL || "";
+    const publicBaseUrl = process.env.OPENRIDE_PUBLIC_BASE_URL || undefined;
+    const s3Config = resolveS3OffsiteConfigFromEnv(process.env);
+
+    const { local: result, offsite } = await runBackupWithOffsiteAndAlerts({
+      backupOptions: { dataDir, retentionDays },
+      s3Config,
+      alertEmail,
+      webhookUrl,
+      publicBaseUrl,
+    });
+
     console.log(
       `[OpenRide Backup] ${result.backedUpFiles.length} banco(s) SQLite, ${result.backedUpPolicies.length} política(s) e ${result.backedUpAvatars.length} avatar(es) salvos atomicamente em ${result.snapshotDir} (PRAGMA integrity_check=ok; ${result.skippedFiles.length} cache(s) efêmero(s) ignorado(s)).`,
     );
+    if (offsite) {
+      console.log(
+        `[OpenRide Backup] Cópia off-site criptografada (AES-256-GCM) enviada para ${offsite.objectKey} (${offsite.manifest.encryptedBytes} bytes, HTTP ${offsite.httpStatus}).`,
+      );
+    }
     if (result.prunedDirectories.length > 0) {
       console.log(`[OpenRide Backup] ${result.prunedDirectories.length} pasta(s) antiga(s) removida(s).`);
     }
-  } catch (err) {
+  })().catch((err) => {
     console.error(
-      `[OpenRide Backup] FATAL: falha ao executar backup atômico SQLite: ${err instanceof Error ? err.stack ?? err.message : String(err)}`,
+      `[OpenRide Backup] FATAL: falha ao executar backup atômico SQLite / replicação off-site: ${err instanceof Error ? err.stack ?? err.message : String(err)}`,
     );
     process.exit(1);
-  }
+  });
 }

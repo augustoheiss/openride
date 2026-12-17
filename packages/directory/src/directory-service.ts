@@ -106,7 +106,8 @@ export class FederatedDirectoryService {
     });
 
     const resolver = new DefaultAgentCardResolver({ fetchImpl: pinnedFetch });
-    const card = await resolver.resolve(normalizedUrl);
+    // Trailing slash ensures path-prefixed agent URLs (e.g. /a2a/:driverId) resolve .well-known/agent-card.json cleanly
+    const card = await resolver.resolve(`${normalizedUrl}/`);
 
     // 2nd-order SSRF defense: validate every interface URL advertised inside the AgentCard
     const cardInterfaces = Array.isArray((card as { supportedInterfaces?: Array<{ url?: string }> }).supportedInterfaces)

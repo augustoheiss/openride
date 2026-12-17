@@ -197,17 +197,20 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         slot_id TEXT PRIMARY KEY,
         driver_id TEXT NOT NULL,
         passenger_id TEXT NOT NULL,
-        quote_id TEXT NOT NULL UNIQUE,
+        quote_id TEXT NOT NULL,
         request_id TEXT NOT NULL,
         status TEXT NOT NULL CHECK (status IN ('HELD', 'CONFIRMED', 'COMPLETED', 'CANCELLED', 'EXPIRED')),
         start_at_iso TEXT NOT NULL,
         end_at_iso TEXT NOT NULL,
         fare_cents INTEGER NOT NULL CHECK (fare_cents > 0),
         hold_expires_at_iso TEXT,
-        idempotency_key TEXT UNIQUE,
-        booking_id TEXT UNIQUE,
+        idempotency_key TEXT,
+        booking_id TEXT,
         created_at_iso TEXT NOT NULL,
-        updated_at_iso TEXT NOT NULL
+        updated_at_iso TEXT NOT NULL,
+        UNIQUE (driver_id, quote_id),
+        UNIQUE (driver_id, idempotency_key),
+        UNIQUE (driver_id, booking_id)
       );
 
       CREATE INDEX IF NOT EXISTS idx_schedule_driver_window
@@ -301,17 +304,20 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
             slot_id TEXT PRIMARY KEY,
             driver_id TEXT NOT NULL,
             passenger_id TEXT NOT NULL,
-            quote_id TEXT NOT NULL UNIQUE,
+            quote_id TEXT NOT NULL,
             request_id TEXT NOT NULL,
             status TEXT NOT NULL CHECK (status IN ('HELD', 'CONFIRMED', 'COMPLETED', 'CANCELLED', 'EXPIRED')),
             start_at_iso TEXT NOT NULL,
             end_at_iso TEXT NOT NULL,
             fare_cents INTEGER NOT NULL CHECK (fare_cents > 0),
             hold_expires_at_iso TEXT,
-            idempotency_key TEXT UNIQUE,
-            booking_id TEXT UNIQUE,
+            idempotency_key TEXT,
+            booking_id TEXT,
             created_at_iso TEXT NOT NULL,
-            updated_at_iso TEXT NOT NULL
+            updated_at_iso TEXT NOT NULL,
+            UNIQUE (driver_id, quote_id),
+            UNIQUE (driver_id, idempotency_key),
+            UNIQUE (driver_id, booking_id)
           );
           INSERT INTO schedule_slots_v9
             SELECT slot_id, driver_id, passenger_id, quote_id, request_id, status,

@@ -232,6 +232,7 @@ export interface StartDriverAgentServerOptions {
   policy: DriverPolicy;
   port?: number;
   host?: string;
+  baseUrl?: string;
   dbPath?: string;
   ledger?: ScheduleLedgerPort;
   routing?: RoutingPort;
@@ -250,6 +251,19 @@ export interface StartDriverAgentServerOptions {
   onTrace?: (event: AgentTraceEvent) => void;
 }
 
+export interface DriverAgentRuntime {
+  driverId: string;
+  policy: DriverPolicy;
+  agentCard: AgentCard;
+  ledger: ScheduleLedgerPort;
+  handoffCoordinator: HandoffCoordinator;
+  router: express.Router;
+  getBaseUrl(): string;
+  setBaseUrl(nextBaseUrl: string, jsonRpcSuffix?: string): void;
+  updatePolicy(nextPolicy: DriverPolicy): DriverPolicy;
+  close(): Promise<void>;
+}
+
 export interface RunningDriverAgentServer {
   driverId: string;
   url: string;
@@ -263,10 +277,14 @@ export interface RunningDriverAgentServer {
   close(): Promise<void>;
 }
 
-export async function startDriverAgentServer(
+/**
+ * Headless in-process A2A Driver Agent runtime (zero TCP sockets, zero extra Express app).
+ * Can be mounted on a shared multiplexed Express router or wrapped in a standalone HTTP server.
+ */
+export async function createDriverAgentRuntime(
   options: StartDriverAgentServerOptions,
-): Promise<RunningDriverAgentServer> {
-  // Crash Early: reject malformed policy before opening ports or DB
+): Promise<DriverAgentRuntime> {
+  // Crash Early: reject malformed policy before allocating resources
   const policy = DriverPolicySchema.parse(options.policy);
   const host = options.host ?? "127.0.0.1";
   const requestedPort = options.port ?? 0;
@@ -284,7 +302,8 @@ export async function startDriverAgentServer(
     ledger,
   });
 
-  let boundUrl = `http://${host}:${requestedPort || 80}`;
+  let boundUrl = (options.baseUrl ?? `http://${host}:${requestedPort || 80}`).replace(/\/+$/, "");
+  let rpcSuffix = "/a2a/jsonrpc";
   const agentCard = buildDriverAgentCard(policy, boundUrl);
 
   const handoffCoordinator = new HandoffCoordinator(
@@ -336,9 +355,9 @@ export async function startDriverAgentServer(
       }
     : UserBuilder.noAuthentication;
 
-  const app = express();
+  const router = express.Router();
 
-  app.get("/health", (_req, res) => {
+  router.get("/health", (_req, res) => {
     res.json({
       ok: true,
       driverId: policy.driverId,
@@ -347,40 +366,38 @@ export async function startDriverAgentServer(
     });
   });
 
-  app.use(
+  router.use(
     "/.well-known/agent-card.json",
     agentCardHandler({ agentCardProvider: requestHandler }),
   );
 
-  app.use(
-    "/a2a/jsonrpc",
-    jsonRpcHandler({
-      requestHandler,
-      userBuilder,
-    }),
-  );
-
-  const server = await new Promise<Server>((resolve, reject) => {
-    const srv = app.listen(requestedPort, host, () => resolve(srv));
-    srv.on("error", reject);
+  const rpcMiddleware = jsonRpcHandler({
+    requestHandler,
+    userBuilder,
   });
+  router.use("/a2a/jsonrpc", rpcMiddleware);
+  router.use("/jsonrpc", rpcMiddleware);
 
-  const address = server.address() as AddressInfo;
-  boundUrl = `http://${host}:${address.port}`;
-  agentCard.supportedInterfaces[0]!.url = `${boundUrl}/a2a/jsonrpc`;
-  if (agentCard.provider) {
-    agentCard.provider.url = boundUrl;
-  }
+  const applyBaseUrl = (nextBaseUrl: string, jsonRpcSuffix?: string): void => {
+    boundUrl = nextBaseUrl.replace(/\/+$/, "");
+    if (jsonRpcSuffix) {
+      rpcSuffix = jsonRpcSuffix.startsWith("/") ? jsonRpcSuffix : `/${jsonRpcSuffix}`;
+    }
+    agentCard.supportedInterfaces[0]!.url = `${boundUrl}${rpcSuffix}`;
+    if (agentCard.provider) {
+      agentCard.provider.url = boundUrl;
+    }
+  };
 
   return {
     driverId: policy.driverId,
-    url: boundUrl,
-    port: address.port,
     policy,
     agentCard,
     ledger,
     handoffCoordinator,
-    server,
+    router,
+    getBaseUrl: () => boundUrl,
+    setBaseUrl: applyBaseUrl,
     updatePolicy(nextPolicy: DriverPolicy): DriverPolicy {
       const validated = DriverPolicySchema.parse(nextPolicy);
       if (validated.driverId !== policy.driverId) {
@@ -388,18 +405,54 @@ export async function startDriverAgentServer(
       }
       // Validate public AgentCard PII invariants before mutating live policy & AgentCard
       const nextCard = buildDriverAgentCard(validated, boundUrl);
+      nextCard.supportedInterfaces[0]!.url = `${boundUrl}${rpcSuffix}`;
       Object.assign(policy, validated);
       Object.assign(agentCard, nextCard);
       return policy;
     },
     async close() {
-      await new Promise<void>((resolve, reject) => {
-        server.close((err) => (err ? reject(err) : resolve()));
-      });
       await mcpToolkit.close();
       if (ownsLedger) {
         ledger.close();
       }
+    },
+  };
+}
+
+export async function startDriverAgentServer(
+  options: StartDriverAgentServerOptions,
+): Promise<RunningDriverAgentServer> {
+  const host = options.host ?? "127.0.0.1";
+  const requestedPort = options.port ?? 0;
+  const runtime = await createDriverAgentRuntime(options);
+
+  const app = express();
+  app.use(runtime.router);
+
+  const server = await new Promise<Server>((resolve, reject) => {
+    const srv = app.listen(requestedPort, host, () => resolve(srv));
+    srv.on("error", reject);
+  });
+
+  const address = server.address() as AddressInfo;
+  const boundUrl = `http://${host}:${address.port}`;
+  runtime.setBaseUrl(boundUrl, "/a2a/jsonrpc");
+
+  return {
+    driverId: runtime.driverId,
+    url: boundUrl,
+    port: address.port,
+    policy: runtime.policy,
+    agentCard: runtime.agentCard,
+    ledger: runtime.ledger,
+    handoffCoordinator: runtime.handoffCoordinator,
+    server,
+    updatePolicy: runtime.updatePolicy,
+    async close() {
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      });
+      await runtime.close();
     },
   };
 }

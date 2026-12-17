@@ -341,7 +341,7 @@ describe("Onda 9.1 — Correções da Auditoria (LGPD Carteira, CSV Formula Inje
     const swRes = await fetch(`${gw.url}/sw.js`);
     expect(swRes.status).toBe(200);
     const swJs = await swRes.text();
-    expect(swJs).toContain('openride-shell-v0.14.0');
+    expect(swJs).toContain('openride-shell-v0.15.0');
     expect(swJs).toContain('"/meu-painel"');
     expect(swJs).toContain('url.pathname.startsWith("/admin/")');
 

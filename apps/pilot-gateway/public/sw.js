@@ -1,10 +1,19 @@
-const CACHE_NAME = "openride-shell-v0.14.0";
+const CACHE_NAME = "openride-shell-v0.15.0";
 const SHELL_URLS = [
   "/meu-painel",
   "/central",
+  "/assets/theme-init.js",
   "/assets/openride-ui.css",
   "/assets/openride-ui.js",
   "/assets/openride-local-wallet.js",
+  "/assets/pages/central.js",
+  "/assets/pages/driver/state.js",
+  "/assets/pages/driver/wallet.js",
+  "/assets/pages/driver/kyc.js",
+  "/assets/pages/driver/gps-push.js",
+  "/assets/pages/driver/rides-chat.js",
+  "/assets/pages/driver/account.js",
+  "/assets/pages/driver/main.js",
   "/assets/icons/icon-192.png",
   "/assets/icons/badge-96.png",
   "/vendor/finance-engine/browser.js",
