@@ -2412,27 +2412,85 @@ dialog.or-dialog::backdrop {
 
 .or-player-progress {
   display: flex;
-  gap: 6px;
+  align-items: center;
+  gap: 8px;
   flex: 1;
-  min-width: 160px;
+  min-width: 180px;
 }
 
-.or-player-dot {
+button.or-player-dot {
   flex: 1;
-  height: 6px;
-  border-radius: 999px;
-  background: rgba(148, 163, 184, 0.25);
-  border: none;
+  width: auto;
+  min-height: 10px;
+  height: 10px;
+  margin: 0;
   padding: 0;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  overflow: hidden;
+  position: relative;
   cursor: pointer;
 }
 
-.or-player-dot.active {
-  background: #10b981;
+button.or-player-dot:hover {
+  transform: none;
+  border-color: rgba(56, 189, 248, 0.65);
 }
 
-.or-player-dot.done {
-  background: #38bdf8;
+button.or-player-dot.done {
+  background: rgba(56, 189, 248, 0.72);
+  border-color: #38bdf8;
+}
+
+button.or-player-dot.active {
+  background: rgba(16, 185, 129, 0.25);
+  border-color: #10b981;
+}
+
+.or-player-dot-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0%;
+  background: linear-gradient(90deg, #10b981, #38bdf8);
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+.or-flow-svg-wrap {
+  width: 100%;
+  border-radius: 12px;
+  background: radial-gradient(circle at 50% 0%, rgba(16, 185, 129, 0.08), rgba(7, 11, 20, 0.96) 72%);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  overflow: hidden;
+}
+
+.or-flow-svg-wrap svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+@keyframes or-beam-dash {
+  from { stroke-dashoffset: 36; }
+  to { stroke-dashoffset: 0; }
+}
+
+.or-flow-beam {
+  stroke-dasharray: 10 8;
+  animation: or-beam-dash 0.9s linear infinite;
+}
+
+@keyframes or-ring-pulse {
+  0% { opacity: 0.75; transform: scale(1); }
+  70% { opacity: 0.12; transform: scale(1.16); }
+  100% { opacity: 0; transform: scale(1.22); }
+}
+
+.or-node-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: or-ring-pulse 1.6s ease-out infinite;
 }
 
 /* Interactive Passport Anatomy Blocks (/protocolo) */

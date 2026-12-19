@@ -110,6 +110,10 @@
       ],
       steps: [
         {
+          from: "client",
+          to: "dir",
+          packetLabel: "GET ?role=tow_truck",
+          color: "#38bdf8",
           active: ["client", "dir"],
           done: [],
           caption:
@@ -117,6 +121,10 @@
           packet: 'GET /api/directory/discover?role=roadside.tow_truck&verifiedOnly=true\n→ 200 OK { agentDid: "did:key:z6Mk...", cardSignatureVerified: true }',
         },
         {
+          from: "client",
+          to: "agentA",
+          packetLabel: "A2A quote_request",
+          color: "#10b981",
           active: ["client", "agentA"],
           done: ["dir"],
           caption:
@@ -124,6 +132,10 @@
           packet: 'POST /a2a/agente-a/jsonrpc { kind: "openride.quote_request", pickup, dropoff }\n→ Agenda ocupada — iniciando Handoff Federado A2A!',
         },
         {
+          from: "agentA",
+          to: "agentB",
+          packetLabel: "Handoff DAG + PeerJWT",
+          color: "#f59e0b",
           active: ["agentA", "agentB"],
           warn: ["agentA"],
           done: ["dir", "client"],
@@ -132,17 +144,26 @@
           packet: 'POST /a2a/agente-b/jsonrpc (Authorization: Bearer <PeerJWT aud=agente-b>)\n{ hopCount: 1, maxHops: 2, visitedAgentIds: ["agente-a"], referralCreditCents: 300 }',
         },
         {
-          active: ["agentB"],
-          done: ["dir", "client", "agentA"],
+          from: "agentB",
+          to: "client",
+          packetLabel: "PolicyGuard · 0 LLM ✓",
+          color: "#10b981",
+          reverse: true,
+          active: ["agentB", "client"],
+          done: ["dir", "agentA"],
           caption:
-            "<strong>Cena 4 — PolicyGuard Determinístico (0 tokens LLM):</strong> O Agente B valida piso mínimo, lucro líquido/km e especificações físicas em centavos inteiros — sem chamar IA e sem alucinação.",
+            "<strong>Cena 4 — PolicyGuard Determinístico (0 tokens LLM):</strong> O Agente B valida piso mínimo, lucro líquido/km e especificações físicas em centavos inteiros — sem chamar IA e devolve a cotação fechada ao cliente.",
           packet: 'PolicyGuard.evaluate() → { approved: true, fareCents: 9387, platformFeeCents: 0, llmTokensUsed: 0 }',
         },
         {
+          from: "client",
+          to: "pix",
+          packetLabel: "AP2 Ed25519 → Pix 0%",
+          color: "#10b981",
           active: ["client", "pix"],
           done: ["dir", "agentA", "agentB"],
           caption:
-            "<strong>Cena 5 — Confirmação &amp; Pix Direto:</strong> O cliente confirma com mandato AP2 Ed25519, o assento/horário é travado atomicamente e o BCB EMV BR Code cai 100% no Pix do Agente B (taxa R$ 0,00).",
+            "<strong>Cena 5 — Confirmação &amp; Pix Direto:</strong> O cliente confirma com mandato AP2 Ed25519, o horário é travado atomicamente e o BCB EMV BR Code cai 100% no Pix do Agente B (taxa R$ 0,00).",
           packet: 'openride.booking_receipt { status: "CONFIRMED", providerDriverId: "agente-b", platformFeeCents: 0 }',
         },
       ],
@@ -157,27 +178,43 @@
       ],
       steps: [
         {
-          active: ["driver"],
+          from: "driver",
+          to: "policy",
+          packetLabel: "Rota + Pontos Fixos",
+          color: "#38bdf8",
+          active: ["driver", "policy"],
           done: [],
           caption:
             "<strong>Cena 1 — Pontos Fixos do Motorista:</strong> Diferente de Uber, na Carona Solidária o motorista já ia viajar (ex.: Curitiba → Joinville) e define seus pontos fixos de embarque/desembarque na rodovia.",
           packet: 'POST /api/me/carpool/routes { originCity: "Curitiba", destinationCity: "Joinville", seatsTotal: 3, costSharePerSeatCents: 3000 }',
         },
         {
-          active: ["policy"],
+          from: "policy",
+          to: "h3",
+          packetLabel: "Teto Sem Lucro OK ✓",
+          color: "#10b981",
+          active: ["policy", "h3"],
           done: ["driver"],
           caption:
             "<strong>Cena 2 — Trava Matemática Sem Fins Lucrativos:</strong> O <code>evaluateCarpoolCostCap()</code> calcula combustível + pedágio dividido pelos ocupantes. Se tentar cobrar lucro, bloqueia na hora (<code>422 CARPOOL_COST_CAP_EXCEEDED</code>) e limita a 2 rotas/dia.",
           packet: 'evaluateCarpoolCostCap() → { allowed: true, maxSeatCostShareCents: 3462, requestedCents: 3000, profitCents: 0 }',
         },
         {
-          active: ["h3"],
+          from: "h3",
+          to: "pax",
+          packetLabel: "Match Corredor H3",
+          color: "#38bdf8",
+          active: ["h3", "pax"],
           done: ["driver", "policy"],
           caption:
             "<strong>Cena 3 — Indexação Espacial em Hexágonos H3:</strong> A rota é indexada em células H3 ao longo do corredor rodoviário para descoberta instantânea sem rastrear GPS privado do motorista.",
           packet: 'corridorH3Cells: ["87a83136effffff", "87a83109affffff", ...] · 3 waypoints fixos',
         },
         {
+          from: "pax",
+          to: "lock",
+          packetLabel: "BEGIN IMMEDIATE · Pix",
+          color: "#10b981",
           active: ["pax", "lock"],
           done: ["driver", "policy", "h3"],
           caption:
@@ -196,6 +233,10 @@
       ],
       steps: [
         {
+          from: "user",
+          to: "orch",
+          packetLabel: "Pedido Composto A2A",
+          color: "#38bdf8",
           active: ["user", "orch"],
           done: [],
           caption:
@@ -203,6 +244,10 @@
           packet: 'executeMerchantAndDelivery({ correlationId: "comp_9f2a...", merchantUrl, deliveryUrl, items })',
         },
         {
+          from: "orch",
+          to: "merchant",
+          packetLabel: "Perna 1 · Ed25519 ✓",
+          color: "#f59e0b",
           active: ["orch", "merchant"],
           done: ["user"],
           caption:
@@ -210,6 +255,10 @@
           packet: 'Merchant Confirmed → { bookingId: "bk_rest_...", pickupVerificationCode: "482910", platformFeeCents: 0 }',
         },
         {
+          from: "orch",
+          to: "courier",
+          packetLabel: "Perna 2 · Código 482910",
+          color: "#10b981",
           active: ["orch", "courier"],
           done: ["user", "merchant"],
           caption:
@@ -217,6 +266,11 @@
           packet: 'POST /a2a/motoboy-sul/jsonrpc { serviceRole: "logistics.delivery.moto", correlationId: "comp_9f2a...", pickupCode: "482910" }',
         },
         {
+          from: "courier",
+          to: "user",
+          packetLabel: "DELIVERED · Pix 0%",
+          color: "#10b981",
+          reverse: true,
           active: ["courier", "user"],
           done: ["orch", "merchant"],
           caption:
@@ -224,8 +278,13 @@
           packet: 'openride.fulfillment_event { state: "DELIVERED", signatureEd25519: "valid", platformFeeCents: 0, llmTokensUsed: 0 }',
         },
         {
+          from: "saga",
+          to: "merchant",
+          packetLabel: "↩ Saga Rollback Grátis!",
+          color: "#f59e0b",
+          reverse: true,
           active: ["saga", "merchant"],
-          warn: ["courier"],
+          warn: ["courier", "saga"],
           done: ["user", "orch"],
           caption:
             "<strong>Cena 4B — Caminho Falha (Saga Rollback Automático):</strong> Se o entregador recusar ou ficar sem resposta, o orquestrador dispara cancelamento autenticado (<code>cancelTokenHash</code>) na Perna 1 dentro da janela grátis — ninguém fica no prejuízo!",
@@ -237,7 +296,90 @@
 
   let activeScenarioKey = "handoff";
   let activeStepIdx = 0;
-  let playTimer = null;
+  let isPlaying = false;
+  let sceneDurationMs = 3600;
+  let sceneStartedAtMs = performance.now();
+  let rafId = null;
+
+  const NODE_XS = [92, 276, 460, 644, 828];
+  const NODE_Y = 118;
+
+  function renderAnimatedFlowSvg(sc, step) {
+    const wrap = document.getElementById("playerSvgWrap");
+    if (!wrap) return;
+
+    const activeSet = new Set(step.active || []);
+    const warnSet = new Set(step.warn || []);
+    const doneSet = new Set(step.done || []);
+    const fromIdx = Math.max(0, sc.nodes.findIndex((n) => n.id === step.from));
+    const toIdx = Math.max(0, sc.nodes.findIndex((n) => n.id === step.to));
+    const x1 = NODE_XS[fromIdx] ?? 92;
+    const x2 = NODE_XS[toIdx] ?? 276;
+    const midX = (x1 + x2) / 2;
+    const span = Math.abs(x2 - x1);
+    const arcY = step.reverse ? NODE_Y + Math.min(58, 36 + span * 0.04) : Math.max(18, NODE_Y - (48 + span * 0.08));
+    const beamColor = step.color || "#10b981";
+    const pathD = `M ${x1} ${NODE_Y} Q ${midX} ${arcY} ${x2} ${NODE_Y}`;
+
+    const baseTracks = sc.nodes
+      .slice(0, -1)
+      .map((_, i) => `<line x1="${NODE_XS[i]}" y1="${NODE_Y}" x2="${NODE_XS[i + 1]}" y2="${NODE_Y}" stroke="rgba(148,163,184,0.2)" stroke-width="2" stroke-dasharray="4 6" />`)
+      .join("");
+
+    const nodesSvg = sc.nodes
+      .map((n, idx) => {
+        const cx = NODE_XS[idx] ?? 92;
+        const isWarn = warnSet.has(n.id);
+        const isAct = activeSet.has(n.id);
+        const isDone = doneSet.has(n.id);
+        const stroke = isWarn ? "#f59e0b" : isAct ? "#10b981" : isDone ? "#38bdf8" : "rgba(148,163,184,0.35)";
+        const fill = isWarn ? "rgba(245,158,11,0.18)" : isAct ? "rgba(16,185,129,0.22)" : isDone ? "rgba(56,189,248,0.12)" : "#0e1525";
+        const pulse = isAct || isWarn
+          ? `<circle cx="${cx}" cy="${NODE_Y}" r="32" fill="none" stroke="${stroke}" stroke-width="2" class="or-node-pulse" />`
+          : "";
+        return `
+          <g>
+            ${pulse}
+            <circle cx="${cx}" cy="${NODE_Y}" r="26" fill="${fill}" stroke="${stroke}" stroke-width="2.5" />
+            <text x="${cx}" y="${NODE_Y + 6}" text-anchor="middle" font-size="20">${n.icon}</text>
+            <text x="${cx}" y="${NODE_Y + 46}" text-anchor="middle" font-size="12" font-weight="700" fill="#f8fafc" font-family="Inter, sans-serif">${n.title}</text>
+            <text x="${cx}" y="${NODE_Y + 62}" text-anchor="middle" font-size="10" fill="#94a3b8" font-family="JetBrains Mono, monospace">${n.sub}</text>
+          </g>`;
+      })
+      .join("");
+
+    wrap.innerHTML = `
+      <svg viewBox="0 0 920 198" width="920" height="198" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <filter id="orGlow" x="-40%" y="-40%" width="180%" height="180%">
+            <feGaussianBlur stdDeviation="3.5" result="blur" />
+            <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+          </filter>
+        </defs>
+        ${baseTracks}
+        <path id="orActiveFlowPath" d="${pathD}" fill="none" stroke="${beamColor}" stroke-opacity="0.28" stroke-width="6" stroke-linecap="round" />
+        <path d="${pathD}" fill="none" stroke="${beamColor}" stroke-width="3" stroke-linecap="round" class="or-flow-beam" />
+        ${nodesSvg}
+        <g id="orPacketOrb" filter="url(#orGlow)" transform="translate(${x1}, ${NODE_Y})">
+          <circle r="8" fill="${beamColor}" stroke="#ffffff" stroke-width="2" />
+          <rect x="-78" y="-34" width="156" height="22" rx="11" fill="#070b14" stroke="${beamColor}" stroke-width="1.5" />
+          <text x="0" y="-19" text-anchor="middle" font-size="10.5" font-weight="700" fill="#f8fafc" font-family="JetBrains Mono, monospace">${step.packetLabel || "A2A JSON-RPC"}</text>
+        </g>
+      </svg>`;
+
+    wrap.dataset.x1 = String(x1);
+    wrap.dataset.x2 = String(x2);
+    wrap.dataset.midX = String(midX);
+    wrap.dataset.arcY = String(arcY);
+  }
+
+  function quadBezierPoint(t, x1, y1, cx, cy, x2, y2) {
+    const mt = 1 - t;
+    return {
+      x: mt * mt * x1 + 2 * mt * t * cx + t * t * x2,
+      y: mt * mt * y1 + 2 * mt * t * cy + t * t * y2,
+    };
+  }
 
   function renderPlayer() {
     const sc = SCENARIOS[activeScenarioKey] || SCENARIOS.handoff;
@@ -245,9 +387,14 @@
     const activeSet = new Set(step.active || []);
     const warnSet = new Set(step.warn || []);
     const doneSet = new Set(step.done || []);
+    sceneStartedAtMs = performance.now();
 
     const badge = document.getElementById("playerSceneBadge");
-    if (badge) badge.textContent = `Cena ${activeStepIdx + 1} de ${sc.steps.length}`;
+    if (badge) {
+      badge.textContent = `${isPlaying ? "● AO VIVO · " : ""}Cena ${activeStepIdx + 1} de ${sc.steps.length}`;
+    }
+
+    renderAnimatedFlowSvg(sc, step);
 
     const nodesRow = document.getElementById("playerNodesRow");
     if (nodesRow) {
@@ -280,37 +427,82 @@
       prog.innerHTML = sc.steps
         .map((_, idx) => {
           const cls = idx === activeStepIdx ? "active" : idx < activeStepIdx ? "done" : "";
-          return `<button type="button" class="or-player-dot ${cls}" data-step-idx="${idx}" aria-label="Ir para cena ${idx + 1}"></button>`;
+          const fill = idx === activeStepIdx ? `<span class="or-player-dot-fill" id="orActiveDotFill"></span>` : "";
+          return `<button type="button" class="or-player-dot ${cls}" data-step-idx="${idx}" aria-label="Ir para cena ${idx + 1}">${fill}</button>`;
         })
         .join("");
     }
   }
 
-  function stopAutoPlay() {
-    if (playTimer) {
-      clearInterval(playTimer);
-      playTimer = null;
+  function tickAnimationLoop(nowMs) {
+    const wrap = document.getElementById("playerSvgWrap");
+    const orb = document.getElementById("orPacketOrb");
+    if (wrap && orb) {
+      const x1 = Number(wrap.dataset.x1 || 92);
+      const x2 = Number(wrap.dataset.x2 || 276);
+      const midX = Number(wrap.dataset.midX || 184);
+      const arcY = Number(wrap.dataset.arcY || 60);
+      // Continuous smooth packet travel every 1.65 seconds along the curved arrow!
+      const rawT = ((nowMs - sceneStartedAtMs) % 1650) / 1650;
+      const easedT = rawT < 0.5 ? 2 * rawT * rawT : 1 - Math.pow(-2 * rawT + 2, 2) / 2;
+      const pt = quadBezierPoint(easedT, x1, NODE_Y, midX, arcY, x2, NODE_Y);
+      orb.setAttribute("transform", `translate(${pt.x.toFixed(1)}, ${pt.y.toFixed(1)})`);
     }
+
+    if (isPlaying) {
+      const elapsed = nowMs - sceneStartedAtMs;
+      const pct = Math.min(100, (elapsed / sceneDurationMs) * 100);
+      const fillEl = document.getElementById("orActiveDotFill");
+      if (fillEl) fillEl.style.width = `${pct.toFixed(1)}%`;
+      if (elapsed >= sceneDurationMs) {
+        const sc = SCENARIOS[activeScenarioKey] || SCENARIOS.handoff;
+        activeStepIdx = (activeStepIdx + 1) % sc.steps.length;
+        renderPlayer();
+      }
+    } else {
+      const fillEl = document.getElementById("orActiveDotFill");
+      if (fillEl) fillEl.style.width = "100%";
+    }
+
+    rafId = window.requestAnimationFrame(tickAnimationLoop);
+  }
+
+  function ensureLoopRunning() {
+    if (rafId === null) {
+      rafId = window.requestAnimationFrame(tickAnimationLoop);
+    }
+  }
+
+  function stopAutoPlay() {
+    isPlaying = false;
     const playBtn = document.getElementById("playerPlayBtn");
     if (playBtn) playBtn.textContent = "▶ Reproduzir Animação";
+    const sc = SCENARIOS[activeScenarioKey] || SCENARIOS.handoff;
+    const badge = document.getElementById("playerSceneBadge");
+    if (badge) badge.textContent = `Cena ${activeStepIdx + 1} de ${sc.steps.length}`;
+  }
+
+  function startAutoPlay(advanceImmediately) {
+    isPlaying = true;
+    const playBtn = document.getElementById("playerPlayBtn");
+    if (playBtn) playBtn.textContent = "⏸ Pausar";
+    if (advanceImmediately) {
+      const sc = SCENARIOS[activeScenarioKey] || SCENARIOS.handoff;
+      activeStepIdx = (activeStepIdx + 1) % sc.steps.length;
+    }
+    renderPlayer();
+    ensureLoopRunning();
   }
 
   function toggleAutoPlay() {
-    if (playTimer) {
+    if (isPlaying) {
       stopAutoPlay();
       return;
     }
-    const playBtn = document.getElementById("playerPlayBtn");
-    if (playBtn) playBtn.textContent = "⏸ Pausar";
-    playTimer = setInterval(() => {
-      const sc = SCENARIOS[activeScenarioKey] || SCENARIOS.handoff;
-      activeStepIdx = (activeStepIdx + 1) % sc.steps.length;
-      renderPlayer();
-    }, 3200);
+    startAutoPlay(true);
   }
 
   function switchScenario(key) {
-    stopAutoPlay();
     activeScenarioKey = SCENARIOS[key] ? key : "handoff";
     activeStepIdx = 0;
     document.querySelectorAll("[data-scenario]").forEach((btn) => {
@@ -319,6 +511,7 @@
       btn.setAttribute("aria-selected", sel ? "true" : "false");
     });
     renderPlayer();
+    ensureLoopRunning();
   }
 
   // =========================================================================
@@ -345,9 +538,14 @@
   // =========================================================================
   // 4. Event Wiring (Zero Inline Handlers — Strict CSP)
   // =========================================================================
-  document.addEventListener("DOMContentLoaded", () => {
+  function boot() {
     selectAnatomy("did");
-    renderPlayer();
+    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) {
+      renderPlayer();
+    } else {
+      startAutoPlay(false);
+    }
 
     document.getElementById("anatomyButtons")?.addEventListener("click", (ev) => {
       const btn = ev.target instanceof Element ? ev.target.closest("[data-anatomy]") : null;
@@ -366,6 +564,7 @@
       const sc = SCENARIOS[activeScenarioKey] || SCENARIOS.handoff;
       activeStepIdx = (activeStepIdx - 1 + sc.steps.length) % sc.steps.length;
       renderPlayer();
+      ensureLoopRunning();
     });
 
     document.getElementById("playerNextBtn")?.addEventListener("click", () => {
@@ -373,6 +572,7 @@
       const sc = SCENARIOS[activeScenarioKey] || SCENARIOS.handoff;
       activeStepIdx = (activeStepIdx + 1) % sc.steps.length;
       renderPlayer();
+      ensureLoopRunning();
     });
 
     document.getElementById("playerPlayBtn")?.addEventListener("click", toggleAutoPlay);
@@ -383,12 +583,13 @@
       stopAutoPlay();
       activeStepIdx = Number(btn.getAttribute("data-step-idx") || 0);
       renderPlayer();
+      ensureLoopRunning();
     });
 
     document.getElementById("jumpToCompositionPlayerBtn")?.addEventListener("click", () => {
       switchScenario("composition");
       document.getElementById("player")?.scrollIntoView({ behavior: "smooth", block: "start" });
-      toggleAutoPlay();
+      startAutoPlay(false);
     });
 
     document.getElementById("labRunDiscoverBtn")?.addEventListener("click", () => {
@@ -427,5 +628,11 @@
 
     // Auto-load real live /api/public/roles snapshot on page open!
     void runLabEndpoint("/api/public/roles");
-  });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
 })();
