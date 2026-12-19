@@ -3,7 +3,9 @@ import type { CnhCategory, KycDocumentKind } from "@openride/protocol";
 
 export interface ExtractedCdtMetadata {
   documentKind: KycDocumentKind;
+  /** Structural heuristic marker only (does NOT cryptographically validate ICP-Brasil chain; verify via Vio app). */
   hasIcpSignature: boolean;
+  icpMarkerHeuristicOnly?: boolean;
   cnhCategory?: CnhCategory;
   cnhExpiresAtIso?: string;
   hasEar?: boolean;
@@ -194,6 +196,7 @@ function parseBrDateToIso(ddmmyyyy: string): string | undefined {
 function normalizeCnhCategory(raw: string): CnhCategory | undefined {
   const up = raw.trim().toUpperCase().replace(/[^A-E]/g, "");
   if (
+    up === "A" ||
     up === "B" ||
     up === "C" ||
     up === "D" ||
@@ -233,6 +236,9 @@ export function extractCdtPdfMetadata(
   try {
     const { text, hasIcpSignature } = extractReadableTextFromPdf(pdfBuf);
     base.hasIcpSignature = hasIcpSignature;
+    if (hasIcpSignature) {
+      base.icpMarkerHeuristicOnly = true;
+    }
     if (!text) {
       base.detectedAny = hasIcpSignature;
       return base;

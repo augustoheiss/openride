@@ -3,6 +3,7 @@ import type {
   CancellationActor,
   DriverPolicy,
   GeocodingPort,
+  KycDocumentKind,
   MandateKeyPairJwk,
   RideQuoteOffer,
   RoutingPort,
@@ -116,6 +117,9 @@ export interface GatewayRouteContext {
   // Core config & clock
   mode: "demo" | "real";
   requireKyc: boolean;
+  /** Optional OPENRIDE_ENABLED_ROLES rollout allowlist (`null` means all canonical roles enabled) */
+  enabledRoles: ReadonlySet<string> | null;
+  getRequiredKycKindsForDriver: (driverId: string) => KycDocumentKind[];
   inviteCode?: string;
   reviewerPassword: string;
   supportPixConfig: SupportPixConfig | null | undefined;

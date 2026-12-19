@@ -168,7 +168,7 @@ jobs:
               exit 1
             fi
 
-            for ROUTE in "/healthz" "/" "/motoristas" "/protocolo" "/book" "/meu-painel" "/central" "/api/telemetry/snapshot" "/api/public/config" "/api/public/drivers" "/.well-known/agent-card.json" "/robots.txt" "/sitemap.xml" "/termos" "/sw.js" "/favicon.ico" "/assets/og-image.png" "/assets/icons/icon-192.png"; do
+            for ROUTE in "/healthz" "/" "/motoristas" "/protocolo" "/book" "/meu-painel" "/central" "/api/telemetry/snapshot" "/api/public/config" "/api/public/drivers" "/api/public/roles" "/api/public/carpool/routes" "/api/directory/discover" "/.well-known/agent-card.json" "/.well-known/openride-issuer.json" "/.well-known/openride-revocations.json" "/robots.txt" "/sitemap.xml" "/termos" "/sw.js" "/favicon.ico" "/assets/og-image.png" "/assets/icons/icon-192.png"; do
               HTTP_CODE=$(curl -sS -o /tmp/smoke-body.txt -w "%{http_code}" "http://127.0.0.1:4199${ROUTE}")
               echo "[${SCENARIO}] GET ${ROUTE} -> HTTP ${HTTP_CODE}"
               if [ "${HTTP_CODE}" != "200" ]; then

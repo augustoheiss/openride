@@ -321,7 +321,7 @@ async function openAgentCardInspector(driverId, name, did, url) {
   const copyMsg = document.getElementById("inspectorCopyMsg");
   if (!dialog) return;
 
-  const fullUrl = url.startsWith("http") ? url : `${window.location.origin}${url}`;
+  const fullUrl = /^https?:\/\//i.test(url) ? url : `${window.location.origin}${url.startsWith("/") ? url : `/${url}`}`;
   currentInspectorData = { driverId, name, did, url: fullUrl };
   if (titleEl) titleEl.textContent = `${name} — AgentCard Assinado`;
   if (metaEl) metaEl.textContent = did ? `Identidade Pública: ${did}` : `Endpoint: ${fullUrl}`;
@@ -359,11 +359,34 @@ document.getElementById("closeInspectorBtn")?.addEventListener("click", () => {
 
 async function copyInspectorText(text, label) {
   const copyMsg = document.getElementById("inspectorCopyMsg");
-  try {
-    await navigator.clipboard.writeText(text);
-    if (copyMsg) copyMsg.innerHTML = `<span class="ok">✓ ${escapeHtml(label)} copiado!</span>`;
-  } catch {
-    if (copyMsg) copyMsg.textContent = text;
+  let copied = false;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      copied = false;
+    }
+  }
+  if (!copied) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      copied = document.execCommand("copy");
+    } catch {
+      copied = false;
+    }
+    document.body.removeChild(ta);
+  }
+  if (copyMsg) {
+    copyMsg.innerHTML = copied
+      ? `<span class="ok">✓ ${escapeHtml(label)} copiado!</span>`
+      : escapeHtml(text);
   }
 }
 

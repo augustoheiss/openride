@@ -244,8 +244,6 @@ export async function signAgentCardPayload(
       alg: "EdDSA",
       typ: OPENRIDE_CARD_JWS_TYP,
       kid: signer.agentDid,
-    })
-    .setUnprotectedHeader({
       signedAtIso,
       canonicalizer: "openride-jcs-v2",
     })
@@ -334,7 +332,7 @@ export async function verifyAgentCardSelfSignature(
     try {
       const protectedJson = JSON.parse(
         Buffer.from(parsedSig.data.protected, "base64url").toString("utf8"),
-      ) as { alg?: unknown; typ?: unknown; kid?: unknown };
+      ) as { alg?: unknown; typ?: unknown; kid?: unknown; signedAtIso?: unknown };
 
       if (protectedJson.alg !== "EdDSA") {
         lastError = `Unsupported AgentCard signature algorithm '${String(protectedJson.alg)}'`;
@@ -371,10 +369,19 @@ export async function verifyAgentCardSelfSignature(
       );
 
       const keyThumbprint = await computeEd25519Thumbprint(pubJwk);
-      const signedAtIso =
+      // Prefer cryptographically signed `signedAtIso` from the JWS protected header
+      // so intermediaries cannot tamper with timestamps to bypass anti-downgrade checks.
+      const protectedSignedAt =
+        typeof protectedJson.signedAtIso === "string" ? protectedJson.signedAtIso : undefined;
+      const unprotectedSignedAt =
         typeof parsedSig.data.header?.signedAtIso === "string"
           ? parsedSig.data.header.signedAtIso
           : undefined;
+      if (protectedSignedAt && unprotectedSignedAt && protectedSignedAt !== unprotectedSignedAt) {
+        lastError = "AgentCard unprotected signedAtIso header does not match signed protected header";
+        continue;
+      }
+      const signedAtIso = protectedSignedAt ?? unprotectedSignedAt;
 
       return {
         valid: true,

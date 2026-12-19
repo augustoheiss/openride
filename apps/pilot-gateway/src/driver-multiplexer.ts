@@ -1,8 +1,9 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Server } from "node:http";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
-import type { AgentCard } from "@a2a-js/sdk";
+import { AgentCard } from "@a2a-js/sdk";
 import {
   DriverPolicySchema,
   type AgentIdentityKeyPair,
@@ -114,6 +115,10 @@ export class DriverAgentMultiplexer {
   readonly drivers = new Map<string, RunningDriverAgentServer>();
 
   private readonly driverIdentities = new Map<string, MultiplexedDriverIdentityInfo>();
+  private readonly signedCardCache = new Map<
+    string,
+    { fingerprint: string; signedJson: Record<string, unknown> }
+  >();
   private readonly warmRuntimes = new Map<string, DriverAgentRuntime>();
   private readonly warmingPromises = new Map<string, Promise<DriverAgentRuntime>>();
   private readonly maxWarmRuntimes: number;
@@ -313,6 +318,70 @@ export class DriverAgentMultiplexer {
     return this.driverIdentities.get(driverId);
   }
 
+  invalidateSignedCardCache(driverId: string): void {
+    for (const key of [...this.signedCardCache.keys()]) {
+      if (key.startsWith(`${driverId}|`)) {
+        this.signedCardCache.delete(key);
+      }
+    }
+  }
+
+  /**
+   * Returns a cached Ed25519-signed AgentCard JSON payload for a given (driverId, interfaceBase, pubBase, slug),
+   * avoiding expensive Ed25519 signing on every unauthenticated GET /.well-known/agent-card.json request.
+   */
+  async getSignedAgentCardJson(input: {
+    driverId: string;
+    interfaceBase: string;
+    pubBase: string;
+    slugOrId: string;
+    nowIso: string;
+  }): Promise<Record<string, unknown> | null> {
+    const srv = this.drivers.get(input.driverId);
+    if (!srv) return null;
+    const idInfo = this.driverIdentities.get(input.driverId);
+    const cacheKey = `${input.driverId}|${input.interfaceBase}|${input.pubBase}|${input.slugOrId}`;
+    const fingerprint = crypto
+      .createHash("sha256")
+      .update(
+        JSON.stringify({
+          policy: srv.policy,
+          agentDid: idInfo?.identity.agentDid ?? null,
+          attestations: idInfo?.attestations ?? [],
+          interfaceBase: input.interfaceBase,
+          pubBase: input.pubBase,
+          slugOrId: input.slugOrId,
+        }),
+      )
+      .digest("hex");
+
+    const hit = this.signedCardCache.get(cacheKey);
+    if (hit && hit.fingerprint === fingerprint) {
+      return hit.signedJson;
+    }
+
+    const card = structuredClone(srv.agentCard);
+    if (card.supportedInterfaces?.[0]) {
+      card.supportedInterfaces[0].url =
+        `${input.interfaceBase}/a2a/${encodeURIComponent(input.driverId)}/jsonrpc`;
+    }
+    if (card.provider) {
+      card.provider.url = `${input.pubBase}/book/${encodeURIComponent(input.slugOrId)}`;
+    }
+    if (idInfo) {
+      await signAgentCardInPlace(card, idInfo.identity, input.nowIso);
+    }
+    const signedJson = AgentCard.toJSON(card) as Record<string, unknown>;
+    this.signedCardCache.set(cacheKey, { fingerprint, signedJson });
+    // Cap signed card cache to avoid unbounded memory growth under host header churn
+    while (this.signedCardCache.size > 1000) {
+      const oldest = this.signedCardCache.keys().next().value;
+      if (!oldest) break;
+      this.signedCardCache.delete(oldest);
+    }
+    return signedJson;
+  }
+
   /**
    * Registers or updates a driver handle in O(1) memory without opening a TCP port or SQLite connection.
    * The full A2A/MCP runtime is lazily created on first JSON-RPC invocation.
@@ -322,10 +391,17 @@ export class DriverAgentMultiplexer {
     identityInfo?: MultiplexedDriverIdentityInfo,
   ): RunningDriverAgentServer {
     const validated = DriverPolicySchema.parse(rawPolicy);
+    let identityChanged = false;
     if (identityInfo) {
+      const prev = this.driverIdentities.get(validated.driverId);
+      identityChanged =
+        !prev ||
+        prev.identity.agentDid !== identityInfo.identity.agentDid ||
+        JSON.stringify(prev.attestations) !== JSON.stringify(identityInfo.attestations);
       this.driverIdentities.set(validated.driverId, identityInfo);
     }
     const effectiveIdentity = this.driverIdentities.get(validated.driverId);
+    this.invalidateSignedCardCache(validated.driverId);
 
     const existing = this.drivers.get(validated.driverId);
     if (existing) {
@@ -333,13 +409,17 @@ export class DriverAgentMultiplexer {
         existing.agentDid = effectiveIdentity.identity.agentDid;
       }
       existing.updatePolicy(validated);
+      // If attestations or identity changed, evict warm runtime so next RPC rebuilds with fresh attestations
+      if (identityChanged && this.warmRuntimes.has(validated.driverId)) {
+        void this.evictRuntime(validated.driverId);
+      }
       return existing;
     }
 
     const policy = { ...validated };
     const driverId = policy.driverId;
     const initialUrl = this.buildDriverBaseUrl(driverId);
-    const buildCardWithIdentity = (p: DriverPolicy, baseUrl: string): AgentCard => {
+    const buildUnsignedCard = (p: DriverPolicy, baseUrl: string): AgentCard => {
       const idInfo = this.driverIdentities.get(driverId);
       const card = buildDriverAgentCard(
         p,
@@ -354,12 +434,12 @@ export class DriverAgentMultiplexer {
           : undefined,
       );
       card.supportedInterfaces[0]!.url = `${baseUrl}/jsonrpc`;
-      if (idInfo) {
-        void signAgentCardInPlace(card, idInfo.identity).catch(() => {});
-      }
       return card;
     };
-    const agentCard: AgentCard = buildCardWithIdentity(policy, initialUrl);
+    const agentCard: AgentCard = buildUnsignedCard(policy, initialUrl);
+    if (effectiveIdentity) {
+      void signAgentCardInPlace(agentCard, effectiveIdentity.identity).catch(() => {});
+    }
 
     const handoffCoordinator = new HandoffCoordinator(
       policy,
@@ -384,9 +464,15 @@ export class DriverAgentMultiplexer {
           throw new Error(`Cannot change driverId from '${driverId}' to '${parsedNext.driverId}'`);
         }
         const currentUrl = this.buildDriverBaseUrl(driverId);
-        const nextCard = buildCardWithIdentity(parsedNext, currentUrl);
+        const nextCard = buildUnsignedCard(parsedNext, currentUrl);
         Object.assign(policy, parsedNext);
         Object.assign(agentCard, nextCard);
+        this.invalidateSignedCardCache(driverId);
+        const idInfo = this.driverIdentities.get(driverId);
+        if (idInfo) {
+          // Sign the LIVE agentCard object in-place (not the discarded temporary nextCard!)
+          void signAgentCardInPlace(agentCard, idInfo.identity).catch(() => {});
+        }
         const warm = this.warmRuntimes.get(driverId);
         if (warm) {
           warm.updatePolicy(parsedNext);
@@ -405,6 +491,7 @@ export class DriverAgentMultiplexer {
   async unregisterDriver(driverId: string): Promise<void> {
     this.drivers.delete(driverId);
     this.driverIdentities.delete(driverId);
+    this.invalidateSignedCardCache(driverId);
     await this.evictRuntime(driverId);
   }
 

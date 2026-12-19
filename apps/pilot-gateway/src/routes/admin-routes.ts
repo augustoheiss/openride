@@ -4,10 +4,11 @@ import path from "node:path";
 import fs from "node:fs";
 import {
   DriverPolicySchema,
-  getRoleComplianceRule,
+  aggregateRoleCompliance,
   type CnhCategory,
   type KycDocumentKind,
   type KycVerificationMethod,
+  type ServiceRole,
 } from "@openride/protocol";
 import { loadDriverPolicyFromFile, saveDriverPolicyAtomic } from "@openride/agents";
 import { formatKycDecisionDriverEmail } from "../email-alerts.js";
@@ -28,6 +29,7 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
     emailAlertNotifier,
     enforceAllApprovedCnhValidity,
     getPublicBaseUrl,
+    getRequiredKycKindsForDriver,
     kycVault,
     mapsGovernor,
     mode,
@@ -83,7 +85,7 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
 
   router.get("/api/admin/verifications", requireReviewerSession, async (_req, res) => {
       await enforceAllApprovedCnhValidity();
-      const queue = auth.listVerificationQueue().map((item) => ({
+      const queue = auth.listVerificationQueue(getRequiredKycKindsForDriver).map((item) => ({
         ...item,
         agentActive: drivers.has(item.driverId),
       }));
@@ -146,12 +148,16 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
 
       const currentPolicy = loadDriverPolicyFromFile(policyFile);
       const primaryRole = currentPolicy.primaryRole ?? "mobility.passenger.private";
-      const roleRule = getRoleComplianceRule(primaryRole);
+      const allRoles: ServiceRole[] =
+        currentPolicy.serviceRoles && currentPolicy.serviceRoles.length > 0
+          ? Array.from(new Set([primaryRole, ...currentPolicy.serviceRoles]))
+          : [primaryRole];
+      const roleRule = aggregateRoleCompliance(allRoles);
       const validCategories = new Set<string>(roleRule.allowedCnhCategories);
       const nowMs = nowFn().getTime();
 
       if (decision === "APPROVED") {
-        const missingDocs = auth.getMissingRequiredKycKinds(driverId);
+        const missingDocs = auth.getMissingRequiredKycKinds(driverId, roleRule.requiredKycDocKinds);
         if (missingDocs.length > 0) {
           const labels = missingDocs.map((k) =>
             k === "cnh_ear"
@@ -178,7 +184,7 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
         }
         if (roleRule.cnhRequired && (!cnhCategory || !validCategories.has(cnhCategory))) {
           return res.status(422).json({
-            error: `Informe uma categoria de CNH válida para '${primaryRole}' (${roleRule.allowedCnhCategories.join(", ")}).`,
+            error: `Informe uma categoria de CNH válida para os papéis [${allRoles.join(", ")}] (${roleRule.allowedCnhCategories.join(", ")}).`,
           });
         }
         const expMs = cnhExpiresAtIso ? Date.parse(cnhExpiresAtIso) : Number.NaN;
@@ -209,15 +215,22 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
         });
       }
 
+      const verifiedCnhFact =
+        decision === "APPROVED" &&
+        Boolean(cnhCategory) &&
+        Boolean(cnhExpiresAtIso && Number.isFinite(Date.parse(cnhExpiresAtIso)) && Date.parse(cnhExpiresAtIso) > nowMs);
+      const verifiedEarFact = decision === "APPROVED" && Boolean(earConfirmed);
+      const verifiedCrlvFact = decision === "APPROVED" && Boolean(crlvConfirmed);
+
       const verification = auth.decideVerification({
         driverId,
         status: decision,
-        earConfirmed: decision === "APPROVED" ? (roleRule.earRequired ? true : earConfirmed) : false,
-        crlvConfirmed: decision === "APPROVED" ? (roleRule.crlvRequired ? true : crlvConfirmed) : false,
+        earConfirmed: verifiedEarFact,
+        crlvConfirmed: verifiedCrlvFact,
         appInsuranceConfirmed: decision === "APPROVED" ? appInsuranceConfirmed : false,
-        cnhCategory: decision === "APPROVED" && cnhCategory ? (cnhCategory as CnhCategory) : undefined,
+        cnhCategory: verifiedCnhFact ? (cnhCategory as CnhCategory) : undefined,
         cnhExpiresAtIso:
-          decision === "APPROVED" && cnhExpiresAtIso
+          verifiedCnhFact && cnhExpiresAtIso
             ? new Date(cnhExpiresAtIso).toISOString()
             : undefined,
         crlvExerciseYear: decision === "APPROVED" ? crlvExerciseYear : undefined,
@@ -231,7 +244,9 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
           (decision === "APPROVED"
             ? roleRule.earRequired
               ? "CNH Digital com EAR e CRLV-e do veículo conferidos e validados."
-              : `Documentação validada para ${primaryRole} (CNH + CRLV-e conferidos).`
+              : roleRule.cnhRequired
+                ? `Documentação validada para ${allRoles.join(", ")} (CNH + CRLV-e conferidos).`
+                : `Cadastro verificado para ${allRoles.join(", ")}.`
             : undefined),
         nowIso: new Date(nowMs).toISOString(),
       });
@@ -289,22 +304,24 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
         if (towCaps?.hasWheelSkates) equipmentVerified.push("wheel_skates");
         if (towCaps?.hasWinch) equipmentVerified.push("winch");
 
-        await agentIdentities.issueComplianceAttestation({
-          driverId,
-          serviceRole: primaryRole,
-          verificationLevel: "kyc_verified",
-          claims: {
-            identityVerified: true,
-            cnhValid: roleRule.cnhRequired ? true : undefined,
-            cnhCategory: cnhCategory as CnhCategory | undefined,
-            earConfirmed: roleRule.earRequired ? true : earConfirmed,
-            crlvConfirmed: roleRule.crlvRequired ? true : crlvConfirmed,
-            appInsuranceConfirmed,
-            equipmentVerified: equipmentVerified.length > 0 ? equipmentVerified : undefined,
-          },
-          issuedAtIso: new Date(nowMs).toISOString(),
-          expiresAtIso: attExpiresAtIso,
-        });
+        for (const attestedRole of allRoles) {
+          await agentIdentities.issueComplianceAttestation({
+            driverId,
+            serviceRole: attestedRole,
+            verificationLevel: "kyc_verified",
+            claims: {
+              identityVerified: true,
+              cnhValid: verifiedCnhFact ? true : undefined,
+              cnhCategory: verifiedCnhFact ? (cnhCategory as CnhCategory) : undefined,
+              earConfirmed: verifiedEarFact,
+              crlvConfirmed: verifiedCrlvFact,
+              appInsuranceConfirmed,
+              equipmentVerified: equipmentVerified.length > 0 ? equipmentVerified : undefined,
+            },
+            issuedAtIso: new Date(nowMs).toISOString(),
+            expiresAtIso: attExpiresAtIso,
+          });
+        }
 
         await bootAndRegisterDriver(verifiedPolicy);
         void dispatchPendingOpenRidesForDriver(driverId, { ignoreCooldown: true });

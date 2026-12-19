@@ -13,12 +13,17 @@ import {
   OPENRIDE_APP_VERSION,
   OPENRIDE_DISPATCH_EXTENSION_URI,
   OPENRIDE_DISPATCH_PROTOCOL_VERSION,
+  aggregateRoleCompliance,
   centsToBrl,
   extractBearerToken,
   generateMandateKeyPair,
+  isRoleEnabled,
+  parseEnabledRolesEnv,
   type CancellationActor,
   type DriverPolicy,
+  type Ed25519PublicKeyJwk,
   type GeocodingPort,
+  type KycDocumentKind,
   type RideQuoteOffer,
 } from "@openride/protocol";
 import {
@@ -196,6 +201,8 @@ export interface PilotGatewayOptions {
   liveNotifications?: LiveNotificationServiceOptions;
   /** Optional Wave 3 LRU cap for simultaneously warm in-process A2A driver runtimes (default 100) */
   maxWarmDriverRuntimes?: number;
+  /** Optional Wave 16/18 gradual rollout allowlist (comma-separated roles/wildcards, or array; defaults to OPENRIDE_ENABLED_ROLES env) */
+  enabledRoles?: string | ReadonlyArray<string> | null;
 }
 
 export interface RunningPilotGateway {
@@ -541,6 +548,28 @@ export async function startPilotGateway(
     }
   };
 
+  const rawEnabledRoles: string | null | undefined =
+    options.enabledRoles === undefined
+      ? process.env.OPENRIDE_ENABLED_ROLES
+      : options.enabledRoles === null || typeof options.enabledRoles === "string"
+        ? options.enabledRoles
+        : [...options.enabledRoles].join(",");
+  const enabledRoles: ReadonlySet<string> | null = parseEnabledRolesEnv(rawEnabledRoles);
+
+  const getRequiredKycKindsForDriver = (driverId: string): KycDocumentKind[] => {
+    const srv = drivers.get(driverId);
+    const policyFile = path.join(dataDir, "policies", `${driverId}.json`);
+    const policy =
+      srv?.policy ?? (fs.existsSync(policyFile) ? loadDriverPolicyFromFile(policyFile) : null);
+    if (!policy) return ["cnh_ear", "vehicle_crlv"];
+    const primaryRole = policy.primaryRole ?? "mobility.passenger.private";
+    const allRoles =
+      policy.serviceRoles && policy.serviceRoles.length > 0
+        ? Array.from(new Set([primaryRole, ...policy.serviceRoles]))
+        : [primaryRole];
+    return aggregateRoleCompliance(allRoles).requiredKycDocKinds;
+  };
+
   const directory = new FederatedDirectoryService({
     nodeId: mode === "real" ? "openride-real-directory" : "openride-demo-directory",
     dbPath: path.join(dataDir, "db", "directory.sqlite"),
@@ -548,6 +577,13 @@ export async function startPilotGateway(
     // trusted local gateway drivers pass allowLoopbackOverride: true explicitly.
     allowLoopback: mode !== "real",
     defaultTtlSeconds: 600,
+    trustedIssuerKeys: () => {
+      const doc = agentIdentities.getCachedIssuerPublicDocument();
+      if (!doc) return new Map<string, Ed25519PublicKeyJwk>();
+      return new Map<string, Ed25519PublicKeyJwk>([[doc.issuerDid, doc.publicKeyJwk]]);
+    },
+    revokedAttestationIds: () =>
+      new Set(agentIdentities.listRevocations(500).map((r) => r.attestationId)),
   });
 
   const bootAndRegisterDriver = async (policy: DriverPolicy): Promise<RunningDriverAgentServer> => {
@@ -564,6 +600,7 @@ export async function startPilotGateway(
         baseLocation: srv.policy.baseLocation,
         ttlSeconds: 600,
         allowLoopbackOverride: true,
+        trustedLocalRegistration: true,
       });
       reconcileLocalTrustedPeerUrls();
     }
@@ -586,6 +623,7 @@ export async function startPilotGateway(
           baseLocation: srv.policy.baseLocation,
           ttlSeconds: 600,
           allowLoopbackOverride: true,
+          trustedLocalRegistration: true,
         });
       } catch {
         // Keep refreshing remaining healthy drivers
@@ -1635,12 +1673,19 @@ export async function startPilotGateway(
         });
       }
       const originHeader = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
-      if (originHeader && originHeader !== "null") {
+      if (originHeader) {
+        if (originHeader.toLowerCase() === "null") {
+          return res.status(403).json({
+            code: "ORIGIN_MISMATCH",
+            error: "Origem nula (sandbox/iframe) bloqueada por segurança CSRF.",
+          });
+        }
         try {
           const parsedOrigin = new URL(originHeader).origin;
           const expectedOrigin = new URL(getPublicBaseUrl(req)).origin;
           const reqHost = (req.get("host") ?? "").trim();
-          const reqProto = req.secure || req.headers["x-forwarded-proto"] === "https" ? "https" : "http";
+          // Use Express `req.protocol` (honors `trust proxy` safely instead of blindly trusting raw X-Forwarded-Proto)
+          const reqProto = req.secure || req.protocol === "https" ? "https" : "http";
           const directOrigin = reqHost ? `${reqProto}://${reqHost}` : expectedOrigin;
           if (parsedOrigin !== expectedOrigin && parsedOrigin !== directOrigin) {
             return res.status(403).json({
@@ -1972,7 +2017,7 @@ export async function startPilotGateway(
         issuerDocumentUrl: `${pubBase}/.well-known/openride-issuer.json`,
         revocationsUrl: `${pubBase}/.well-known/openride-revocations.json`,
         issuerDid: issuerDoc?.issuerDid,
-        supportedRoles: CANONICAL_SERVICE_ROLES,
+        supportedRoles: CANONICAL_SERVICE_ROLES.filter((r) => isRoleEnabled(r, enabledRoles)),
         activeVerifiedDrivers: drivers.size,
       },
     });
@@ -2027,6 +2072,23 @@ export async function startPilotGateway(
   });
 
   app.get("/a2a/:driverId/.well-known/agent-card.json", async (req, res) => {
+    const reqHost = (req.get("host") ?? "").trim();
+    const hasForwardedHost = Boolean(req.get("x-forwarded-host"));
+    const isDirectLoopback =
+      !hasForwardedHost &&
+      /^(127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(reqHost);
+    if (!isDirectLoopback) {
+      const cardRateKey = `a2acard:${getClientIp(req)}`;
+      const cardRate = a2aProxyRateLimiter.check(cardRateKey);
+      if (!cardRate.allowed) {
+        res.setHeader("Retry-After", String(cardRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas consultas de AgentCard em sequência. Aguarde ${cardRate.retryAfterSeconds}s.`,
+        });
+      }
+      a2aProxyRateLimiter.recordFailure(cardRateKey);
+    }
+
     await enforceAllApprovedCnhValidity();
     const rawId = String(req.params.driverId ?? "").trim();
     const driverId = auth.resolveDriverIdBySlugOrId(rawId) ?? rawId;
@@ -2034,27 +2096,21 @@ export async function startPilotGateway(
     if (!srv) {
       return res.status(404).json({ error: "Agente do motorista indisponível ou não verificado." });
     }
-    const card = structuredClone(srv.agentCard);
     const pubBase = getPublicBaseUrl(req);
-    const reqHost = (req.get("host") ?? "").trim();
-    const hasForwardedHost = Boolean(req.get("x-forwarded-host"));
-    const isDirectLoopback =
-      !hasForwardedHost &&
-      /^(127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(reqHost);
     const interfaceBase = isDirectLoopback ? `http://${reqHost}` : pubBase;
     const slugOrId = auth.getPublicSlug(driverId) ?? driverId;
-    if (card.supportedInterfaces?.[0]) {
-      card.supportedInterfaces[0].url =
-        `${interfaceBase}/a2a/${encodeURIComponent(driverId)}/jsonrpc`;
+    const signedJson = await multiplexer.getSignedAgentCardJson({
+      driverId,
+      interfaceBase,
+      pubBase,
+      slugOrId,
+      nowIso: nowFn().toISOString(),
+    });
+    if (!signedJson) {
+      return res.status(404).json({ error: "Agente do motorista indisponível ou não verificado." });
     }
-    if (card.provider) {
-      card.provider.url = `${pubBase}/book/${encodeURIComponent(slugOrId)}`;
-    }
-    const idInfo = multiplexer.getDriverIdentityInfo(driverId);
-    if (idInfo) {
-      await signAgentCardInPlace(card, idInfo.identity, nowFn().toISOString());
-    }
-    return res.json(AgentCard.toJSON(card));
+    res.setHeader("Cache-Control", "public, max-age=30");
+    return res.json(signedJson);
   });
 
   const handleMultiplexedDriverJsonRpc: express.RequestHandler = async (req, res, next) => {
@@ -2244,6 +2300,8 @@ export async function startPilotGateway(
   const routeCtx: GatewayRouteContext = {
     mode,
     requireKyc,
+    enabledRoles,
+    getRequiredKycKindsForDriver,
     inviteCode,
     reviewerPassword,
     supportPixConfig,
@@ -2495,6 +2553,7 @@ export async function startPilotGateway(
       baseLocation: srv.policy.baseLocation,
       ttlSeconds: 600,
       allowLoopbackOverride: true,
+      trustedLocalRegistration: true,
     });
   }
 

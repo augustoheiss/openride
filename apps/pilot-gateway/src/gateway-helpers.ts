@@ -69,8 +69,6 @@ export const EDITABLE_POLICY_KEYS = [
   "defaultPaymentMode",
   "cancellationPolicy",
   "timezone",
-  "jobTitle",
-  "capabilities",
 ] as const;
 
 export function pickEditablePolicyFields(rawBody: unknown): Record<string, unknown> {
@@ -96,6 +94,24 @@ export function timingSafeEqualString(a: string, b: string): boolean {
 
 export function getClientIp(req: express.Request): string {
   return req.ip || req.socket.remoteAddress || "unknown";
+}
+
+/** Formats an instant as YYYY-MM-DD in Brazil civil timezone (America/Sao_Paulo) for daily legal caps. */
+export function formatSaoPauloDateYmd(dateOrIso: Date | string): string {
+  const dt = typeof dateOrIso === "string" ? new Date(dateOrIso) : dateOrIso;
+  if (Number.isNaN(dt.getTime())) {
+    return new Date().toISOString().slice(0, 10);
+  }
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(dt);
+  const y = parts.find((p) => p.type === "year")?.value ?? "1970";
+  const m = parts.find((p) => p.type === "month")?.value ?? "01";
+  const d = parts.find((p) => p.type === "day")?.value ?? "01";
+  return `${y}-${m}-${d}`;
 }
 
 export function safeWriteSse(

@@ -14,6 +14,8 @@ import {
   publicKeyJwkToDidKey,
   resolveDefaultJobTitle,
   verifyAgentCardSelfSignature,
+  verifyComplianceAttestation,
+  type Ed25519PublicKeyJwk,
   type GeoPoint,
   type ServiceRole,
   type VehicleClass,
@@ -30,6 +32,12 @@ export interface FederatedDirectoryOptions {
   allowLoopback?: boolean;
   defaultTtlSeconds?: number;
   requestTimeoutMs?: number;
+  /** Optional map (or provider) of trusted issuer did:web -> Ed25519 publicKeyJwk for verifying kyc_verified attestations */
+  trustedIssuerKeys?:
+    | ReadonlyMap<string, Ed25519PublicKeyJwk>
+    | (() => ReadonlyMap<string, Ed25519PublicKeyJwk>);
+  /** Optional set (or provider) of revoked attestation IDs */
+  revokedAttestationIds?: ReadonlySet<string> | (() => ReadonlySet<string>);
 }
 
 export interface RegisterAgentInput {
@@ -39,6 +47,8 @@ export interface RegisterAgentInput {
   nowMs?: number;
   /** Optional per-call override (only for trusted local gateway registrations in real mode) */
   allowLoopbackOverride?: boolean;
+  /** True ONLY when invoked internally by the gateway itself for a locally KYC-approved driver */
+  trustedLocalRegistration?: boolean;
 }
 
 export interface DiscoverAgentsQuery {
@@ -110,6 +120,63 @@ export class FederatedDirectoryService {
 
   listPeerDirectories(): string[] {
     return [...this.peerDirectories];
+  }
+
+  private resolveTrustedIssuerKeys(): ReadonlyMap<string, Ed25519PublicKeyJwk> {
+    if (!this.options.trustedIssuerKeys) return new Map();
+    return typeof this.options.trustedIssuerKeys === "function"
+      ? this.options.trustedIssuerKeys()
+      : this.options.trustedIssuerKeys;
+  }
+
+  private resolveRevokedAttestationIds(): ReadonlySet<string> | undefined {
+    if (!this.options.revokedAttestationIds) return undefined;
+    return typeof this.options.revokedAttestationIds === "function"
+      ? this.options.revokedAttestationIds()
+      : this.options.revokedAttestationIds;
+  }
+
+  private async verifyAttestationsAgainstTrustedIssuers(
+    attestations: ReadonlyArray<string> | undefined,
+    subjectDid: string | undefined,
+    nowMs: number,
+  ): Promise<{ verifiedAttestations: string[]; hasVerifiedKyc: boolean }> {
+    if (!attestations || attestations.length === 0 || !subjectDid) {
+      return { verifiedAttestations: [], hasVerifiedKyc: false };
+    }
+    const trustedKeys = this.resolveTrustedIssuerKeys();
+    if (trustedKeys.size === 0) {
+      return { verifiedAttestations: [], hasVerifiedKyc: false };
+    }
+    const revokedIds = this.resolveRevokedAttestationIds();
+    const verifiedAttestations: string[] = [];
+    let hasVerifiedKyc = false;
+
+    for (const jws of attestations) {
+      try {
+        const parts = jws.split(".");
+        if (parts.length !== 3) continue;
+        const header = JSON.parse(Buffer.from(parts[0]!, "base64url").toString("utf8")) as {
+          kid?: unknown;
+        };
+        const issuerDid = typeof header.kid === "string" ? header.kid : "";
+        const issuerPub = trustedKeys.get(issuerDid);
+        if (!issuerPub) continue;
+        const verified = await verifyComplianceAttestation(jws, issuerPub, {
+          expectedIssuerDid: issuerDid,
+          expectedSubjectDid: subjectDid,
+          nowMs,
+          revokedAttestationIds: revokedIds,
+        });
+        verifiedAttestations.push(jws);
+        if (verified.payload.verificationLevel === "kyc_verified") {
+          hasVerifiedKyc = true;
+        }
+      } catch {
+        // Ignore invalid/untrusted/revoked/expired attestation tokens
+      }
+    }
+    return { verifiedAttestations, hasVerifiedKyc };
   }
 
   /**
@@ -191,6 +258,13 @@ export class FederatedDirectoryService {
     const nowMs = input.nowMs ?? Date.now();
     const ttlSeconds = Math.max(5, Math.min(3600, input.ttlSeconds ?? this.defaultTtlSeconds));
 
+    const attCheck = await this.verifyAttestationsAgainstTrustedIssuers(
+      metaV2?.attestations,
+      metaV2?.agentDid,
+      nowMs,
+    );
+    const hasTrustedCryptoKyc = cardSignatureVerified && attCheck.hasVerifiedKyc;
+
     const computedH3Cells = input.baseLocation
       ? gridDisk(
           latLngToCell(input.baseLocation.lat, input.baseLocation.lng, H3_DIR_RESOLUTION),
@@ -206,6 +280,21 @@ export class FederatedDirectoryService {
       metaV2 && metaV2.serviceRoles.length > 0 ? metaV2.serviceRoles : [primaryRole];
     const jobTitle = metaV2?.jobTitle ?? resolveDefaultJobTitle(primaryRole);
 
+    // Zero-Trust KYC level: NEVER grant `kyc_verified` to untrusted external cards based on
+    // self-declared metadata or unverified attestation strings!
+    let effectiveVerificationLevel: "self_declared" | "network_vouched" | "kyc_verified";
+    if (input.trustedLocalRegistration) {
+      effectiveVerificationLevel =
+        metaV1?.compliance.verificationLevel ??
+        (hasTrustedCryptoKyc ? "kyc_verified" : "self_declared");
+    } else if (hasTrustedCryptoKyc) {
+      effectiveVerificationLevel = "kyc_verified";
+    } else if (metaV1?.compliance.verificationLevel === "network_vouched") {
+      effectiveVerificationLevel = "network_vouched";
+    } else {
+      effectiveVerificationLevel = "self_declared";
+    }
+
     const record: DirectoryAgentRecord = {
       driverId,
       agentDid: metaV2?.agentDid,
@@ -216,7 +305,11 @@ export class FederatedDirectoryService {
       primaryRole,
       serviceRoles,
       capabilities: metaV2?.capabilities,
-      attestations: metaV2?.attestations,
+      attestations: input.trustedLocalRegistration
+        ? metaV2?.attestations
+        : attCheck.verifiedAttestations.length > 0
+          ? attCheck.verifiedAttestations
+          : undefined,
       cardSignatureVerified,
       signedAtIso,
       url: normalizedUrl,
@@ -227,10 +320,10 @@ export class FederatedDirectoryService {
       vehicleClass: metaV1?.vehicleClass ?? "sedan",
       acceptsScheduled: metaV1?.acceptsScheduled ?? metaV2?.acceptsScheduled ?? true,
       supportsHandoff: metaV1?.supportsHandoff ?? metaV2?.supportsHandoff ?? true,
-      compliance: metaV1?.compliance ?? {
-        hasEarDeclaration: false,
-        hasAppInsuranceDeclaration: false,
-        verificationLevel: (metaV2?.attestations?.length ?? 0) > 0 ? "kyc_verified" : "self_declared",
+      compliance: {
+        hasEarDeclaration: metaV1?.compliance.hasEarDeclaration ?? false,
+        hasAppInsuranceDeclaration: metaV1?.compliance.hasAppInsuranceDeclaration ?? false,
+        verificationLevel: effectiveVerificationLevel,
       },
       sourceDirectory: this.options.nodeId,
       registeredAtIso: new Date(nowMs).toISOString(),
@@ -318,14 +411,20 @@ export class FederatedDirectoryService {
           continue;
         }
 
-        // Protect against signedAtIso downgrade replay from untrusted peer directories
-        if (
-          existingLocal?.signedAtIso &&
-          agent.signedAtIso &&
-          Date.parse(agent.signedAtIso) < Date.parse(existingLocal.signedAtIso)
-        ) {
-          skippedCount += 1;
-          continue;
+        // Protect against signedAtIso downgrade replay and future-timestamp poisoning from peer directories
+        const peerSignedAtMs = agent.signedAtIso ? Date.parse(agent.signedAtIso) : Number.NaN;
+        const sanitizedPeerSignedAtIso =
+          Number.isFinite(peerSignedAtMs) && peerSignedAtMs <= nowMs + 5 * 60_000
+            ? new Date(peerSignedAtMs).toISOString()
+            : undefined;
+        if (existingLocal?.signedAtIso) {
+          if (
+            !sanitizedPeerSignedAtIso ||
+            Date.parse(sanitizedPeerSignedAtIso) < Date.parse(existingLocal.signedAtIso)
+          ) {
+            skippedCount += 1;
+            continue;
+          }
         }
         if (agent.agentDid && agent.publicKeyJwk) {
           if (publicKeyJwkToDidKey(agent.publicKeyJwk) !== agent.agentDid) {
@@ -333,6 +432,17 @@ export class FederatedDirectoryService {
             continue;
           }
         }
+
+        const peerAttCheck = await this.verifyAttestationsAgainstTrustedIssuers(
+          agent.attestations,
+          agent.agentDid,
+          nowMs,
+        );
+        const safePeerVerificationLevel = peerAttCheck.hasVerifiedKyc
+          ? ("kyc_verified" as const)
+          : agent.compliance.verificationLevel === "network_vouched"
+            ? ("network_vouched" as const)
+            : ("self_declared" as const);
 
         const safeAgentUrl = await assertSafeAgentUrlWithDns(agent.url, {
           allowLoopback: this.allowLoopback,
@@ -372,6 +482,17 @@ export class FederatedDirectoryService {
 
         this.store.upsert({
           ...agent,
+          // Never blindly trust peer-claimed cardSignatureVerified or unverified kyc_verified without local cryptographic check
+          cardSignatureVerified: false,
+          signedAtIso: sanitizedPeerSignedAtIso,
+          attestations:
+            peerAttCheck.verifiedAttestations.length > 0
+              ? peerAttCheck.verifiedAttestations
+              : undefined,
+          compliance: {
+            ...agent.compliance,
+            verificationLevel: safePeerVerificationLevel,
+          },
           primaryRole,
           serviceRoles,
           jobTitle,

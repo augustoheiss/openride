@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import {
   OpenRideResponseSchema,
   hashPickupVerificationCode,
+  matchesServiceRoleFilter,
   type PaymentMethod,
   type RideBookingReceipt,
   type RideCancellationReceipt,
@@ -142,6 +143,48 @@ export class MultiAgentCompositionOrchestrator {
         sagaRolledBack: false,
       };
     }
+    if (
+      merchantCandidate.agentDid &&
+      merchantDisc.universalMetadata?.agentDid &&
+      merchantDisc.universalMetadata.agentDid !== merchantCandidate.agentDid
+    ) {
+      return {
+        ok: false,
+        stage: "discovery",
+        reason: "DID do AgentCard do estabelecimento diverge do diretório.",
+        sagaRolledBack: false,
+      };
+    }
+    if (
+      deliveryCandidate.agentDid &&
+      deliveryDisc.universalMetadata?.agentDid &&
+      deliveryDisc.universalMetadata.agentDid !== deliveryCandidate.agentDid
+    ) {
+      return {
+        ok: false,
+        stage: "discovery",
+        reason: "DID do AgentCard do entregador diverge do diretório.",
+        sagaRolledBack: false,
+      };
+    }
+    const merchantRoles = merchantDisc.universalMetadata?.serviceRoles ?? [];
+    const deliveryRoles = deliveryDisc.universalMetadata?.serviceRoles ?? [];
+    if (merchantRoles.length > 0 && !matchesServiceRoleFilter(merchantRoles, merchantRole)) {
+      return {
+        ok: false,
+        stage: "discovery",
+        reason: `Agente de estabelecimento não anuncia o papel '${merchantRole}'.`,
+        sagaRolledBack: false,
+      };
+    }
+    if (deliveryRoles.length > 0 && !matchesServiceRoleFilter(deliveryRoles, deliveryRole)) {
+      return {
+        ok: false,
+        stage: "discovery",
+        reason: `Agente entregador não anuncia o papel '${deliveryRole}'.`,
+        sagaRolledBack: false,
+      };
+    }
 
     const correlationId = `comp_${crypto.randomBytes(8).toString("hex")}`;
     const pickupVerificationCode = String(crypto.randomInt(100000, 999999));
@@ -233,7 +276,8 @@ export class MultiAgentCompositionOrchestrator {
         passengerId: input.requesterId,
         acceptedFareCents: merchantOffer.fareCents,
         paymentMethod,
-        pickupAddressDetail: `Retirada código #${pickupVerificationCode} (${correlationId})`,
+        // Never leak plaintext pickupVerificationCode into persisted address fields; bind via correlationId + hash prefix
+        pickupAddressDetail: `Retirada correlacionada (${correlationId} · hash ${pickupVerificationCodeHash.slice(0, 12)})`,
         cancelTokenHash: merchantCancelTokenHash,
       },
     );
@@ -250,7 +294,12 @@ export class MultiAgentCompositionOrchestrator {
     }
     const merchantReceipt = merchantConfirmRes.response;
 
-    // 6. Confirm Leg 2 (Delivery) — with automatic Saga Rollback of Leg 1 if Leg 2 fails!
+    // 6. Confirm Leg 2 (Delivery) — with SEC-C1 cancel token & automatic Saga Rollback of Leg 1 if Leg 2 fails!
+    const deliveryCancelToken = crypto.randomBytes(24).toString("hex");
+    const deliveryCancelTokenHash = crypto
+      .createHash("sha256")
+      .update(deliveryCancelToken)
+      .digest("hex");
     let deliveryConfirmFailureReason: string | null = null;
     let deliveryReceipt: RideBookingReceipt | null = null;
     try {
@@ -268,7 +317,8 @@ export class MultiAgentCompositionOrchestrator {
           passengerId: input.requesterId,
           acceptedFareCents: deliveryOffer.fareCents,
           paymentMethod,
-          pickupAddressDetail: `Código retirada #${pickupVerificationCode} (${correlationId})`,
+          pickupAddressDetail: `Coleta correlacionada (${correlationId} · hash ${pickupVerificationCodeHash.slice(0, 12)})`,
+          cancelTokenHash: deliveryCancelTokenHash,
         },
       );
       if (deliveryConfirmRes.response.kind === "openride.booking_receipt") {

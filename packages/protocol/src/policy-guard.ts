@@ -384,7 +384,7 @@ export function assertNoPiiInAgentCardMetadata(
   }
 }
 
-const OPAQUE_CRYPTO_KEYS = new Set([
+const ROOT_OPAQUE_CRYPTO_KEYS = new Set([
   "agentDid",
   "keyThumbprint",
   "publicKeyJwk",
@@ -393,15 +393,22 @@ const OPAQUE_CRYPTO_KEYS = new Set([
   "signatures",
 ]);
 
-function stripOpaqueCryptoFields(value: unknown): unknown {
+function stripOpaqueCryptoFields(
+  value: unknown,
+  depth = 0,
+  parentKey?: string,
+): unknown {
   if (Array.isArray(value)) {
-    return value.map(stripOpaqueCryptoFields);
+    return value.map((item) => stripOpaqueCryptoFields(item, depth + 1, parentKey));
   }
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (OPAQUE_CRYPTO_KEYS.has(k)) continue;
-      out[k] = stripOpaqueCryptoFields(v);
+      // Only exempt known top-level cryptographic/H3 fields (or serviceArea.h3Cells) —
+      // NEVER exempt arbitrary nested keys inside `capabilities` or free-form metadata!
+      if (depth === 0 && ROOT_OPAQUE_CRYPTO_KEYS.has(k)) continue;
+      if (depth === 1 && parentKey === "serviceArea" && k === "h3Cells") continue;
+      out[k] = stripOpaqueCryptoFields(v, depth + 1, k);
     }
     return out;
   }

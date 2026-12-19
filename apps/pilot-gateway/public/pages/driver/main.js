@@ -608,8 +608,8 @@ const DRIVER_CLICK_ACTIONS = {
   sendDriverBookingNudge: () => sendDriverBookingNudge(),
   copyAgentDid: () => copyAgentDid(),
   copyAgentCardUrl: () => copyAgentCardUrl(),
-  saveAgentIdentityProfile: () => saveAgentIdentityProfile(),
-  publishCarpoolRoute: () => publishCarpoolRoute(),
+  saveAgentIdentityProfile: (_arg, el) => saveAgentIdentityProfile(el),
+  publishCarpoolRoute: (_arg, el) => publishCarpoolRoute(el),
 };
 
 document.getElementById("publicSlugInput")?.addEventListener("input", () => updatePublicSlugPreview());
@@ -624,7 +624,7 @@ document.addEventListener("click", (ev) => {
     const act = staticActionEl.getAttribute("data-action");
     const fn = act ? DRIVER_CLICK_ACTIONS[act] : null;
     if (fn) {
-      fn(staticActionEl.getAttribute("data-arg") || undefined);
+      fn(staticActionEl.getAttribute("data-arg") || undefined, staticActionEl);
       return;
     }
   }

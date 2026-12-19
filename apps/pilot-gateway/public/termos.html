@@ -188,9 +188,10 @@
         <div class="or-header-right">
           <nav class="or-nav" id="orMainNav" aria-label="Navegação principal">
             <a href="/">Início</a>
-            <a href="/book">Agendar Corrida</a>
+            <a href="/book">Pedir Serviço</a>
+            <a href="/protocolo">Protocolo A2A</a>
             <a href="/map">Mapa Vivo</a>
-            <a href="/cadastro" class="highlight">Sou Motorista</a>
+            <a href="/cadastro" class="highlight">Sou Prestador</a>
             <a href="/meu-painel">Meu Painel</a>
             <a href="/apoiar" id="navSupportLink" class="hidden support-nav">♥ Apoiar</a>
           </nav>
@@ -216,8 +217,8 @@
       <!-- HERO + RESUMO EM CAMADAS -->
       <section class="card card--trust">
         <div class="legal-meta-bar">
-          <span class="pill" id="termsVersionBadge">Versão 2026-12-15-v2</span>
-          <span class="pill demo">Vigência: 15 de dezembro de 2026</span>
+          <span class="pill" id="termsVersionBadge">Versão 2026-12-19-v3</span>
+          <span class="pill demo">Vigência: 19 de dezembro de 2026</span>
           <span class="pill demo">Lei nº 13.709/2018 (LGPD)</span>
         </div>
         <h1 style="margin:12px 0 8px;font-size:1.45rem;line-height:1.25;">
@@ -233,8 +234,8 @@
             <p>Plataforma aberta (Apache-2.0) de agendamento direto. Taxa de <strong>R$ 0,00</strong> e sem custódia de valores de corridas.</p>
           </div>
           <div class="legal-mini">
-            <h3>🚗 Motorista Autônomo</h3>
-            <p>Mantém <strong>100% da corrida</strong> e total autonomia de preço/horários. Exige CNH com EAR, CRLV em dia e Seguro APP.</p>
+            <h3>🚗 Prestador Autônomo &amp; Multi-Serviço</h3>
+            <p>Mantém <strong>100% do valor</strong> e autonomia de preço/horários. Exigências variam por papel (CNH+EAR+CRLV para passageiros; CNH+CRLV sem lucro para Carona Solidária; CNH/CRLV do equipamento para guincho/entregas/frete; verificação cadastral para bike/comércio).</p>
           </div>
           <div class="legal-mini">
             <h3>👤 Passageiro</h3>
@@ -454,8 +455,22 @@
                 <td><strong>Padrão Local-First:</strong> gravado apenas no navegador (<code>IndexedDB</code>), com zero armazenamento financeiro no servidor. Se ativar o <strong>Cofre Remoto opcional</strong>, pode reverter a qualquer momento com expurgo imediato no servidor ou apagar tudo em <code>DELETE /api/me/account</code>.</td>
               </tr>
               <tr>
+                <td><strong>Identidade Criptográfica A2A (<code>did:key</code>) &amp; Atestações LGPD</strong><br /><span class="muted">(<code>agent-identities.sqlite</code> cifrado)</span></td>
+                <td>Par de chaves Ed25519 (chave privada cifrada em repouso com <code>AES-256-GCM</code> + <code>HKDF</code> por conta), identificador público <code>did:key</code>, <code>AgentCard</code> assinado (zero PII civil), tokens JWS de atestação de conformidade e lista pública zero-PII de IDs revogados (<code>/.well-known/openride-revocations.json</code>).</td>
+                <td>Permitir descoberta federada A2A v1.0 / RFC-0002 e prova criptográfica de conformidade sem jamais expor CPF, CNH, telefone ou placa no diretório público.</td>
+                <td>Execução de contrato (Art. 7º, V) e cumprimento de obrigação legal/segurança (Art. 7º, II e IX).</td>
+                <td>Na exclusão de conta (<code>DELETE /api/me/account</code>), a chave privada é apagada, as atestações são revogadas e o vínculo com <code>driver_id</code>/<code>did:key</code> é anonimizado, mantendo apenas o <code>attestationId</code> sem PII na lista de revogação.</td>
+              </tr>
+              <tr>
+                <td><strong>Carona Solidária (Rateio sem Lucro)</strong><br /><span class="muted">(<code>drivers-ledger.sqlite</code>)</span></td>
+                <td>Rotas intermunicipais/comunitárias com cidades, pontos fixos de embarque/desembarque escolhidos pelo condutor, células H3 do corredor, teto legal de rateio e reservas de assento (<code>passenger_id</code>, nome/apelido e Pix direto).</td>
+                <td>Viabilizar compartilhamento de custos reais de deslocamento (combustível + pedágio, sem fins lucrativos e com limite diário) com trava atômica de vagas.</td>
+                <td>Execução de contrato (Art. 7º, V) e consentimento ao publicar ou reservar vaga (Art. 7º, I).</td>
+                <td>Cancelamento da rota cancela as reservas associadas; rotas e reservas são incluídas na exportação JSON e purgadas na exclusão da conta do condutor ou do passageiro.</td>
+              </tr>
+              <tr>
                 <td><strong>Cookies, Armazenamento Local &amp; Logs Técnicos</strong><br /><span class="muted">(Sessão, OAuth, 2FA e PWA)</span></td>
-                <td>Cookies estritamente necessários (<code>HttpOnly</code>, <code>SameSite</code>): <code>openride_session</code> (motorista), <code>openride_pax_session</code> (passageiro), <code>openride_trusted_device</code> (2FA opcional), <code>openride_oauth_state</code> (estado temporário PKCE/OAuth) e <code>openride_reviewer_session</code> (revisor KYC); IP temporário em RAM para rate-limit; preferência de tema, token de acompanhamento em <code>localStorage</code>, <code>IndexedDB</code> da Carteira e cache PWA.</td>
+                <td>Cookies estritamente necessários (<code>HttpOnly</code>): <code>openride_session</code> (motorista, <code>SameSite=Lax</code>), <code>openride_pax_session</code> (passageiro, <code>SameSite=Lax</code>), <code>openride_trusted_device</code> (2FA opcional, <code>SameSite=Lax</code>), <code>openride_oauth_state</code> (PKCE/OAuth, <code>SameSite=Lax</code>) e <code>openride_reviewer_session</code> (revisor KYC, <code>SameSite=Strict</code>); IP temporário em RAM para rate-limit; preferência de tema, token de acompanhamento em <code>localStorage</code>, <code>IndexedDB</code> da Carteira e cache PWA.</td>
                 <td>Manter autenticação segura, proteger fluxos OAuth/2FA contra CSRF, mitigar força bruta (HTTP 429), acompanhar reserva ativa em <code>/book</code> e operar a Carteira offline.</td>
                 <td>Execução de contrato (Art. 7º, V) e legítimo interesse em segurança (Art. 7º, IX).</td>
                 <td><strong>Zero cookies de publicidade, rastreadores ou venda de dados.</strong> Sessões expiram ou são revogadas no logout; dados locais podem ser limpos no navegador a qualquer momento.</td>
@@ -464,7 +479,7 @@
           </table>
         </div>
         <p class="muted" style="font-size:0.82rem;">
-          <strong>Backups de segurança:</strong> backups atômicos SQLite (<code>VACUUM INTO</code>) são mantidos com retenção padrão de 14 dias exclusivamente para recuperação de desastres; dados apagados em produção deixam de existir nos backups assim que o ciclo expira.
+          <strong>Backups de segurança (locais e off-site cifrados):</strong> backups atômicos SQLite (<code>VACUUM INTO</code>) são mantidos com retenção padrão de 14 dias exclusivamente para recuperação de desastres — nunca incluindo arquivos do cofre temporário de KYC. Quando habilitado pelo Operador, uma cópia compactada e <strong>cifrada localmente em AES-256-GCM (<code>ORBK1</code>)</strong> é enviada a armazenamento S3-compatível (ex.: Cloudflare R2, Backblaze B2 ou AWS S3); dados apagados em produção deixam de existir nos backups assim que o ciclo expira.
         </p>
       </section>
 
@@ -475,7 +490,7 @@
         </p>
         <ul>
           <li><strong>Entre passageiro e motorista:</strong> somente os dados necessários à execução da corrida contratada (e o contato do passageiro apenas após o aceite).</li>
-          <li><strong>Infraestrutura e hospedagem:</strong> servidor VPS contratado pelo Operador, com tráfego protegido por HTTPS/TLS.</li>
+          <li><strong>Infraestrutura, hospedagem e backups off-site cifrados:</strong> servidor VPS contratado pelo Operador, com tráfego protegido por HTTPS/TLS e, quando habilitado, replicação de snapshots <code>ORBK1</code> previamente cifrados em <code>AES-256-GCM</code> para bucket S3-compatível (Cloudflare R2, Backblaze B2 ou AWS S3), sem acesso do provedor ao conteúdo em claro e sem incluir documentos do cofre KYC.</li>
           <li><strong>Mapas e geocodificação:</strong> consultas de endereço/rota enviam apenas o termo ou coordenadas consultadas aos provedores ativos na cascata configurada (<strong>TomTom</strong>, <strong>Geoapify</strong>, <strong>LocationIQ</strong>, <strong>OpenStreetMap/Nominatim</strong>, <strong>OSRM</strong> ou link externo aberto voluntariamente no Google Maps), sem envio de nome, CPF ou telefone dos usuários.</li>
           <li><strong>Autenticação federada (Google OAuth 2.0):</strong> quando o usuário escolhe entrar ou vincular a conta via Google, o navegador interage com o Google Identity (OAuth 2.0 com PKCE e nonce) para validar e-mail verificado e identificador <code>sub</code>.</li>
           <li><strong>Serviços W3C Web Push dos navegadores:</strong> quando o usuário ativa alertas Push, notificações cifradas ponta-a-ponta (<code>AES-128-GCM</code>, RFC 8291) trafegam apenas pelos endpoints oficiais do navegador escolhido (<strong>Google FCM</strong>, <strong>Mozilla Autopush</strong>, <strong>Apple APNs</strong> ou <strong>Microsoft WNS</strong>).</li>
@@ -490,7 +505,7 @@
       <section class="card legal-section" id="seguranca">
         <h2>8. Segurança da Informação e Resposta a Incidentes</h2>
         <p>
-          Adotamos medidas técnicas e administrativas proporcionais ao risco (<strong>Art. 46 da LGPD</strong>), incluindo criptografia em trânsito (<strong>HTTPS/TLS</strong>), hash de senhas com <strong>scrypt</strong>, criptografia em repouso <strong>AES-256-GCM</strong> para documentos KYC temporários, chaves/tokens Pix e contatos cifrados, cookies <code>HttpOnly</code>/<code>SameSite=Strict</code>, isolamento estrito entre contas (HTTP 403), proteção anti-SSRF, rate-limiting contra força bruta (HTTP 429) e sanitização XSS.
+          Adotamos medidas técnicas e administrativas proporcionais ao risco (<strong>Art. 46 da LGPD</strong>), incluindo criptografia em trânsito (<strong>HTTPS/TLS</strong>), hash de senhas com <strong>scrypt</strong>, criptografia em repouso <strong>AES-256-GCM</strong> para documentos KYC temporários, chaves Ed25519, tokens Pix e contatos cifrados, cookies <code>HttpOnly</code> (<code>SameSite=Lax</code> nas sessões de usuário/OAuth com defesa CSRF via <code>Origin</code>/<code>Sec-Fetch-Site</code> e <code>SameSite=Strict</code> no console de revisão KYC), isolamento estrito entre contas (HTTP 403), proteção anti-SSRF com DNS pinning, rate-limiting contra força bruta (HTTP 429) e CSP estrita (<code>script-src 'self'</code>).
         </p>
         <p>
           Em caso de incidente de segurança que possa acarretar risco ou dano relevante aos titulares (<strong>Art. 48 da LGPD</strong>), o Operador adotará medidas imediatas de contenção e comunicará a <strong>ANPD</strong> e os titulares afetados no prazo regulamentar (<strong>3 dias úteis</strong> a partir da ciência, nos termos da Resolução CD/ANPD nº 15/2024), informando a natureza do incidente, os dados afetados, os riscos e as recomendações de mitigação.
@@ -518,7 +533,7 @@
       <section class="card legal-section" id="foro">
         <h2>10. Alterações, Legislação Aplicável, Foro e Aviso Legal</h2>
         <ul>
-          <li><strong>Vigência e atualizações:</strong> esta versão (<code id="termsVersionCode">2026-12-15-v2</code>) pode ser atualizada para refletir melhorias de segurança, novos recursos ou exigências legais. Alterações relevantes serão destacadas nesta página com nova data e identificador de versão.</li>
+          <li><strong>Vigência e atualizações:</strong> esta versão (<code id="termsVersionCode">2026-12-19-v3</code>) pode ser atualizada para refletir melhorias de segurança, novos recursos ou exigências legais. Alterações relevantes serão destacadas nesta página com nova data e identificador de versão.</li>
           <li><strong>Legislação e foro:</strong> este documento é regido pelas leis da República Federativa do Brasil. Fica eleito: <span id="legalForumText">Foro do domicílio do consumidor (quando aplicável, Art. 101, I, CDC) ou foro competente conforme a legislação brasileira.</span></li>
         </ul>
         <div class="legal-callout">

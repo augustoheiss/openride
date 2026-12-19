@@ -221,6 +221,94 @@ export function getRoleComplianceRule(role: string): RoleComplianceRule {
   );
 }
 
+export interface AggregatedRoleCompliance {
+  earRequired: boolean;
+  crlvRequired: boolean;
+  cnhRequired: boolean;
+  allowedCnhCategories: ReadonlyArray<"A" | "B" | "C" | "D" | "E" | "AB" | "AC" | "AD" | "AE">;
+  requiredKycDocKinds: Array<"cnh_ear" | "vehicle_crlv">;
+  strictestRoles: string[];
+}
+
+/**
+ * Aggregates compliance requirements across ALL service roles declared by an account.
+ * Prevents multi-role privilege escalation where a low-compliance primaryRole hides a
+ * high-compliance secondary role (e.g. primary=carpool + secondary=passenger.private).
+ */
+export function aggregateRoleCompliance(roles: ReadonlyArray<string>): AggregatedRoleCompliance {
+  const effectiveRoles = roles.length > 0 ? roles : ["mobility.passenger.private"];
+  let earRequired = false;
+  let crlvRequired = false;
+  let cnhRequired = false;
+  type CnhCat = "A" | "B" | "C" | "D" | "E" | "AB" | "AC" | "AD" | "AE";
+  let allowedIntersection: Set<CnhCat> | null = null;
+
+  for (const role of effectiveRoles) {
+    const rule = getRoleComplianceRule(role);
+    if (rule.earRequired) earRequired = true;
+    if (rule.crlvRequired) crlvRequired = true;
+    if (rule.cnhRequired) {
+      cnhRequired = true;
+      const roleCats = new Set<CnhCat>(rule.allowedCnhCategories);
+      if (allowedIntersection === null) {
+        allowedIntersection = roleCats;
+      } else {
+        allowedIntersection = new Set<CnhCat>(
+          [...allowedIntersection].filter((c: CnhCat) => roleCats.has(c)),
+        );
+      }
+    }
+  }
+
+  const requiredKycDocKinds: Array<"cnh_ear" | "vehicle_crlv"> = [];
+  if (cnhRequired) requiredKycDocKinds.push("cnh_ear");
+  if (crlvRequired) requiredKycDocKinds.push("vehicle_crlv");
+
+  return {
+    earRequired,
+    crlvRequired,
+    cnhRequired,
+    allowedCnhCategories: allowedIntersection ? [...allowedIntersection] : [],
+    requiredKycDocKinds,
+    strictestRoles: [...effectiveRoles],
+  };
+}
+
+/**
+ * Parses `OPENRIDE_ENABLED_ROLES` (comma-separated canonical roles or prefix wildcards like `roadside.*`).
+ * Returns `null` when unset, empty, or `*`/`all` (meaning all canonical roles are enabled).
+ */
+export function parseEnabledRolesEnv(raw?: string | null): ReadonlySet<string> | null {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed || trimmed === "*" || trimmed.toLowerCase() === "all") {
+    return null;
+  }
+  const tokens = trimmed
+    .split(",")
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean);
+  if (tokens.length === 0 || tokens.includes("*") || tokens.includes("all")) {
+    return null;
+  }
+  const enabled = new Set<string>();
+  for (const token of tokens) {
+    if (token.endsWith(".*") || token.endsWith(".")) {
+      const prefix = token.endsWith(".*") ? token.slice(0, -1) : token;
+      for (const role of CANONICAL_SERVICE_ROLES) {
+        if (role.startsWith(prefix)) enabled.add(role);
+      }
+    } else if ((CANONICAL_SERVICE_ROLES as readonly string[]).includes(token) || token.startsWith("x.")) {
+      enabled.add(token);
+    }
+  }
+  return enabled;
+}
+
+export function isRoleEnabled(role: string, enabledRoles: ReadonlySet<string> | null): boolean {
+  if (!enabledRoles) return true;
+  return enabledRoles.has(role.trim().toLowerCase());
+}
+
 /**
  * Checks whether an agent's declared serviceRoles match a requested role filter.
  * Supports exact match (`roadside.tow_truck`) or prefix wildcard (`roadside.*` / `logistics.`).

@@ -4,7 +4,7 @@ if ("serviceWorker" in navigator) {
 
 let basePlace = null;
 let searchTimer = null;
-let resolvedTermsVersion = "2026-12-15-v2";
+let resolvedTermsVersion = "2026-12-19-v3";
 
 function updateMarginPreview() {
   const price = Number(document.getElementById("pricePerKm").value || 0);
@@ -218,7 +218,9 @@ document.getElementById("registerForm").addEventListener("submit", async (e) => 
         : undefined,
       vehicleColor: document.getElementById("vehicleColor").value.trim() || undefined,
       vehiclePlate: document.getElementById("vehiclePlate").value.trim() || undefined,
-      hasEarDeclaration: isTowRole || isCarpoolRole ? false : document.getElementById("hasEar").checked,
+      hasEarDeclaration: EAR_REQUIRED_ROLES.has(primaryRole)
+        ? document.getElementById("hasEar").checked
+        : false,
       hasAppInsuranceDeclaration: document.getElementById("hasAppInsurance").checked,
       emailAlertsEnabled: document.getElementById("emailAlertsEnabled").checked,
       termsAccepted: document.getElementById("acceptTerms").checked,
@@ -240,7 +242,9 @@ document.getElementById("registerForm").addEventListener("submit", async (e) => 
     msg.className = "ok";
     msg.textContent =
       data.verificationStatus === "PENDING_DOCUMENTS"
-        ? "Conta criada! Redirecionando ao seu painel para enviar a CNH Digital com EAR e o CRLV-e do veículo..."
+        ? EAR_REQUIRED_ROLES.has(primaryRole)
+          ? "Conta criada! Redirecionando ao seu painel para enviar a CNH Digital com EAR e o CRLV-e do veículo..."
+          : "Conta criada! Redirecionando ao seu painel para concluir a verificação compatível com a sua categoria..."
         : "Conta criada! Redirecionando para o seu painel...";
     if (window.openrideToast) window.openrideToast("Conta de motorista criada com sucesso!", "success");
     setTimeout(() => {
