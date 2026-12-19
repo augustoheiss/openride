@@ -5,6 +5,7 @@ import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import type { AgentCard } from "@a2a-js/sdk";
 import {
   DriverPolicySchema,
+  type AgentIdentityKeyPair,
   type DriverPolicy,
   type PaymentPort,
   type PeerAuthPort,
@@ -15,6 +16,7 @@ import {
   HandoffCoordinator,
   buildDriverAgentCard,
   createDriverAgentRuntime,
+  signAgentCardInPlace,
   type AgentTraceEvent,
   type DriverAgentRuntime,
   type DriverFinanceActionHandler,
@@ -23,8 +25,14 @@ import {
 import { SqliteScheduleLedger } from "@openride/mcp-driver-tools";
 import { SqliteDriverFinanceStore } from "@openride/finance-engine";
 
+export interface MultiplexedDriverIdentityInfo {
+  identity: AgentIdentityKeyPair;
+  attestations: string[];
+}
+
 const SYSTEM_SQLITE_FILES = new Set([
   "auth.sqlite",
+  "agent-identities.sqlite",
   "chat.sqlite",
   "recommendations.sqlite",
   "directory.sqlite",
@@ -105,6 +113,7 @@ export class DriverAgentMultiplexer {
   readonly sharedFinanceStore: SqliteDriverFinanceStore;
   readonly drivers = new Map<string, RunningDriverAgentServer>();
 
+  private readonly driverIdentities = new Map<string, MultiplexedDriverIdentityInfo>();
   private readonly warmRuntimes = new Map<string, DriverAgentRuntime>();
   private readonly warmingPromises = new Map<string, Promise<DriverAgentRuntime>>();
   private readonly maxWarmRuntimes: number;
@@ -300,14 +309,29 @@ export class DriverAgentMultiplexer {
     return `${this.gatewayBaseUrl}/a2a/${encodeURIComponent(driverId)}`;
   }
 
+  getDriverIdentityInfo(driverId: string): MultiplexedDriverIdentityInfo | undefined {
+    return this.driverIdentities.get(driverId);
+  }
+
   /**
    * Registers or updates a driver handle in O(1) memory without opening a TCP port or SQLite connection.
    * The full A2A/MCP runtime is lazily created on first JSON-RPC invocation.
    */
-  registerDriver(rawPolicy: DriverPolicy): RunningDriverAgentServer {
+  registerDriver(
+    rawPolicy: DriverPolicy,
+    identityInfo?: MultiplexedDriverIdentityInfo,
+  ): RunningDriverAgentServer {
     const validated = DriverPolicySchema.parse(rawPolicy);
+    if (identityInfo) {
+      this.driverIdentities.set(validated.driverId, identityInfo);
+    }
+    const effectiveIdentity = this.driverIdentities.get(validated.driverId);
+
     const existing = this.drivers.get(validated.driverId);
     if (existing) {
+      if (effectiveIdentity) {
+        existing.agentDid = effectiveIdentity.identity.agentDid;
+      }
       existing.updatePolicy(validated);
       return existing;
     }
@@ -315,8 +339,27 @@ export class DriverAgentMultiplexer {
     const policy = { ...validated };
     const driverId = policy.driverId;
     const initialUrl = this.buildDriverBaseUrl(driverId);
-    const agentCard: AgentCard = buildDriverAgentCard(policy, initialUrl);
-    agentCard.supportedInterfaces[0]!.url = `${initialUrl}/jsonrpc`;
+    const buildCardWithIdentity = (p: DriverPolicy, baseUrl: string): AgentCard => {
+      const idInfo = this.driverIdentities.get(driverId);
+      const card = buildDriverAgentCard(
+        p,
+        baseUrl,
+        idInfo
+          ? {
+              agentDid: idInfo.identity.agentDid,
+              keyThumbprint: idInfo.identity.keyThumbprint,
+              publicKeyJwk: idInfo.identity.publicKeyJwk,
+              attestations: idInfo.attestations,
+            }
+          : undefined,
+      );
+      card.supportedInterfaces[0]!.url = `${baseUrl}/jsonrpc`;
+      if (idInfo) {
+        void signAgentCardInPlace(card, idInfo.identity).catch(() => {});
+      }
+      return card;
+    };
+    const agentCard: AgentCard = buildCardWithIdentity(policy, initialUrl);
 
     const handoffCoordinator = new HandoffCoordinator(
       policy,
@@ -327,6 +370,7 @@ export class DriverAgentMultiplexer {
 
     const handle: RunningDriverAgentServer = {
       driverId,
+      agentDid: effectiveIdentity?.identity.agentDid,
       url: initialUrl,
       port: this.gatewayPort,
       policy,
@@ -340,8 +384,7 @@ export class DriverAgentMultiplexer {
           throw new Error(`Cannot change driverId from '${driverId}' to '${parsedNext.driverId}'`);
         }
         const currentUrl = this.buildDriverBaseUrl(driverId);
-        const nextCard = buildDriverAgentCard(parsedNext, currentUrl);
-        nextCard.supportedInterfaces[0]!.url = `${currentUrl}/jsonrpc`;
+        const nextCard = buildCardWithIdentity(parsedNext, currentUrl);
         Object.assign(policy, parsedNext);
         Object.assign(agentCard, nextCard);
         const warm = this.warmRuntimes.get(driverId);
@@ -361,6 +404,7 @@ export class DriverAgentMultiplexer {
 
   async unregisterDriver(driverId: string): Promise<void> {
     this.drivers.delete(driverId);
+    this.driverIdentities.delete(driverId);
     await this.evictRuntime(driverId);
   }
 
@@ -388,6 +432,7 @@ export class DriverAgentMultiplexer {
 
     const warmPromise = (async (): Promise<DriverAgentRuntime> => {
       const driverUrl = this.buildDriverBaseUrl(driverId);
+      const idInfo = this.driverIdentities.get(driverId);
       const runtime = await createDriverAgentRuntime({
         policy: handle.policy,
         baseUrl: driverUrl,
@@ -402,6 +447,8 @@ export class DriverAgentMultiplexer {
         peerNetworkSecurity: this.opts.getPeerNetworkSecurity(),
         maxTasksInMemory: this.opts.maxTasksPerRuntime ?? 500,
         taskTtlMs: this.opts.taskTtlMs ?? 2 * 3_600_000,
+        agentIdentity: idInfo?.identity,
+        attestations: idInfo?.attestations,
         financeActionHandler: this.opts.buildFinanceActionHandler(
           driverId,
           () => handle.policy,

@@ -1,7 +1,7 @@
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import express from "express";
-import type { AgentCard, ListTasksRequest, ListTasksResponse, Task } from "@a2a-js/sdk";
+import { AgentCard, type ListTasksRequest, type ListTasksResponse, type Task } from "@a2a-js/sdk";
 import {
   DefaultRequestHandler,
   UnauthenticatedUser,
@@ -11,13 +11,14 @@ import {
 } from "@a2a-js/sdk/server";
 import {
   UserBuilder,
-  agentCardHandler,
   jsonRpcHandler,
 } from "@a2a-js/sdk/server/express";
 import {
   DriverPolicySchema,
   OPENRIDE_PROTOCOL_VERSION,
   extractBearerToken,
+  generateAgentIdentityKeyPair,
+  type AgentIdentityKeyPair,
   type DriverPolicy,
   type LlmNegotiationPort,
   type PaymentPort,
@@ -32,7 +33,11 @@ import {
   SqliteScheduleLedger,
   createEmbeddedMcpDriverToolkit,
 } from "@openride/mcp-driver-tools";
-import { buildDriverAgentCard, type AgentTraceEvent } from "../a2a-helpers.js";
+import {
+  buildDriverAgentCard,
+  signAgentCardInPlace,
+  type AgentTraceEvent,
+} from "../a2a-helpers.js";
 import { DeterministicNegotiationAdapter } from "../llm/deterministic-fallback-adapter.js";
 import { DriverAgentExecutor, type DriverFinanceActionHandler } from "./driver-executor.js";
 import { HandoffCoordinator } from "./handoff-coordinator.js";
@@ -248,11 +253,17 @@ export interface StartDriverAgentServerOptions {
   maxTasksInMemory?: number;
   taskTtlMs?: number;
   financeActionHandler?: DriverFinanceActionHandler;
+  /** Optional persistent Ed25519 sovereign identity (auto-generated if omitted) */
+  agentIdentity?: AgentIdentityKeyPair;
+  /** Optional signed Verifiable Compliance Attestation JWS strings */
+  attestations?: string[];
   onTrace?: (event: AgentTraceEvent) => void;
 }
 
 export interface DriverAgentRuntime {
   driverId: string;
+  agentDid: string;
+  agentIdentity: AgentIdentityKeyPair;
   policy: DriverPolicy;
   agentCard: AgentCard;
   ledger: ScheduleLedgerPort;
@@ -260,12 +271,14 @@ export interface DriverAgentRuntime {
   router: express.Router;
   getBaseUrl(): string;
   setBaseUrl(nextBaseUrl: string, jsonRpcSuffix?: string): void;
+  ensureSignedAgentCard(): Promise<AgentCard>;
   updatePolicy(nextPolicy: DriverPolicy): DriverPolicy;
   close(): Promise<void>;
 }
 
 export interface RunningDriverAgentServer {
   driverId: string;
+  agentDid?: string;
   url: string;
   port: number;
   policy: DriverPolicy;
@@ -302,9 +315,25 @@ export async function createDriverAgentRuntime(
     ledger,
   });
 
+  const agentIdentity = options.agentIdentity ?? (await generateAgentIdentityKeyPair());
+  const attestations = options.attestations ?? [];
+
   let boundUrl = (options.baseUrl ?? `http://${host}:${requestedPort || 80}`).replace(/\/+$/, "");
   let rpcSuffix = "/a2a/jsonrpc";
-  const agentCard = buildDriverAgentCard(policy, boundUrl);
+  const cardIdentityOpts = () => ({
+    agentDid: agentIdentity.agentDid,
+    keyThumbprint: agentIdentity.keyThumbprint,
+    publicKeyJwk: agentIdentity.publicKeyJwk,
+    attestations,
+  });
+  const agentCard = buildDriverAgentCard(policy, boundUrl, cardIdentityOpts());
+  let pendingSignaturePromise: Promise<AgentCard> = signAgentCardInPlace(agentCard, agentIdentity);
+  await pendingSignaturePromise;
+
+  const scheduleCardResign = (): void => {
+    const prev = pendingSignaturePromise.catch(() => agentCard);
+    pendingSignaturePromise = prev.then(() => signAgentCardInPlace(agentCard, agentIdentity));
+  };
 
   const handoffCoordinator = new HandoffCoordinator(
     policy,
@@ -366,10 +395,10 @@ export async function createDriverAgentRuntime(
     });
   });
 
-  router.use(
-    "/.well-known/agent-card.json",
-    agentCardHandler({ agentCardProvider: requestHandler }),
-  );
+  router.get("/.well-known/agent-card.json", async (_req, res) => {
+    await pendingSignaturePromise.catch(() => agentCard);
+    res.json(AgentCard.toJSON(agentCard));
+  });
 
   const rpcMiddleware = jsonRpcHandler({
     requestHandler,
@@ -387,10 +416,13 @@ export async function createDriverAgentRuntime(
     if (agentCard.provider) {
       agentCard.provider.url = boundUrl;
     }
+    scheduleCardResign();
   };
 
   return {
     driverId: policy.driverId,
+    agentDid: agentIdentity.agentDid,
+    agentIdentity,
     policy,
     agentCard,
     ledger,
@@ -398,16 +430,18 @@ export async function createDriverAgentRuntime(
     router,
     getBaseUrl: () => boundUrl,
     setBaseUrl: applyBaseUrl,
+    ensureSignedAgentCard: async () => pendingSignaturePromise,
     updatePolicy(nextPolicy: DriverPolicy): DriverPolicy {
       const validated = DriverPolicySchema.parse(nextPolicy);
       if (validated.driverId !== policy.driverId) {
         throw new Error(`Cannot change driverId from '${policy.driverId}' to '${validated.driverId}'`);
       }
       // Validate public AgentCard PII invariants before mutating live policy & AgentCard
-      const nextCard = buildDriverAgentCard(validated, boundUrl);
+      const nextCard = buildDriverAgentCard(validated, boundUrl, cardIdentityOpts());
       nextCard.supportedInterfaces[0]!.url = `${boundUrl}${rpcSuffix}`;
       Object.assign(policy, validated);
       Object.assign(agentCard, nextCard);
+      scheduleCardResign();
       return policy;
     },
     async close() {
@@ -437,9 +471,11 @@ export async function startDriverAgentServer(
   const address = server.address() as AddressInfo;
   const boundUrl = `http://${host}:${address.port}`;
   runtime.setBaseUrl(boundUrl, "/a2a/jsonrpc");
+  await runtime.ensureSignedAgentCard();
 
   return {
     driverId: runtime.driverId,
+    agentDid: runtime.agentDid,
     url: boundUrl,
     port: address.port,
     policy: runtime.policy,

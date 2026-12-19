@@ -4,6 +4,7 @@ import path from "node:path";
 import fs from "node:fs";
 import {
   DriverPolicySchema,
+  getRoleComplianceRule,
   type CnhCategory,
   type KycDocumentKind,
   type KycVerificationMethod,
@@ -17,6 +18,7 @@ import { type GatewayRouteContext } from "./gateway-context.js";
 export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
   const router = express.Router();
   const {
+    agentIdentities,
     auth,
     bootAndRegisterDriver,
     dataDir,
@@ -142,14 +144,21 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
       const reviewerNote = req.body?.reviewerNote ? String(req.body.reviewerNote).trim().slice(0, 300) : undefined;
       const verificationMethod = (req.body?.verificationMethod ?? "cdt_vio_manual") as KycVerificationMethod;
 
-      const validCategories = new Set(["B", "C", "D", "E", "AB", "AC", "AD", "AE"]);
+      const currentPolicy = loadDriverPolicyFromFile(policyFile);
+      const primaryRole = currentPolicy.primaryRole ?? "mobility.passenger.private";
+      const roleRule = getRoleComplianceRule(primaryRole);
+      const validCategories = new Set<string>(roleRule.allowedCnhCategories);
       const nowMs = nowFn().getTime();
 
       if (decision === "APPROVED") {
         const missingDocs = auth.getMissingRequiredKycKinds(driverId);
         if (missingDocs.length > 0) {
           const labels = missingDocs.map((k) =>
-            k === "cnh_ear" ? "CNH Digital com EAR" : "CRLV-e (Licenciamento do Veículo)",
+            k === "cnh_ear"
+              ? roleRule.earRequired
+                ? "CNH Digital com EAR"
+                : "CNH Digital válida"
+              : "CRLV-e (Licenciamento do Veículo)",
           );
           return res.status(422).json({
             code: "MISSING_REQUIRED_KYC_DOCS",
@@ -157,23 +166,23 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
             error: `Aprovação bloqueada: faltam documentos obrigatórios no cofre cifrado (${labels.join(" e ")}).`,
           });
         }
-        if (!earConfirmed) {
+        if (roleRule.earRequired && !earConfirmed) {
           return res.status(422).json({
             error: "Aprovação bloqueada: é obrigatório confirmar a observação EAR na CNH válida.",
           });
         }
-        if (!crlvConfirmed) {
+        if (roleRule.crlvRequired && !crlvConfirmed) {
           return res.status(422).json({
             error: "Aprovação bloqueada: é obrigatório confirmar o CRLV-e (licenciamento em dia) do veículo.",
           });
         }
-        if (!cnhCategory || !validCategories.has(cnhCategory)) {
+        if (roleRule.cnhRequired && (!cnhCategory || !validCategories.has(cnhCategory))) {
           return res.status(422).json({
-            error: "Informe uma categoria de CNH válida para transporte de passageiros (B, C, D, E, AB, AC, AD ou AE).",
+            error: `Informe uma categoria de CNH válida para '${primaryRole}' (${roleRule.allowedCnhCategories.join(", ")}).`,
           });
         }
         const expMs = cnhExpiresAtIso ? Date.parse(cnhExpiresAtIso) : Number.NaN;
-        if (!cnhExpiresAtIso || !Number.isFinite(expMs) || expMs <= nowMs) {
+        if (roleRule.cnhRequired && (!cnhExpiresAtIso || !Number.isFinite(expMs) || expMs <= nowMs)) {
           return res.status(422).json({
             error: "Informe uma data de validade da CNH estritamente futura (ISO 8601).",
           });
@@ -203,11 +212,14 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
       const verification = auth.decideVerification({
         driverId,
         status: decision,
-        earConfirmed: decision === "APPROVED",
-        crlvConfirmed: decision === "APPROVED",
+        earConfirmed: decision === "APPROVED" ? (roleRule.earRequired ? true : earConfirmed) : false,
+        crlvConfirmed: decision === "APPROVED" ? (roleRule.crlvRequired ? true : crlvConfirmed) : false,
         appInsuranceConfirmed: decision === "APPROVED" ? appInsuranceConfirmed : false,
-        cnhCategory: decision === "APPROVED" ? (cnhCategory as CnhCategory) : undefined,
-        cnhExpiresAtIso: decision === "APPROVED" ? new Date(cnhExpiresAtIso!).toISOString() : undefined,
+        cnhCategory: decision === "APPROVED" && cnhCategory ? (cnhCategory as CnhCategory) : undefined,
+        cnhExpiresAtIso:
+          decision === "APPROVED" && cnhExpiresAtIso
+            ? new Date(cnhExpiresAtIso).toISOString()
+            : undefined,
         crlvExerciseYear: decision === "APPROVED" ? crlvExerciseYear : undefined,
         crlvExpiresAtIso:
           decision === "APPROVED" && crlvExpiresAtIso
@@ -216,7 +228,11 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
         verificationMethod,
         reviewerNote:
           reviewerNote ??
-          (decision === "APPROVED" ? "CNH Digital com EAR e CRLV-e do veículo conferidos e validados." : undefined),
+          (decision === "APPROVED"
+            ? roleRule.earRequired
+              ? "CNH Digital com EAR e CRLV-e do veículo conferidos e validados."
+              : `Documentação validada para ${primaryRole} (CNH + CRLV-e conferidos).`
+            : undefined),
         nowIso: new Date(nowMs).toISOString(),
       });
 
@@ -241,16 +257,55 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
       }
 
       if (decision === "APPROVED") {
-        const currentPolicy = loadDriverPolicyFromFile(policyFile);
         const verifiedPolicy = DriverPolicySchema.parse({
           ...currentPolicy,
           compliance: {
-            hasEarDeclaration: true,
+            hasEarDeclaration: roleRule.earRequired ? true : earConfirmed,
             hasAppInsuranceDeclaration: appInsuranceConfirmed,
             verificationLevel: "kyc_verified",
           },
         });
         saveDriverPolicyAtomic(policyFile, verifiedPolicy);
+
+        // Mint RFC-0002 Verifiable Compliance Attestation (Zero PII, signed by gateway Ed25519 issuer)
+        const attExpCandidates: number[] = [];
+        if (cnhExpiresAtIso) {
+          const t = Date.parse(cnhExpiresAtIso);
+          if (Number.isFinite(t)) attExpCandidates.push(t);
+        }
+        if (crlvExpiresAtIso) {
+          const t = Date.parse(crlvExpiresAtIso);
+          if (Number.isFinite(t)) attExpCandidates.push(t);
+        }
+        const defaultOneYearMs = nowMs + 365 * 24 * 3_600_000;
+        const attExpiresAtIso = new Date(
+          attExpCandidates.length > 0 ? Math.min(...attExpCandidates) : defaultOneYearMs,
+        ).toISOString();
+        const towCaps = verifiedPolicy.capabilities?.["roadside.tow_truck"] as
+          | { towBedType?: string; hasWheelSkates?: boolean; hasWinch?: boolean }
+          | undefined;
+        const equipmentVerified: string[] = [];
+        if (towCaps?.towBedType) equipmentVerified.push(towCaps.towBedType);
+        if (towCaps?.hasWheelSkates) equipmentVerified.push("wheel_skates");
+        if (towCaps?.hasWinch) equipmentVerified.push("winch");
+
+        await agentIdentities.issueComplianceAttestation({
+          driverId,
+          serviceRole: primaryRole,
+          verificationLevel: "kyc_verified",
+          claims: {
+            identityVerified: true,
+            cnhValid: roleRule.cnhRequired ? true : undefined,
+            cnhCategory: cnhCategory as CnhCategory | undefined,
+            earConfirmed: roleRule.earRequired ? true : earConfirmed,
+            crlvConfirmed: roleRule.crlvRequired ? true : crlvConfirmed,
+            appInsuranceConfirmed,
+            equipmentVerified: equipmentVerified.length > 0 ? equipmentVerified : undefined,
+          },
+          issuedAtIso: new Date(nowMs).toISOString(),
+          expiresAtIso: attExpiresAtIso,
+        });
+
         await bootAndRegisterDriver(verifiedPolicy);
         void dispatchPendingOpenRidesForDriver(driverId, { ignoreCooldown: true });
 
@@ -258,9 +313,14 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
           timestampIso: new Date(nowMs).toISOString(),
           agentId: driverId,
           phase: "discovery",
-          summary: `Verificação CNH+EAR + CRLV-e APROVADA! Agente A2A publicado e ${purgedDocIds.length} documento(s) expurgados (LGPD).`,
+          summary: `Verificação (${primaryRole}) APROVADA! Atestação Ed25519 emitida, agente A2A publicado e ${purgedDocIds.length} documento(s) expurgados (LGPD).`,
         });
       } else {
+        agentIdentities.revokeDriverAttestations(
+          driverId,
+          decision === "SUSPENDED" ? "admin_suspended" : "admin_rejected",
+          new Date(nowMs).toISOString(),
+        );
         await decommissionDriverAgent(driverId);
       }
 

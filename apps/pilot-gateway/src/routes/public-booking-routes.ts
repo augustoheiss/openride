@@ -6,6 +6,9 @@ import {
   RideQuoteRequestSchema,
   centsToBrl,
   formatCancellationPolicySummary,
+  formatShortDid,
+  matchesServiceRoleFilter,
+  resolveDefaultJobTitle,
   signPaymentMandate,
   type RideQuoteOffer,
 } from "@openride/protocol";
@@ -30,6 +33,7 @@ import { type GatewayRouteContext } from "./gateway-context.js";
 export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Router {
   const router = express.Router();
   const {
+    agentIdentities,
     auth,
     avatarStore,
     bookingTrackingClients,
@@ -127,9 +131,31 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
         const privacy = auth.getDriverProfilePrivacy(srv.driverId);
         const hasAvatar = avatarStore.hasAvatar(srv.driverId);
         const recSummary = recommendations.listApprovedForDriver(srv.driverId);
+        const pubId = agentIdentities.getPublicIdentity(srv.driverId);
+        const primaryRole = srv.policy.primaryRole ?? "mobility.passenger.private";
+        const serviceRoles =
+          srv.policy.serviceRoles && srv.policy.serviceRoles.length > 0
+            ? srv.policy.serviceRoles
+            : [primaryRole];
+        const jobTitle = srv.policy.jobTitle?.trim() || resolveDefaultJobTitle(primaryRole);
+        const activeAttestations = agentIdentities.listActiveAttestationJws(
+          srv.driverId,
+          nowFn().getTime(),
+        );
         return res.json({
           status: "active",
           driverId: srv.driverId,
+          agentDid: pubId?.agentDid ?? srv.agentDid,
+          agentDidShort: (pubId?.agentDid ?? srv.agentDid)
+            ? formatShortDid((pubId?.agentDid ?? srv.agentDid)!)
+            : undefined,
+          keyThumbprint: pubId?.keyThumbprint,
+          publicKeyJwk: pubId?.publicKeyJwk,
+          primaryRole,
+          serviceRoles,
+          jobTitle,
+          capabilities: srv.policy.capabilities ?? {},
+          attestationsCount: activeAttestations.length,
           publicSlug,
           displayName: srv.policy.displayName,
           vehicleClass: srv.policy.vehicleClass,
@@ -336,16 +362,57 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
   router.get("/api/public/drivers", async (req, res) => {
       await enforceAllApprovedCnhValidity();
       const pubBase = getPublicBaseUrl(req);
+      const roleFilter =
+        typeof req.query.role === "string" && req.query.role.trim().length > 0
+          ? req.query.role.trim()
+          : undefined;
+      const nowMs = nowFn().getTime();
+      const matchingServers = [...drivers.values()].filter((srv) => {
+        if (!roleFilter) return true;
+        const roles =
+          srv.policy.serviceRoles && srv.policy.serviceRoles.length > 0
+            ? srv.policy.serviceRoles
+            : [srv.policy.primaryRole ?? "mobility.passenger.private"];
+        return matchesServiceRoleFilter(roles, roleFilter);
+      });
       const list = await Promise.all(
-        [...drivers.values()].map(async (srv) => {
+        matchingServers.map(async (srv) => {
           const discovered = await passenger.discoverDriver(srv.url);
           const publicSlug = auth.getPublicSlug(srv.driverId);
           const privacy = auth.getDriverProfilePrivacy(srv.driverId);
           const hasAvatar = avatarStore.hasAvatar(srv.driverId);
           const completedRidesCount = srv.ledger.countCompletedRides?.(srv.driverId) ?? 0;
           const recSummary = recommendations.listApprovedForDriver(srv.driverId);
+          const pubId = agentIdentities.getPublicIdentity(srv.driverId);
+          const primaryRole =
+            discovered.universalMetadata?.primaryRole ??
+            srv.policy.primaryRole ??
+            "mobility.passenger.private";
+          const serviceRoles =
+            discovered.universalMetadata?.serviceRoles ??
+            (srv.policy.serviceRoles && srv.policy.serviceRoles.length > 0
+              ? srv.policy.serviceRoles
+              : [primaryRole]);
+          const jobTitle =
+            discovered.universalMetadata?.jobTitle ??
+            srv.policy.jobTitle?.trim() ??
+            resolveDefaultJobTitle(primaryRole);
+          const resolvedDid =
+            discovered.universalMetadata?.agentDid ?? pubId?.agentDid ?? srv.agentDid;
+          const activeAttestations = agentIdentities.listActiveAttestationJws(srv.driverId, nowMs);
           return {
             driverId: srv.driverId,
+            agentDid: resolvedDid,
+            agentDidShort: resolvedDid ? formatShortDid(resolvedDid) : undefined,
+            keyThumbprint: discovered.universalMetadata?.keyThumbprint ?? pubId?.keyThumbprint,
+            publicKeyJwk: discovered.universalMetadata?.publicKeyJwk ?? pubId?.publicKeyJwk,
+            primaryRole,
+            serviceRoles,
+            jobTitle,
+            capabilities: discovered.universalMetadata?.capabilities ?? srv.policy.capabilities ?? {},
+            attestationsCount:
+              discovered.universalMetadata?.attestations.length ?? activeAttestations.length,
+            cardSignatureVerified: discovered.signatureVerified,
             publicSlug,
             publicBookingUrl: `${pubBase}/book/${encodeURIComponent(publicSlug || srv.driverId)}`,
             displayName: discovered.metadata?.displayName ?? srv.policy.displayName,
@@ -500,6 +567,14 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
           passengersCount: Number(req.body?.passengersCount ?? 1),
           maxBudgetCents: req.body?.maxBudgetCents,
           allowHandoff: req.body?.allowHandoff ?? true,
+          serviceRole:
+            typeof req.body?.serviceRole === "string" && req.body.serviceRole.trim().length > 0
+              ? req.body.serviceRole.trim()
+              : undefined,
+          rolePayload:
+            req.body?.rolePayload && typeof req.body.rolePayload === "object" && !Array.isArray(req.body.rolePayload)
+              ? (req.body.rolePayload as Record<string, unknown>)
+              : undefined,
         });
 
         // FUNC-01 fix: reject past dates (> 10 min ago) in real mode

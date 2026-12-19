@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ServiceRoleSchema } from "./service-roles.js";
 
 export const OPENRIDE_PROTOCOL_VERSION = "0.1.0" as const;
 export const OPENRIDE_APP_VERSION = "0.9.1" as const;
@@ -126,6 +127,11 @@ export const DriverPolicySchema = z.object({
     latePassengerRefundPercent: 80,
     driverCancelRefundPercent: 100,
   }),
+  /** RFC-0002 optional universal service role / job title & capabilities (defaults to mobility.passenger.private) */
+  primaryRole: ServiceRoleSchema.optional(),
+  serviceRoles: z.array(ServiceRoleSchema).min(1).max(8).optional(),
+  jobTitle: z.string().min(2).max(80).optional(),
+  capabilities: z.record(z.string(), z.unknown()).optional(),
 });
 export type DriverPolicy = z.infer<typeof DriverPolicySchema>;
 
@@ -140,6 +146,9 @@ export const RideQuoteRequestSchema = z.object({
   luggageNotes: z.string().max(240).optional(),
   maxBudgetCents: z.number().int().positive().optional(),
   allowHandoff: z.boolean().default(true),
+  /** Optional RFC-0002 service role & structured role payload (e.g. tow truck rescue parameters) */
+  serviceRole: ServiceRoleSchema.optional(),
+  rolePayload: z.record(z.string(), z.unknown()).optional(),
 });
 export type RideQuoteRequest = z.infer<typeof RideQuoteRequestSchema>;
 
@@ -339,6 +348,8 @@ export const RejectionCodeSchema = z.enum([
   "SCHEDULE_IN_PAST",
   "INVALID_CANCEL_TOKEN",
   "UNAUTHORIZED_FINANCE_ACCESS",
+  "CAPABILITY_MISMATCH",
+  "CARPOOL_COST_CAP_EXCEEDED",
   "INVALID_ACTION",
 ]);
 export type RejectionCode = z.infer<typeof RejectionCodeSchema>;

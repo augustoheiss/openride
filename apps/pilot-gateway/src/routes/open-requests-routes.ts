@@ -77,7 +77,13 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
           label: srv.policy.serviceArea.city,
         };
 
-      const openRequests = openRideBoard.listOpenRequestsForDriver(session.driverId, nowIso).map((r) => {
+      const driverRoles =
+        srv.policy.serviceRoles && srv.policy.serviceRoles.length > 0
+          ? srv.policy.serviceRoles
+          : [srv.policy.primaryRole ?? "mobility.passenger.private"];
+      const openRequests = openRideBoard
+        .listOpenRequestsForDriver(session.driverId, nowIso, driverRoles)
+        .map((r) => {
         const deadheadKm = Number(haversineKm(resolvedAnchor, r.pickup).toFixed(2));
         const prof = calculateProfitability(
           {
@@ -143,12 +149,22 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
       }
 
       const nowIso = nowFn().toISOString();
-      const claim = openRideBoard.beginClaim(requestId, srv.driverId, acceptedFareCents, nowIso);
+      const driverRoles =
+        srv.policy.serviceRoles && srv.policy.serviceRoles.length > 0
+          ? srv.policy.serviceRoles
+          : [srv.policy.primaryRole ?? "mobility.passenger.private"];
+      const claim = openRideBoard.beginClaim(
+        requestId,
+        srv.driverId,
+        acceptedFareCents,
+        nowIso,
+        driverRoles,
+      );
       if (!claim.ok) {
         const status =
           claim.code === "NOT_FOUND"
             ? 404
-            : claim.code === "FORBIDDEN_DIRECT_TARGET"
+            : claim.code === "FORBIDDEN_DIRECT_TARGET" || claim.code === "ROLE_MISMATCH"
               ? 403
               : claim.code === "PRICE_OUT_OF_RANGE"
                 ? 400
@@ -643,6 +659,8 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
             preferredVehicleModel: parsed.preferredVehicleModel,
             preferredFeatures: sanitizeVehicleFeatures(parsed.preferredFeatures),
             allowOtherVehiclesInRadius: parsed.allowOtherVehiclesInRadius,
+            serviceRole: parsed.serviceRole,
+            rolePayload: parsed.rolePayload,
           },
           nowIso,
         );

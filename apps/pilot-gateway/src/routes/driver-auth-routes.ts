@@ -13,7 +13,14 @@ import {
   normalizeBrazilLicensePlate,
   parseCookieHeader,
 } from "../driver-auth.js";
-import { DriverPolicySchema, generatePixBrCode } from "@openride/protocol";
+import {
+  DriverPolicySchema,
+  TowTruckCapabilitiesSchema,
+  assertNoPiiInAgentCardMetadata,
+  generatePixBrCode,
+  getRoleComplianceRule,
+  resolveDefaultJobTitle,
+} from "@openride/protocol";
 import { sanitizeVehicleFeatures } from "../vehicle-catalog.js";
 import path from "node:path";
 import { saveDriverPolicyAtomic, type RunningDriverAgentServer } from "@openride/agents";
@@ -28,6 +35,7 @@ import { type GatewayRouteContext } from "./gateway-context.js";
 export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router {
   const router = express.Router();
   const {
+    agentIdentities,
     auth,
     avatarStore,
     avatarUploadRateLimiter,
@@ -82,20 +90,42 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
         }
 
         const input = DriverRegisterInputSchema.parse(req.body);
+        const primaryRole = input.primaryRole ?? "mobility.passenger.private";
+        const serviceRoles =
+          input.serviceRoles && input.serviceRoles.length > 0
+            ? Array.from(new Set([primaryRole, ...input.serviceRoles]))
+            : [primaryRole];
+        const jobTitle = input.jobTitle?.trim() || resolveDefaultJobTitle(primaryRole);
+        const roleRule = getRoleComplianceRule(primaryRole);
+
         if (input.termsAccepted !== true) {
           return res.status(400).json({
             code: "TERMS_NOT_ACCEPTED",
             error:
-              "É obrigatório ler e aceitar os Termos de Uso e a Política de Privacidade (LGPD) para criar sua conta de motorista.",
+              "É obrigatório ler e aceitar os Termos de Uso e a Política de Privacidade (LGPD) para criar sua conta.",
           });
         }
-        if (input.hasEarDeclaration !== true) {
+        if (roleRule.earRequired && input.hasEarDeclaration !== true) {
           return res.status(400).json({
             code: "EAR_DECLARATION_REQUIRED",
             error:
               "É obrigatório declarar que sua CNH possui a observação EAR (Exerce Atividade Remunerada) conforme Lei 13.640/2018.",
           });
         }
+
+        const capabilities: Record<string, unknown> = {};
+        if (primaryRole === "roadside.tow_truck" || serviceRoles.includes("roadside.tow_truck")) {
+          capabilities["roadside.tow_truck"] = TowTruckCapabilitiesSchema.parse(
+            input.towTruckCapabilities ?? {},
+          );
+        }
+
+        // Fail-fast LGPD Zero-PII check on public displayName, jobTitle & capabilities before persisting
+        assertNoPiiInAgentCardMetadata({
+          displayName: input.displayName,
+          jobTitle,
+          capabilities,
+        });
         const cleanPix = input.pixKey?.trim() ?? "";
         if (cleanPix.length > 0) {
           try {
@@ -179,14 +209,21 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
           trustedPeers: [],
           handoff: { enabled: true, maxHops: 2, timeoutMs: 3000, maxFanOut: 3 },
           compliance: {
-            hasEarDeclaration: input.hasEarDeclaration,
+            hasEarDeclaration: roleRule.earRequired ? input.hasEarDeclaration : false,
             hasAppInsuranceDeclaration: input.hasAppInsuranceDeclaration,
             verificationLevel: "self_declared",
           },
+          primaryRole,
+          serviceRoles,
+          jobTitle,
+          capabilities,
         });
 
         const policyFile = path.join(dataDir, "policies", `${account.driverId}.json`);
         saveDriverPolicyAtomic(policyFile, policy);
+
+        // Provision sovereign Ed25519 keypair immediately so the provider has a public did:key from Day 1
+        const agentIdentity = await agentIdentities.getOrCreateAgentIdentity(account.driverId);
 
         const verification = auth.ensureVerificationRecord(
           account.driverId,
@@ -214,6 +251,12 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
           verificationStatus: verification.status,
           driver: {
             driverId: account.driverId,
+            agentDid: agentIdentity.agentDid,
+            keyThumbprint: agentIdentity.keyThumbprint,
+            publicKeyJwk: agentIdentity.publicKeyJwk,
+            primaryRole,
+            serviceRoles,
+            jobTitle,
             displayName: account.displayName,
             email: account.email,
             city: account.city,

@@ -11,6 +11,8 @@ import {
   PolicyViolationError,
   centsToBrl,
   evaluatePolicyForRequest,
+  evaluateTowTruckPolicy,
+  matchesServiceRoleFilter,
   validateProposedOffer,
   verifyPaymentMandate,
   type DriverFinanceAnalystContextQuery,
@@ -479,15 +481,79 @@ export class DriverAgentExecutor implements AgentExecutor {
       route,
     });
 
-    const evalRes = evaluatePolicyForRequest(request, route, policy, referralCreditCents);
-    if (!evalRes.approved) {
-      const primary = evalRes.violations[0]!;
+    const agentRoles =
+      policy.serviceRoles && policy.serviceRoles.length > 0
+        ? policy.serviceRoles
+        : [policy.primaryRole ?? "mobility.passenger.private"];
+    const effectiveRole = request.serviceRole ?? policy.primaryRole ?? "mobility.passenger.private";
+
+    if (request.serviceRole && !matchesServiceRoleFilter(agentRoles, request.serviceRole)) {
       return {
         ok: false,
         busy: false,
-        code: primary.code,
-        reason: primary.reason,
+        code: "CAPABILITY_MISMATCH",
+        reason: `Agente '${policy.driverId}' não atende o papel solicitado '${request.serviceRole}' (papéis ativos: ${agentRoles.join(", ")}).`,
       };
+    }
+
+    let fareCents: number;
+    let fareBrl: number;
+    let netPerKmCents: number;
+    let policyAuditNote: string;
+
+    if (effectiveRole === "roadside.tow_truck") {
+      const rp = request.rolePayload ?? {};
+      const towEval = evaluateTowTruckPolicy(
+        {
+          targetVehicleType:
+            typeof rp.targetVehicleType === "string"
+              ? (rp.targetVehicleType as "moto" | "carro_passeio" | "suv_4x4" | "utilitario" | "pesado")
+              : "carro_passeio",
+          targetVehicleWeightKg:
+            typeof rp.targetVehicleWeightKg === "number" ? rp.targetVehicleWeightKg : undefined,
+          wheelsLocked: rp.wheelsLocked === true,
+          needsWinch: rp.needsWinch === true,
+          inUndergroundGarage: rp.inUndergroundGarage === true,
+          garageHeightCm:
+            typeof rp.garageHeightCm === "number" ? rp.garageHeightCm : undefined,
+          isNightEmergency: rp.isNightEmergency === true,
+          pickupZone: request.pickup.zoneLabel,
+          dropoffZone: request.dropoff.zoneLabel,
+          tripKm: route.tripKm,
+          deadheadKm: route.deadheadKm,
+          maxBudgetCents: request.maxBudgetCents,
+          referralCreditCents,
+        },
+        policy,
+      );
+      if (!towEval.approved) {
+        const primary = towEval.violations[0]!;
+        return {
+          ok: false,
+          busy: false,
+          code: primary.code,
+          reason: primary.reason,
+        };
+      }
+      fareCents = towEval.breakdown.fareCents;
+      fareBrl = towEval.breakdown.fareBrl;
+      netPerKmCents = towEval.breakdown.netPerKmCents;
+      policyAuditNote = `Deterministic Tow Truck PolicyGuard quote (net R$ ${centsToBrl(netPerKmCents).toFixed(2)}/km)`;
+    } else {
+      const evalRes = evaluatePolicyForRequest(request, route, policy, referralCreditCents);
+      if (!evalRes.approved) {
+        const primary = evalRes.violations[0]!;
+        return {
+          ok: false,
+          busy: false,
+          code: primary.code,
+          reason: primary.reason,
+        };
+      }
+      fareCents = evalRes.profitability.fareCents;
+      fareBrl = evalRes.profitability.fareBrl;
+      netPerKmCents = evalRes.profitability.netPerKmCents;
+      policyAuditNote = `Deterministic MCP quote (net R$ ${centsToBrl(netPerKmCents).toFixed(2)}/km)`;
     }
 
     const startMs = Date.parse(request.scheduledAtIso);
@@ -529,8 +595,8 @@ export class DriverAgentExecutor implements AgentExecutor {
         ? [...handoffProvenance.visitedAgentIds, policy.driverId]
         : [policy.driverId],
       referralCreditCents,
-      fareCents: evalRes.profitability.fareCents,
-      fareBrl: evalRes.profitability.fareBrl,
+      fareCents,
+      fareBrl,
       estimatedDistanceKm: route.tripKm,
       estimatedDurationMin: route.tripMinutes,
       deadheadKm: route.deadheadKm,
@@ -542,7 +608,7 @@ export class DriverAgentExecutor implements AgentExecutor {
         llmInvoked: false,
         llmTokensUsed: 0,
         guardPassed: true,
-        note: `Deterministic MCP quote (net R$ ${centsToBrl(evalRes.profitability.netPerKmCents).toFixed(2)}/km)`,
+        note: policyAuditNote,
       },
     };
 
@@ -558,7 +624,8 @@ export class DriverAgentExecutor implements AgentExecutor {
     this.trace("policy_eval", `Quote ${quoteId} approved deterministically: R$ ${offer.fareBrl.toFixed(2)} (0 LLM tokens)`, {
       quoteId,
       fareBrl: offer.fareBrl,
-      netPerKmBrl: centsToBrl(evalRes.profitability.netPerKmCents),
+      netPerKmBrl: centsToBrl(netPerKmCents),
+      serviceRole: effectiveRole,
       llmTokensUsed: 0,
     });
 

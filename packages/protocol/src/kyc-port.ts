@@ -12,7 +12,7 @@ export type KycVerificationMethod =
   | "serpro_datavalid"
   | "kyc_provider_api";
 
-export type CnhCategory = "B" | "C" | "D" | "E" | "AB" | "AC" | "AD" | "AE";
+export type CnhCategory = "A" | "B" | "C" | "D" | "E" | "AB" | "AC" | "AD" | "AE";
 
 export interface DriverVerificationRecord {
   driverId: string;

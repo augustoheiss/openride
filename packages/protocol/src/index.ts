@@ -1,4 +1,7 @@
 export * from "./schemas.js";
+export * from "./service-roles.js";
+export * from "./agent-identity.js";
+export * from "./cartridges/tow-truck-policy.js";
 export * from "./state-machine.js";
 export * from "./policy-guard.js";
 export * from "./ports.js";

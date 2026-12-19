@@ -42,6 +42,7 @@ import type { WhatsAppAlertNotifierPort } from "../whatsapp-alerts.js";
 import type { EmailAlertNotifierPort } from "../email-alerts.js";
 import type { SupportPixConfig } from "../support-pix.js";
 import type { DriverAgentMultiplexer } from "../driver-multiplexer.js";
+import type { AgentIdentityStore } from "../agent-identity-store.js";
 
 export interface RecentOfferEntry {
   offer: RideQuoteOffer;
@@ -131,6 +132,7 @@ export interface GatewayRouteContext {
 
   // Core stores & services
   auth: DriverAuthService;
+  agentIdentities: AgentIdentityStore;
   kycVault: EncryptedKycVault;
   avatarStore: DriverAvatarStore;
   rideChat: RideChatService;

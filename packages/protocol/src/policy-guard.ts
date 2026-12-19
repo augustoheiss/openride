@@ -362,11 +362,16 @@ const BR_PHONE_PATTERN = /\b(?:\+?55\s?)?(?:\(?\d{2}\)?\s?)?9\d{4}-?\d{4}\b/;
 const MERCOSUL_OR_OLD_PLATE_PATTERN = /\b[A-Z]{3}-?\d[A-Z0-9]\d{2}\b/i;
 
 /**
- * LGPD Public-by-Design guard for AgentCard metadata.
+ * LGPD Public-by-Design guard for AgentCard metadata (RFC-0001 v1 & RFC-0002 v2).
  * Ensures no CPF, personal mobile phone, or license plate leaks into discovery cards.
  */
-export function assertNoPiiInAgentCardMetadata(metadata: OpenRideAgentCardMetadata): void {
-  const serialized = JSON.stringify(metadata);
+export function assertNoPiiInAgentCardMetadata(
+  metadata: OpenRideAgentCardMetadata | Record<string, unknown>,
+): void {
+  // Strip opaque cryptographic fields (base64url public keys / JWS tokens / did:key / H3 cells)
+  // that could randomly match short alphanumeric regexes like AAA1B23, while keeping all human-readable fields checked.
+  const sanitizedForScan = stripOpaqueCryptoFields(metadata);
+  const serialized = JSON.stringify(sanitizedForScan);
   if (
     CPF_PATTERN.test(serialized) ||
     BR_PHONE_PATTERN.test(serialized) ||
@@ -377,4 +382,28 @@ export function assertNoPiiInAgentCardMetadata(metadata: OpenRideAgentCardMetada
       "PII detected in public AgentCard metadata (CPF, mobile phone, or license plate forbidden by LGPD policy)",
     );
   }
+}
+
+const OPAQUE_CRYPTO_KEYS = new Set([
+  "agentDid",
+  "keyThumbprint",
+  "publicKeyJwk",
+  "attestations",
+  "h3Cells",
+  "signatures",
+]);
+
+function stripOpaqueCryptoFields(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(stripOpaqueCryptoFields);
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (OPAQUE_CRYPTO_KEYS.has(k)) continue;
+      out[k] = stripOpaqueCryptoFields(v);
+    }
+    return out;
+  }
+  return value;
 }

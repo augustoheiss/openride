@@ -17,6 +17,22 @@ document.getElementById("pricePerKm").addEventListener("input", updateMarginPrev
 document.getElementById("operatingCost").addEventListener("input", updateMarginPreview);
 updateMarginPreview();
 
+function syncRoleFields() {
+  const roleEl = document.getElementById("primaryRole");
+  if (!roleEl) return;
+  const isTow = roleEl.value === "roadside.tow_truck";
+  document.getElementById("towTruckCapsBox")?.classList.toggle("hidden", !isTow);
+  document.getElementById("hasEarRow")?.classList.toggle("hidden", isTow);
+  document.getElementById("towComplianceHint")?.classList.toggle("hidden", !isTow);
+  const earInput = document.getElementById("hasEar");
+  if (earInput) {
+    earInput.required = !isTow;
+    if (isTow) earInput.checked = false;
+  }
+}
+document.getElementById("primaryRole")?.addEventListener("change", syncRoleFields);
+syncRoleFields();
+
 function setResolvedPlace(place) {
   basePlace = place;
   const cityEl = document.getElementById("city");
@@ -152,8 +168,26 @@ document.getElementById("registerForm").addEventListener("submit", async (e) => 
       throw new Error("Informe a UF com 2 letras (ex.: SP, PR, RJ).");
     }
 
+    const selectedRole = document.getElementById("primaryRole")?.value || "mobility.passenger.private";
+    const isTowRole = selectedRole === "roadside.tow_truck";
+    const jobTitleVal = document.getElementById("jobTitle")?.value.trim() || undefined;
+    const towTruckCapabilities = isTowRole
+      ? {
+          towBedType: document.getElementById("towBedType")?.value || "flatbed_plataforma",
+          maxVehicleWeightKg: Number(document.getElementById("towMaxWeightKg")?.value || 3500),
+          maxGarageHeightCm: Number(document.getElementById("towGarageHeightCm")?.value || 240),
+          hasWheelSkates: Boolean(document.getElementById("towHasWheelSkates")?.checked),
+          hasWinch: Boolean(document.getElementById("towHasWinch")?.checked),
+          calloutBaseCents: Math.round(Number(document.getElementById("towCalloutBase")?.value || 150) * 100),
+          operates24h: true,
+        }
+      : undefined;
+
     const payload = {
       inviteCode: document.getElementById("inviteCode").value.trim() || undefined,
+      primaryRole: selectedRole,
+      jobTitle: jobTitleVal,
+      towTruckCapabilities,
       displayName: document.getElementById("displayName").value.trim(),
       email: document.getElementById("email").value.trim(),
       password: document.getElementById("password").value,
@@ -173,7 +207,7 @@ document.getElementById("registerForm").addEventListener("submit", async (e) => 
         : undefined,
       vehicleColor: document.getElementById("vehicleColor").value.trim() || undefined,
       vehiclePlate: document.getElementById("vehiclePlate").value.trim() || undefined,
-      hasEarDeclaration: document.getElementById("hasEar").checked,
+      hasEarDeclaration: isTowRole ? false : document.getElementById("hasEar").checked,
       hasAppInsuranceDeclaration: document.getElementById("hasAppInsurance").checked,
       emailAlertsEnabled: document.getElementById("emailAlertsEnabled").checked,
       termsAccepted: document.getElementById("acceptTerms").checked,

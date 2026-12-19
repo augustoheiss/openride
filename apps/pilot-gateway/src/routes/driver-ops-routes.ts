@@ -12,7 +12,9 @@ import { loadDriverPolicyFromFile, saveDriverPolicyAtomic } from "@openride/agen
 import {
   DriverPolicySchema,
   OPENRIDE_APP_VERSION,
+  formatShortDid,
   generatePixBrCode,
+  resolveDefaultJobTitle,
   type KycDocumentKind,
 } from "@openride/protocol";
 import { buildRideNavigationLinks } from "../dispatch-matcher.js";
@@ -36,6 +38,7 @@ import { type GatewayRouteContext } from "./gateway-context.js";
 export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router {
   const router = express.Router();
   const {
+    agentIdentities,
     alertTestIpRateLimiter,
     alertTestRateLimiter,
     auth,
@@ -117,6 +120,17 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       const pubBase = getPublicBaseUrl(req);
       const publicSlug = auth.getPublicSlug(session.driverId);
       const financeCloudSyncEnabled = auth.getFinanceCloudSyncEnabled(session.driverId);
+      const agentIdRecord = await agentIdentities.getOrCreateAgentIdentity(session.driverId);
+      const activeAttestations = agentIdentities.listActiveAttestationJws(
+        session.driverId,
+        nowFn().getTime(),
+      );
+      const primaryRole = policy.primaryRole ?? "mobility.passenger.private";
+      const serviceRoles =
+        policy.serviceRoles && policy.serviceRoles.length > 0
+          ? policy.serviceRoles
+          : [primaryRole];
+      const jobTitle = policy.jobTitle?.trim() || resolveDefaultJobTitle(primaryRole);
       return res.json({
         mode,
         appVersion: OPENRIDE_APP_VERSION,
@@ -125,6 +139,14 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         publicBookingUrl: `${pubBase}/book/${encodeURIComponent(publicSlug || session.driverId)}`,
         fallbackBookingUrl: `${pubBase}/book/${encodeURIComponent(session.driverId)}`,
         a2aCardPublicUrl: `${pubBase}/a2a/${encodeURIComponent(session.driverId)}/.well-known/agent-card.json`,
+        agentDid: agentIdRecord.agentDid,
+        agentDidShort: formatShortDid(agentIdRecord.agentDid),
+        keyThumbprint: agentIdRecord.keyThumbprint,
+        publicKeyJwk: agentIdRecord.publicKeyJwk,
+        primaryRole,
+        serviceRoles,
+        jobTitle,
+        attestationsCount: activeAttestations.length,
         financeStorageMode: financeCloudSyncEnabled ? "cloud_opt_in" : "local_first",
         financeCloudSyncEnabled,
         requireKyc,
@@ -455,11 +477,23 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           updatedAtIso: s.updatedAtIso,
         }));
 
+      const pubAgentIdentity = agentIdentities.getPublicIdentity(session.driverId);
       const payload = {
         exportedAtIso: new Date(nowMs).toISOString(),
         termsVersion: CURRENT_TERMS_VERSION,
         legalOperatorName,
         account: auth.getAccountPrivacyRecord(session.driverId) ?? null,
+        agentIdentityPublic: pubAgentIdentity
+          ? {
+              agentDid: pubAgentIdentity.agentDid,
+              keyThumbprint: pubAgentIdentity.keyThumbprint,
+              publicKeyJwk: pubAgentIdentity.publicKeyJwk,
+              activeAttestationsCount: agentIdentities.listActiveAttestationJws(
+                session.driverId,
+                nowMs,
+              ).length,
+            }
+          : null,
         profileAndSecurity: extendedAccount,
         hasAvatarOnDisk: avatarStore.hasAvatar(session.driverId),
         vehicle: auth.getVehicleInfo(session.driverId),
@@ -557,7 +591,11 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       ).deletedRows;
       multiplexer.purgeLegacyDriverFileIfPresent(session.driverId);
 
-      // 4. Decommission live A2A agent and remove from federated directory
+      // 4. Decommission live A2A agent, revoke attestations, purge Ed25519 key & remove from federated directory
+      const revokedAttestations = agentIdentities.deleteAgentIdentity(
+        session.driverId,
+        nowFn().toISOString(),
+      );
       await decommissionDriverAgent(session.driverId);
 
       // 5. Remove policy JSON file on disk
@@ -599,6 +637,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           purgedPushSubs: purgedLive.deletedSubs,
           purgedActivityLogs: purgedLive.deletedLogs,
           purgedAlertLogs: purgedBoard.deletedAlertLogs,
+          revokedAttestations,
           verifiedZeroAccount,
           deletedAtIso: nowFn().toISOString(),
           retentionNote:
