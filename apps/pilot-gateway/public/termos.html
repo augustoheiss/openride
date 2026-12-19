@@ -173,11 +173,20 @@
       <div class="or-header-inner">
         <a href="/" class="or-brand" aria-label="OpenRide Página Inicial">
           <svg class="or-brand-logo" viewBox="0 0 64 64" aria-hidden="true">
-            <rect width="64" height="64" rx="16" fill="#0e1525" stroke="rgba(148,163,184,0.28)" stroke-width="2" />
-            <path d="M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z" fill="#070b14" stroke="#10b981" stroke-width="3.2" />
-            <path d="M23 39C23 28 41 36 41 25" fill="none" stroke="#38bdf8" stroke-width="3.2" stroke-linecap="round" />
-            <circle cx="23" cy="39" r="3.8" fill="#10b981" />
-            <circle cx="41" cy="25" r="3.8" fill="#f59e0b" />
+            <defs>
+              <linearGradient id="orHexG" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#10b981" />
+                <stop offset="100%" stop-color="#38bdf8" />
+              </linearGradient>
+            </defs>
+            <rect width="64" height="64" rx="16" fill="#070b14" stroke="rgba(148,163,184,0.28)" stroke-width="2" />
+            <polygon points="32,9 52,20.5 52,43.5 32,55 12,43.5 12,20.5" fill="none" stroke="url(#orHexG)" stroke-width="3.6" stroke-linejoin="round" />
+            <line x1="32" y1="22" x2="22" y2="40" stroke="url(#orHexG)" stroke-width="3.2" stroke-linecap="round" />
+            <line x1="32" y1="22" x2="42" y2="40" stroke="url(#orHexG)" stroke-width="3.2" stroke-linecap="round" />
+            <line x1="22" y1="40" x2="42" y2="40" stroke="url(#orHexG)" stroke-width="3.2" stroke-linecap="round" />
+            <circle cx="32" cy="22" r="4.8" fill="#070b14" stroke="#10b981" stroke-width="3" />
+            <circle cx="22" cy="40" r="4.8" fill="#070b14" stroke="#14b8a6" stroke-width="3" />
+            <circle cx="42" cy="40" r="4.8" fill="#070b14" stroke="#38bdf8" stroke-width="3" />
           </svg>
           <span class="or-brand-text">
             <span class="or-brand-name">OpenRide</span>
@@ -189,10 +198,10 @@
           <nav class="or-nav" id="orMainNav" aria-label="Navegação principal">
             <a href="/">Início</a>
             <a href="/book">Pedir Serviço</a>
-            <a href="/protocolo">Protocolo A2A</a>
             <a href="/map">Mapa Vivo</a>
             <a href="/cadastro" class="highlight">Sou Prestador</a>
             <a href="/meu-painel">Meu Painel</a>
+            <a href="/protocolo">Para Devs</a>
             <a href="/apoiar" id="navSupportLink" class="hidden support-nav">♥ Apoiar</a>
           </nav>
 

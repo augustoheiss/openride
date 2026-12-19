@@ -485,7 +485,7 @@ describe("Wave 15 (Onda 3) — A2A Multiplexing, Encrypted Off-Site Backup, Stri
     const swRes = await fetch(`${gw.url}/sw.js`);
     expect(swRes.status).toBe(200);
     const swJs = await swRes.text();
-    expect(swJs).toContain("openride-shell-v0.18.0");
+    expect(swJs).toContain("openride-shell-v0.19.0");
     expect(swJs).toContain('"/assets/theme-init.js"');
     expect(swJs).toContain('"/assets/pages/central.js"');
     expect(swJs).toContain('"/assets/pages/driver/main.js"');

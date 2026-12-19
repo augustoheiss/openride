@@ -240,13 +240,19 @@ document.getElementById("registerForm").addEventListener("submit", async (e) => 
     }
 
     msg.className = "ok";
+    const googleSuffix = data.googleLinked ? " (conta Google vinculada automaticamente!)" : "";
     msg.textContent =
       data.verificationStatus === "PENDING_DOCUMENTS"
         ? EAR_REQUIRED_ROLES.has(primaryRole)
-          ? "Conta criada! Redirecionando ao seu painel para enviar a CNH Digital com EAR e o CRLV-e do veículo..."
-          : "Conta criada! Redirecionando ao seu painel para concluir a verificação compatível com a sua categoria..."
-        : "Conta criada! Redirecionando para o seu painel...";
-    if (window.openrideToast) window.openrideToast("Conta de motorista criada com sucesso!", "success");
+          ? `Conta criada${googleSuffix}! Redirecionando ao seu painel para enviar a CNH Digital com EAR e o CRLV-e do veículo...`
+          : `Conta criada${googleSuffix}! Redirecionando ao seu painel para concluir a verificação compatível com a sua categoria...`
+        : `Conta criada${googleSuffix}! Redirecionando para o seu painel...`;
+    if (window.openrideToast) {
+      window.openrideToast(
+        data.googleLinked ? "Conta criada e vinculada ao seu Google!" : "Conta criada com sucesso!",
+        "success",
+      );
+    }
     setTimeout(() => {
       window.location.href = "/meu-painel";
     }, 500);

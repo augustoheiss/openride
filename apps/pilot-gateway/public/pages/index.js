@@ -18,10 +18,10 @@ const HERO_SERVICE_CONFIG = {
     dropoffLabel: "Para onde você vai?",
     dropoffPlaceholder: "Ex.: Aeroporto de Congonhas",
     cta: "Solicitar Corrida (0% Taxa) →",
-    footnote: "✓ Sem comissão (R$ 0,00) · ✓ Pagar no embarque via Pix · ✓ Identidade pública did:key assinada",
+    footnote: "✓ Sem comissão (R$ 0,00) · ✓ Pague no embarque via Pix · ✓ Documentação verificada",
   },
   "roadside.tow_truck": {
-    hint: "Guincho plataforma 24h com validação determinística de peso do carro, altura de garagem, patins e cabo antes do resgate.",
+    hint: "Guincho plataforma 24h: informe peso do carro, altura da garagem, patins e cabo para receber o resgate compatível.",
     pickupLabel: "Onde está o veículo parado?",
     pickupPlaceholder: "Ex.: BR-277 km 98 ou Rua XV de Novembro, Curitiba",
     dropoffLabel: "Para qual oficina ou endereço levar?",
@@ -36,7 +36,7 @@ const HERO_SERVICE_CONFIG = {
     dropoffLabel: "Cidade de destino",
     dropoffPlaceholder: "Ex.: Joinville",
     cta: "Buscar Rotas de Carona →",
-    footnote: "✓ Teto legal sem lucro garantido pelo protocolo · ✓ Corredor H3 · ✓ Reserva atômica de assento",
+    footnote: "✓ Rateio justo sem lucro · ✓ Pontos fixos de encontro · ✓ Reserva garantida",
   },
   "logistics.delivery.moto": {
     hint: "Entrega rápida com entregadores autônomos (moto, bike ou carro), código de retirada e 0% de comissão de app.",
@@ -100,22 +100,22 @@ function switchHeroMode(mode) {
   if (isProvider) {
     if (titleEl) {
       titleEl.innerHTML =
-        'Sua identidade pública A2A. <span class="em-green">0% de taxa.</span> Todos os seus serviços numa conta.';
+        'Fique com <span class="em-green">100% do seu trabalho.</span> 0% de taxa. Tudo numa conta.';
     }
     if (subEl) {
       subEl.innerHTML =
-        'Receba sua chave pública <strong>Ed25519 (<code>did:key</code>)</strong>, link permanente de agendamento, <strong>Pix direto</strong> e ative múltiplos papéis (motorista, guincho, entregas, frete ou carona) no mesmo painel.';
+        'Crie seu <strong>link próprio de agendamentos</strong> para mandar no WhatsApp, receba <strong>100% direto no Pix</strong> e trabalhe como motorista, guincho, entregador, frete ou carona no mesmo painel.';
     }
     return;
   }
 
   if (titleEl) {
     titleEl.innerHTML =
-      'Um protocolo aberto para qualquer serviço. <span class="em-green">Taxa zero.</span> Sem dono do banco de dados.';
+      'Chame direto quem presta o serviço. <span class="em-green">Taxa zero.</span> 100% no Pix do profissional.';
   }
   if (subEl) {
     subEl.innerHTML =
-      'Motoristas particulares, guinchos 24h, caronas solidárias, entregas e fretes com <strong>identidade pública Ed25519 (<code>did:key</code>)</strong>, <strong>Pix direto</strong> e <strong>interoperabilidade A2A v1.0 + MCP</strong> — descobríveis por humanos ou por qualquer outro app sem invadir o banco de dados de ninguém.';
+      'Motoristas particulares, guinchos 24h, caronas solidárias, entregas e fretes <strong>sem intermediário comendo 30% a 40%</strong>. Você combina o valor antes de confirmar e paga direto no <strong>Pix do profissional verificado</strong>.';
   }
 
   const cfg = HERO_SERVICE_CONFIG[mode] || HERO_SERVICE_CONFIG["mobility.passenger.private"];
@@ -214,14 +214,14 @@ function renderAgentCard(d) {
       }</span>`
     : `<span class="pill demo">${isTow ? "Guincho · Rede" : isCarpool ? "Carona · Rede" : "Rede Verificada"}</span>`;
 
-  const roleLabel = d.jobTitle || ROLE_LABELS_PT[primary] || "Agente OpenRide";
+  const roleLabel = d.jobTitle || ROLE_LABELS_PT[primary] || "Prestador OpenRide";
   const rolePills = roles
     .slice(0, 4)
     .map((r) => `<span class="or-role-tag">${escapeHtml(ROLE_LABELS_PT[r] || r)}</span>`)
     .join("");
 
-  const didBadge = d.agentDidShort
-    ? `<div class="muted" style="font-size:0.75rem;font-family:var(--font-mono);margin-top:8px;" title="Identidade Pública Ed25519 (RFC-0002)">🔑 ${escapeHtml(d.agentDidShort)}${d.cardSignatureVerified ? " · Assinado Ed25519" : ""}</div>`
+  const didBadge = d.cardSignatureVerified
+    ? `<div class="muted" style="font-size:0.75rem;margin-top:8px;">✓ Selo digital de autenticidade ativo</div>`
     : "";
 
   const ctaPrefix = isTow ? "Acionar" : isCarpool ? "Ver Carona de" : isDelivery ? "Pedir Entrega ·" : isFreight ? "Cotar Frete ·" : "Agendar com";
@@ -246,7 +246,7 @@ function renderAgentCard(d) {
       <div style="display:grid;gap:6px;margin-top:6px;">
         <a href="/book/${encodeURIComponent(d.driverId)}?service=${encodeURIComponent(primary)}" class="btn green small" style="margin:0;">${ctaPrefix} ${escapeHtml(d.displayName)} →</a>
         <button type="button" class="secondary small" style="margin:0;" data-inspect-driver="${escapeHtml(d.driverId)}" data-inspect-name="${escapeHtml(d.displayName)}" data-inspect-did="${escapeHtml(d.agentDid || "")}" data-inspect-url="${escapeHtml(cardUrl)}">
-          🪪 Inspecionar AgentCard (A2A JSON)
+          🪪 Ver ficha pública verificada
         </button>
       </div>
     </article>`;
@@ -268,7 +268,7 @@ async function loadDirectoryAgents(roleFilter) {
   directoryAbortController = new AbortController();
   const reqId = ++directorySeq;
 
-  grid.innerHTML = `<div class="card muted" style="grid-column:1 / -1;">Consultando agentes públicos A2A...</div>`;
+  grid.innerHTML = `<div class="card muted" style="grid-column:1 / -1;">Carregando profissionais verificados...</div>`;
 
   try {
     const qs = roleFilter ? `?role=${encodeURIComponent(roleFilter)}` : "";
@@ -283,14 +283,14 @@ async function loadDirectoryAgents(roleFilter) {
       grid.innerHTML = `
         <div class="card card--trust" style="grid-column:1 / -1;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;">
           <div>
-            <h3 style="margin:0 0 4px;">Nenhum agente ativo em ${escapeHtml(roleHint)} nesta rede ainda</h3>
+            <h3 style="margin:0 0 4px;">Ainda não há profissional ativo em ${escapeHtml(roleHint)}</h3>
             <p class="muted" style="margin:0;">
-              Em Modo Real não exibimos perfis falsos. Você pode publicar um pedido aberto com sua faixa de preço ou cadastrar o primeiro agente desta categoria com 0% de comissão.
+              Aqui só aparecem prestadores reais verificados (zero perfis falsos). Você pode fazer um pedido aberto com sua faixa de preço ou ser o primeiro cadastrado desta categoria com 0% de taxa.
             </p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <a href="/book${roleFilter ? `?service=${encodeURIComponent(roleFilter)}` : ""}" class="btn green small" style="width:auto;margin:0;">Fazer Pedido Aberto →</a>
-            <a href="/cadastro" class="btn secondary small" style="width:auto;margin:0;">Cadastrar Primeiro Agente</a>
+            <a href="/cadastro" class="btn secondary small" style="width:auto;margin:0;">Cadastrar-me Grátis</a>
           </div>
         </div>`;
       return;
@@ -323,11 +323,11 @@ async function openAgentCardInspector(driverId, name, did, url) {
 
   const fullUrl = /^https?:\/\//i.test(url) ? url : `${window.location.origin}${url.startsWith("/") ? url : `/${url}`}`;
   currentInspectorData = { driverId, name, did, url: fullUrl };
-  if (titleEl) titleEl.textContent = `${name} — AgentCard Assinado`;
-  if (metaEl) metaEl.textContent = did ? `Identidade Pública: ${did}` : `Endpoint: ${fullUrl}`;
+  if (titleEl) titleEl.textContent = `${name} — Ficha Pública Verificada`;
+  if (metaEl) metaEl.textContent = did ? `Identidade Pública: ${did}` : `Endereço: ${fullUrl}`;
   if (rawLink) rawLink.href = fullUrl;
   if (copyMsg) copyMsg.textContent = "";
-  if (preEl) preEl.textContent = "Carregando JSON assinado em Ed25519...";
+  if (preEl) preEl.textContent = "Carregando ficha digital verificada...";
 
   if (typeof dialog.showModal === "function") dialog.showModal();
   else dialog.setAttribute("open", "");
@@ -337,7 +337,7 @@ async function openAgentCardInspector(driverId, name, did, url) {
     const json = await res.json();
     if (preEl) preEl.textContent = JSON.stringify(json, null, 2);
   } catch {
-    if (preEl) preEl.textContent = "Erro ao buscar AgentCard do agente.";
+    if (preEl) preEl.textContent = "Não foi possível carregar a ficha pública agora.";
   }
 }
 
@@ -427,10 +427,10 @@ async function loadHomeLive() {
     if (pill && pillText) {
       if (cfg.mode === "real") {
         pill.className = "pill";
-        pillText.textContent = `MODO REAL · A2A v1.0 / RFC-0002 · ${totalAgents} agente(s) · Taxa R$ 0,00`;
+        pillText.textContent = `REDE ATIVA · ${totalAgents} prestador(es) verificado(s) · Taxa R$ 0,00`;
       } else {
         pill.className = "pill demo";
-        pillText.textContent = `AMBIENTE PREVIEW DEMO · A2A v1.0 / RFC-0002 · ${totalAgents} agentes sintéticos`;
+        pillText.textContent = `AMBIENTE DE TESTE · ${totalAgents} perfis de demonstração · Taxa R$ 0,00`;
       }
     }
 
@@ -440,17 +440,15 @@ async function loadHomeLive() {
       metaEl.textContent =
         activeVeh > 0
           ? `${activeVeh} ativo(s) no mapa · 0% taxa`
-          : `${totalAgents} agente(s) · ${totalCarpools} carona(s)`;
+          : `${totalAgents} prestador(es) · ${totalCarpools} carona(s)`;
     }
 
     if (issuer?.issuerDid) {
       const didEl = document.getElementById("passportIssuerDid");
-      if (didEl) didEl.textContent = issuer.issuerDid;
+      if (didEl) didEl.textContent = String(issuer.issuerDid).replace(/^did:web:/, "");
     }
-    if (issuer?.protocolVersion) {
-      const verEl = document.getElementById("passportProtocolVersion");
-      if (verEl) verEl.textContent = `v${issuer.protocolVersion} · Ed25519`;
-    }
+    const verEl = document.getElementById("passportProtocolVersion");
+    if (verEl) verEl.textContent = "Taxa R$ 0,00";
     const agCountEl = document.getElementById("passportActiveAgents");
     const cpCountEl = document.getElementById("passportOpenCarpools");
     if (agCountEl) agCountEl.textContent = String(totalAgents);
@@ -475,12 +473,18 @@ async function loadHomeLive() {
       setCount("countRoleFreight", sumPrefix("logistics.freight") + sumPrefix("logistics.moving"));
       setCount("countRoleMerchant", sumPrefix("commerce.merchant"));
 
+      const friendlyVerticalLabel = {
+        "mobility.passenger.private": "Corrida Particular",
+        "roadside.tow_truck": "Guincho 24h",
+        "mobility.carpool.cost_share": "Carona Solidária",
+        "logistics.delivery": "Entregas",
+        "logistics.freight": "Frete & Mudanças",
+      };
       document.querySelectorAll("[data-role-count]").forEach((el) => {
         const key = el.getAttribute("data-role-count") || "";
         const n = key.includes(".") ? sumPrefix(key) : 0;
-        if (n > 0) {
-          el.textContent = `${key} · ${n} ativo(s)`;
-        }
+        const label = friendlyVerticalLabel[key] || key;
+        el.textContent = n > 0 ? `${label} · ${n} ativo(s)` : label;
       });
     }
   } catch {
