@@ -1,4 +1,4 @@
-import type { AgentCard, Message, Task } from "@a2a-js/sdk";
+import { AgentCard, type Message, type Task } from "@a2a-js/sdk";
 import {
   ClientFactory,
   ClientFactoryOptions,
@@ -10,8 +10,10 @@ import {
   assertSafeAgentUrlWithDns,
   assertSameOrigin,
   createPinnedSafeFetch,
+  verifyAgentCardSelfSignature,
   type OpenRideAgentCardMetadata,
   type OpenRideResponse,
+  type OpenRideUniversalAgentMetadata,
   type RideCancelCommand,
   type RideConfirmCommand,
   type RideCounterOffer,
@@ -24,12 +26,15 @@ import {
   createOpenRideMessage,
   extractAgentCardMetadata,
   extractDataPayloadFromTaskOrMessage,
+  extractUniversalAgentCardMetadata,
 } from "../a2a-helpers.js";
 
 export interface DiscoveredDriver {
   url: string;
   agentCard: AgentCard;
   metadata: OpenRideAgentCardMetadata | null;
+  universalMetadata: OpenRideUniversalAgentMetadata | null;
+  signatureVerified: boolean;
 }
 
 export interface A2AActionResult {
@@ -106,10 +111,21 @@ export class PassengerAgentClient {
         assertSameOrigin(iface.url, safeUrl.toString(), "AgentCard.supportedInterfaces.url");
       }
     }
+    const universalMetadata = extractUniversalAgentCardMetadata(agentCard);
+    let signatureVerified = false;
+    if (Array.isArray(agentCard.signatures) && agentCard.signatures.length > 0) {
+      await verifyAgentCardSelfSignature(
+        AgentCard.toJSON(agentCard) as Record<string, unknown>,
+        universalMetadata?.agentDid,
+      );
+      signatureVerified = true;
+    }
     return {
       url: driverBaseUrl,
       agentCard,
       metadata: extractAgentCardMetadata(agentCard),
+      universalMetadata,
+      signatureVerified,
     };
   }
 

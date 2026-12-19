@@ -133,24 +133,33 @@ async function loadHomeLive() {
     grid.innerHTML = drivers
       .map((d) => {
         const verified = d.compliance?.verificationLevel === "kyc_verified";
+        const isTow = d.primaryRole === "roadside.tow_truck";
         const badgeHtml = verified
-          ? `<span class="pill">✓ CNH + EAR Verificada</span>`
-          : `<span class="pill demo">${d.compliance?.hasEarDeclaration ? "EAR Declarado" : "Em validação"}</span>`;
+          ? `<span class="pill">${isTow ? "✓ Guincho Verificado" : "✓ CNH + EAR Verificada"}</span>`
+          : `<span class="pill demo">${isTow ? "Guincho · Em validação" : d.compliance?.hasEarDeclaration ? "EAR Declarado" : "Em validação"}</span>`;
+        const roleLabel = d.jobTitle || (isTow ? "Guincho Plataforma & Resgate" : "Motorista Particular");
+        const didBadge = d.agentDidShort
+          ? `<div class="muted" style="font-size:0.75rem;font-family:var(--font-mono);margin-top:6px;" title="Identidade Pública Ed25519 (RFC-0002)">🔑 ${escapeHtml(d.agentDidShort)}${d.cardSignatureVerified ? " · Assinado" : ""}</div>`
+          : "";
         return `
           <article class="or-driver-card">
             <div>
-              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:8px;">
-                <strong style="font-size:1.02rem;">${escapeHtml(d.displayName)}</strong>
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:6px;">
+                <div>
+                  <strong style="font-size:1.02rem;display:block;">${escapeHtml(d.displayName)}</strong>
+                  <span class="muted" style="font-size:0.78rem;">${escapeHtml(roleLabel)}</span>
+                </div>
                 ${badgeHtml}
               </div>
               <div class="muted" style="font-size:0.85rem;">
-                ${escapeHtml(d.serviceArea?.city || "-")}/${escapeHtml(d.serviceArea?.state || "-")} · Classe ${escapeHtml(d.vehicleClass)}
+                ${escapeHtml(d.serviceArea?.city || "-")}/${escapeHtml(d.serviceArea?.state || "-")}${isTow ? "" : ` · Classe ${escapeHtml(d.vehicleClass)}`}
               </div>
               <div class="muted" style="font-size:0.82rem;margin-top:4px;">
                 Indicação entre colegas: <strong>${d.supportsHandoff ? "Ativa (rede confiável)" : "Atendimento direto"}</strong>
               </div>
+              ${didBadge}
             </div>
-            <a href="/book/${encodeURIComponent(d.driverId)}" class="btn green" style="margin-top:4px;">Agendar com ${escapeHtml(d.displayName)} →</a>
+            <a href="/book/${encodeURIComponent(d.driverId)}" class="btn green" style="margin-top:4px;">${isTow ? "Acionar" : "Agendar com"} ${escapeHtml(d.displayName)} →</a>
           </article>`;
       })
       .join("");

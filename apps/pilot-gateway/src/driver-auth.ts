@@ -3,13 +3,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import type {
-  CnhCategory,
-  DriverVerificationRecord,
-  DriverVerificationStatus,
-  KycDocumentKind,
-  KycDocumentMetadata,
-  KycVerificationMethod,
+import {
+  ServiceRoleSchema,
+  TowTruckCapabilitiesSchema,
+  type CnhCategory,
+  type DriverVerificationRecord,
+  type DriverVerificationStatus,
+  type KycDocumentKind,
+  type KycDocumentMetadata,
+  type KycVerificationMethod,
 } from "@openride/protocol";
 import type { DriverPixAccountConfig, DriverPixApiConfig, PixApiProviderKind } from "@openride/mcp-driver-tools";
 import { maskEmailAddress } from "./email-alerts.js";
@@ -54,6 +56,11 @@ export const DriverRegisterInputSchema = z.object({
   vehicleFeatures: z.array(z.string().max(40)).max(12).optional(),
   hasEarDeclaration: z.boolean().default(true),
   hasAppInsuranceDeclaration: z.boolean().default(true),
+  /** RFC-0002 optional service role / job title & capabilities */
+  primaryRole: ServiceRoleSchema.default("mobility.passenger.private"),
+  serviceRoles: z.array(ServiceRoleSchema).min(1).max(8).optional(),
+  jobTitle: z.string().trim().min(2).max(80).optional(),
+  towTruckCapabilities: TowTruckCapabilitiesSchema.partial().optional(),
   emailAlertsEnabled: z.boolean().optional(),
   termsAccepted: z.boolean().optional(),
   termsVersion: z.string().max(40).optional(),

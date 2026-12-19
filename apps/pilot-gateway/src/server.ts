@@ -5,10 +5,14 @@ import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import express from "express";
+import { AgentCard } from "@a2a-js/sdk";
 import {
+  CANONICAL_SERVICE_ROLES,
   DriverPolicySchema,
   HmacJwtPeerAuth,
   OPENRIDE_APP_VERSION,
+  OPENRIDE_DISPATCH_EXTENSION_URI,
+  OPENRIDE_DISPATCH_PROTOCOL_VERSION,
   centsToBrl,
   extractBearerToken,
   generateMandateKeyPair,
@@ -33,6 +37,7 @@ import {
   ensureDriverPolicyFile,
   loadDriverPolicyFromFile,
   saveDriverPolicyAtomic,
+  signAgentCardInPlace,
   type AgentTraceEvent,
   type DriverFinanceActionHandler,
   type RunningDriverAgentServer,
@@ -94,6 +99,10 @@ import {
 } from "./support-pix.js";
 import { createWhatsAppWebhookRouter } from "./whatsapp-webhook.js";
 import { DriverAgentMultiplexer } from "./driver-multiplexer.js";
+import {
+  AgentIdentityStore,
+  deriveIssuerDidFromBaseUrl,
+} from "./agent-identity-store.js";
 import {
   createWalletAndMoedaRouter,
   type DriverFinanceContext,
@@ -199,6 +208,7 @@ export interface RunningPilotGateway {
   drivers: Map<string, RunningDriverAgentServer>;
   multiplexer: DriverAgentMultiplexer;
   auth: DriverAuthService;
+  agentIdentities: AgentIdentityStore;
   kycVault: EncryptedKycVault;
   avatarStore: DriverAvatarStore;
   rideChat: RideChatService;
@@ -280,6 +290,18 @@ export async function startPilotGateway(
   fs.mkdirSync(path.join(dataDir, "policies"), { recursive: true });
 
   const auth = new DriverAuthService(path.join(dataDir, "db", "auth.sqlite"), kycVaultKey);
+  const initialIssuerDisplayName =
+    (options.legalOperatorName ?? process.env.OPENRIDE_OPERATOR_NAME ?? "").trim() ||
+    "OpenRide Pilot Verifier";
+  const initialIssuerBase =
+    (options.publicBaseUrl ?? process.env.OPENRIDE_PUBLIC_BASE_URL ?? "").trim() ||
+    (process.env.OPENRIDE_DOMAIN ? `https://${process.env.OPENRIDE_DOMAIN.trim()}` : "https://openride.network");
+  const agentIdentities = new AgentIdentityStore(
+    path.join(dataDir, "db", "agent-identities.sqlite"),
+    kycVaultKey,
+    initialIssuerDisplayName,
+  );
+  await agentIdentities.ensureIssuerIdentity(deriveIssuerDidFromBaseUrl(initialIssuerBase));
   const kycVault = new EncryptedKycVault(path.join(dataDir, "kyc-vault"), kycVaultKey);
   const avatarStore = new DriverAvatarStore(path.join(dataDir, "avatars"));
   const rideChat = new RideChatService(path.join(dataDir, "db", "chat.sqlite"));
@@ -525,7 +547,13 @@ export async function startPilotGateway(
   });
 
   const bootAndRegisterDriver = async (policy: DriverPolicy): Promise<RunningDriverAgentServer> => {
-    const srv = multiplexer.registerDriver(policy);
+    const identity = await agentIdentities.getOrCreateAgentIdentity(policy.driverId);
+    const attestations = agentIdentities.listActiveAttestationJws(
+      policy.driverId,
+      nowFn().getTime(),
+    );
+    const srv = multiplexer.registerDriver(policy, { identity, attestations });
+    await signAgentCardInPlace(srv.agentCard, identity, nowFn().toISOString());
     if (gatewayListening) {
       await directory.registerAgent({
         url: srv.url,
@@ -573,6 +601,11 @@ export async function startPilotGateway(
     for (const driverId of expiredDriverIds) {
       const expiredNow = auth.suspendIfCnhExpired(driverId, nowMs);
       if (expiredNow) {
+        agentIdentities.revokeDriverAttestations(
+          driverId,
+          "cnh_or_crlv_expired",
+          new Date(nowMs).toISOString(),
+        );
         await decommissionDriverAgent(driverId);
       }
     }
@@ -932,6 +965,7 @@ export async function startPilotGateway(
         },
         alertRadiusKm: pref.alertRadiusKm,
         driverId,
+        serviceRoles: srv.policy.serviceRoles ?? [srv.policy.primaryRole ?? "mobility.passenger.private"],
         vehicleClass: srv.policy.vehicleClass,
         vehicleModel: vehicleInfo.model,
         vehicleFeatures: vehicleInfo.features,
@@ -1098,6 +1132,7 @@ export async function startPilotGateway(
           minAlertCooldownSec: pref.minAlertCooldownSec,
           lastAlertSentMs: openRideBoard.getLastAlertSentMs(driverId),
           vehicleClass: srv.policy.vehicleClass,
+          serviceRoles: srv.policy.serviceRoles ?? [srv.policy.primaryRole ?? "mobility.passenger.private"],
           vehicleModel: vehicleInfo.model,
           vehicleFeatures: vehicleInfo.features,
           driverState: srv.policy.serviceArea.state,
@@ -1909,13 +1944,14 @@ export async function startPilotGateway(
     res.sendFile(path.join(publicDir, "termos.html"));
   });
 
-  // Root Federated Hub A2A Discovery Card
+  // Root Federated Hub A2A Discovery Card (RFC-0001 + RFC-0002)
   app.get("/.well-known/agent-card.json", (req, res) => {
     const pubBase = getPublicBaseUrl(req);
+    const issuerDoc = agentIdentities.getCachedIssuerPublicDocument();
     return res.json({
-      name: "OpenRide Federated Mobility Hub",
+      name: "OpenRide Federated Mobility & Service Hub",
       description:
-        "Protocolo aberto A2A + MCP para mobilidade direta com taxa de plataforma R$ 0,00, verificação obrigatória CNH + EAR e pagamento Pix direto ao motorista.",
+        "Protocolo aberto A2A + MCP (RFC-0001 & RFC-0002) para mobilidade e serviços físicos descentralizados com taxa R$ 0,00, identidade Ed25519 did:key, atestações LGPD verificáveis e Pix direto.",
       url: pubBase,
       version: OPENRIDE_APP_VERSION,
       protocolVersion: "1.0",
@@ -1926,9 +1962,46 @@ export async function startPilotGateway(
       metadata: {
         mode,
         requireKyc,
+        dispatchProtocolVersion: OPENRIDE_DISPATCH_PROTOCOL_VERSION,
+        dispatchExtensionUri: OPENRIDE_DISPATCH_EXTENSION_URI,
         directoryEndpoint: `${pubBase}/api/directory/discover`,
+        issuerDocumentUrl: `${pubBase}/.well-known/openride-issuer.json`,
+        revocationsUrl: `${pubBase}/.well-known/openride-revocations.json`,
+        issuerDid: issuerDoc?.issuerDid,
+        supportedRoles: CANONICAL_SERVICE_ROLES,
         activeVerifiedDrivers: drivers.size,
       },
+    });
+  });
+
+  // RFC-0002 Verifier Node Public Identity Document (Zero PII)
+  app.get("/.well-known/openride-issuer.json", (req, res) => {
+    const pubBase = getPublicBaseUrl(req);
+    const issuerDoc = agentIdentities.getCachedIssuerPublicDocument();
+    if (!issuerDoc) {
+      return res.status(503).json({ error: "Issuer identity initializing" });
+    }
+    res.setHeader("Cache-Control", "public, max-age=300");
+    return res.json({
+      protocolVersion: OPENRIDE_DISPATCH_PROTOCOL_VERSION,
+      issuerDid: issuerDoc.issuerDid,
+      displayName: issuerDoc.displayName,
+      keyThumbprint: issuerDoc.keyThumbprint,
+      publicKeyJwk: issuerDoc.publicKeyJwk,
+      revocationsUrl: `${pubBase}/.well-known/openride-revocations.json`,
+      directoryUrl: `${pubBase}/api/directory/discover`,
+    });
+  });
+
+  // RFC-0002 Zero-PII Compliance Attestation Revocation List
+  app.get("/.well-known/openride-revocations.json", (_req, res) => {
+    const issuerDoc = agentIdentities.getCachedIssuerPublicDocument();
+    res.setHeader("Cache-Control", "public, max-age=60");
+    return res.json({
+      protocolVersion: OPENRIDE_DISPATCH_PROTOCOL_VERSION,
+      issuerDid: issuerDoc?.issuerDid ?? "did:web:openride.network",
+      updatedAtIso: nowFn().toISOString(),
+      revocations: agentIdentities.listRevocations(500),
     });
   });
 
@@ -1957,7 +2030,7 @@ export async function startPilotGateway(
     if (!srv) {
       return res.status(404).json({ error: "Agente do motorista indisponível ou não verificado." });
     }
-    const card = structuredClone(srv.agentCard) as unknown as Record<string, unknown>;
+    const card = structuredClone(srv.agentCard);
     const pubBase = getPublicBaseUrl(req);
     const reqHost = (req.get("host") ?? "").trim();
     const hasForwardedHost = Boolean(req.get("x-forwarded-host"));
@@ -1966,18 +2039,18 @@ export async function startPilotGateway(
       /^(127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(reqHost);
     const interfaceBase = isDirectLoopback ? `http://${reqHost}` : pubBase;
     const slugOrId = auth.getPublicSlug(driverId) ?? driverId;
-    if (
-      Array.isArray(card.supportedInterfaces) &&
-      card.supportedInterfaces[0] &&
-      typeof card.supportedInterfaces[0] === "object"
-    ) {
-      (card.supportedInterfaces[0] as Record<string, unknown>).url =
+    if (card.supportedInterfaces?.[0]) {
+      card.supportedInterfaces[0].url =
         `${interfaceBase}/a2a/${encodeURIComponent(driverId)}/jsonrpc`;
     }
-    if (card.provider && typeof card.provider === "object") {
-      (card.provider as Record<string, unknown>).url = `${pubBase}/book/${encodeURIComponent(slugOrId)}`;
+    if (card.provider) {
+      card.provider.url = `${pubBase}/book/${encodeURIComponent(slugOrId)}`;
     }
-    return res.json(card);
+    const idInfo = multiplexer.getDriverIdentityInfo(driverId);
+    if (idInfo) {
+      await signAgentCardInPlace(card, idInfo.identity, nowFn().toISOString());
+    }
+    return res.json(AgentCard.toJSON(card));
   });
 
   const handleMultiplexedDriverJsonRpc: express.RequestHandler = async (req, res, next) => {
@@ -2182,6 +2255,7 @@ export async function startPilotGateway(
     getPublicBaseUrl,
     getResolvedPublicBaseUrl: () => resolvedPublicBaseUrl,
     auth,
+    agentIdentities,
     kycVault,
     avatarStore,
     rideChat,
@@ -2430,6 +2504,7 @@ export async function startPilotGateway(
     drivers,
     multiplexer,
     auth,
+    agentIdentities,
     kycVault,
     avatarStore,
     rideChat,
@@ -2474,6 +2549,7 @@ export async function startPilotGateway(
         server.close((err) => (err ? reject(err) : resolve()));
       });
       await multiplexer.closeAll();
+      agentIdentities.close();
       auth.close();
       rideChat.close();
       recommendations.close();

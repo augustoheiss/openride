@@ -4,9 +4,15 @@ on:
   push:
     branches:
       - main
+      - staging
+      - "feat/**"
+      - "fix/**"
+      - "chore/**"
+      - "docs/**"
   pull_request:
     branches:
       - main
+      - staging
   workflow_dispatch: {}
 
 permissions:
@@ -17,6 +23,9 @@ jobs:
     name: Typecheck, Build, Tests & Docker Smoke
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    concurrency:
+      group: ci-${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -195,11 +204,19 @@ jobs:
     needs: ci
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     concurrency:
       group: production-vps-deploy
       cancel-in-progress: false
     steps:
+      - name: Guard production branch (main only)
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Production VPS deploy is strictly restricted to refs/heads/main (got ${GITHUB_REF})."
+            exit 1
+          fi
+          echo "Verified production deploy ref: ${GITHUB_REF}"
+
       - name: Checkout repository
         uses: actions/checkout@v4
 

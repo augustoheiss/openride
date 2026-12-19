@@ -145,10 +145,24 @@ export function createTelemetryDirectoryRouter(ctx: GatewayRouteContext): expres
           ? (req.query.vehicleClass as VehicleClass)
           : undefined;
 
+      const role =
+        typeof req.query.role === "string" && req.query.role.trim().length > 0
+          ? req.query.role.trim()
+          : undefined;
+      const agentDid =
+        typeof req.query.agentDid === "string" && req.query.agentDid.trim().length > 0
+          ? req.query.agentDid.trim()
+          : undefined;
+      const verifiedOnly =
+        req.query.verifiedOnly === "true" || req.query.verifiedOnly === "1";
+
       const agents = directory.discover({
         city: typeof req.query.city === "string" ? req.query.city : undefined,
         state: typeof req.query.state === "string" ? req.query.state : undefined,
         zone: typeof req.query.zone === "string" ? req.query.zone : undefined,
+        role,
+        agentDid,
+        verifiedOnly: verifiedOnly || undefined,
         vehicleClass,
         lat: Number.isFinite(lat) ? lat : undefined,
         lng: Number.isFinite(lng) ? lng : undefined,

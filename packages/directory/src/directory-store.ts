@@ -2,14 +2,28 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
+  matchesServiceRoleFilter,
   normalizeZone,
+  resolveDefaultJobTitle,
   type ComplianceDeclaration,
+  type Ed25519PublicKeyJwk,
+  type ServiceRole,
   type VehicleClass,
 } from "@openride/protocol";
 
 export interface DirectoryAgentRecord {
   driverId: string;
+  agentDid?: string;
+  keyThumbprint?: string;
+  publicKeyJwk?: Ed25519PublicKeyJwk;
   displayName: string;
+  jobTitle: string;
+  primaryRole: ServiceRole;
+  serviceRoles: ServiceRole[];
+  capabilities?: Record<string, unknown>;
+  attestations?: string[];
+  cardSignatureVerified?: boolean;
+  signedAtIso?: string;
   url: string;
   city: string;
   state: string;
@@ -28,6 +42,9 @@ export interface DirectoryStoreQuery {
   city?: string;
   state?: string;
   zone?: string;
+  role?: string;
+  agentDid?: string;
+  verifiedOnly?: boolean;
   vehicleClass?: VehicleClass;
   supportsHandoff?: boolean;
   h3SearchCells?: ReadonlySet<string>;
@@ -35,7 +52,17 @@ export interface DirectoryStoreQuery {
 
 interface RawRow {
   driver_id: string;
+  agent_did: string | null;
+  key_thumbprint: string | null;
+  public_key_jwk_json: string | null;
   display_name: string;
+  job_title: string | null;
+  primary_role: string | null;
+  service_roles_json: string | null;
+  capabilities_json: string | null;
+  attestations_json: string | null;
+  card_signature_verified: number | null;
+  signed_at_iso: string | null;
   url: string;
   city: string;
   state: string;
@@ -51,9 +78,33 @@ interface RawRow {
 }
 
 function rowToRecord(row: RawRow): DirectoryAgentRecord {
+  const primaryRole = (row.primary_role || "mobility.passenger.private") as ServiceRole;
+  const parsedRoles = row.service_roles_json
+    ? (JSON.parse(row.service_roles_json) as ServiceRole[])
+    : [primaryRole];
+  const serviceRoles = parsedRoles.length > 0 ? parsedRoles : [primaryRole];
   return {
     driverId: row.driver_id,
+    agentDid: row.agent_did ?? undefined,
+    keyThumbprint: row.key_thumbprint ?? undefined,
+    publicKeyJwk: row.public_key_jwk_json
+      ? (JSON.parse(row.public_key_jwk_json) as Ed25519PublicKeyJwk)
+      : undefined,
     displayName: row.display_name,
+    jobTitle: row.job_title || resolveDefaultJobTitle(primaryRole),
+    primaryRole,
+    serviceRoles,
+    capabilities: row.capabilities_json
+      ? (JSON.parse(row.capabilities_json) as Record<string, unknown>)
+      : undefined,
+    attestations: row.attestations_json
+      ? (JSON.parse(row.attestations_json) as string[])
+      : undefined,
+    cardSignatureVerified:
+      row.card_signature_verified !== null && row.card_signature_verified !== undefined
+        ? Boolean(row.card_signature_verified)
+        : undefined,
+    signedAtIso: row.signed_at_iso ?? undefined,
     url: row.url,
     city: row.city,
     state: row.state,
@@ -88,7 +139,17 @@ export class SqliteDirectoryStore {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS federated_agents (
         driver_id TEXT PRIMARY KEY,
+        agent_did TEXT,
+        key_thumbprint TEXT,
+        public_key_jwk_json TEXT,
         display_name TEXT NOT NULL,
+        job_title TEXT NOT NULL DEFAULT 'Motorista Particular',
+        primary_role TEXT NOT NULL DEFAULT 'mobility.passenger.private',
+        service_roles_json TEXT NOT NULL DEFAULT '["mobility.passenger.private"]',
+        capabilities_json TEXT,
+        attestations_json TEXT,
+        card_signature_verified INTEGER NOT NULL DEFAULT 0,
+        signed_at_iso TEXT,
         url TEXT NOT NULL,
         city TEXT NOT NULL,
         state TEXT NOT NULL,
@@ -105,6 +166,33 @@ export class SqliteDirectoryStore {
 
       CREATE INDEX IF NOT EXISTS idx_directory_expiry ON federated_agents (expires_at_iso);
     `);
+
+    // Backward-compatible migrations for pre-Wave-16 directory.sqlite databases (v0.7/v0.8/v0.15)
+    const cols = this.db
+      .prepare(`PRAGMA table_info(federated_agents)`)
+      .all() as Array<{ name: string }>;
+    const colNames = new Set(cols.map((c) => c.name));
+    const additions: Array<[string, string]> = [
+      ["agent_did", "TEXT"],
+      ["key_thumbprint", "TEXT"],
+      ["public_key_jwk_json", "TEXT"],
+      ["job_title", "TEXT NOT NULL DEFAULT 'Motorista Particular'"],
+      ["primary_role", "TEXT NOT NULL DEFAULT 'mobility.passenger.private'"],
+      ["service_roles_json", `TEXT NOT NULL DEFAULT '["mobility.passenger.private"]'`],
+      ["capabilities_json", "TEXT"],
+      ["attestations_json", "TEXT"],
+      ["card_signature_verified", "INTEGER NOT NULL DEFAULT 0"],
+      ["signed_at_iso", "TEXT"],
+    ];
+    for (const [col, def] of additions) {
+      if (!colNames.has(col)) {
+        this.db.exec(`ALTER TABLE federated_agents ADD COLUMN ${col} ${def};`);
+      }
+    }
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_directory_primary_role ON federated_agents (primary_role);
+      CREATE INDEX IF NOT EXISTS idx_directory_agent_did ON federated_agents (agent_did);
+    `);
   }
 
   get(driverId: string): DirectoryAgentRecord | undefined {
@@ -115,15 +203,35 @@ export class SqliteDirectoryStore {
   }
 
   upsert(record: DirectoryAgentRecord): void {
+    const primaryRole = record.primaryRole || "mobility.passenger.private";
+    const serviceRoles =
+      record.serviceRoles && record.serviceRoles.length > 0
+        ? record.serviceRoles
+        : [primaryRole];
+    const jobTitle = record.jobTitle || resolveDefaultJobTitle(primaryRole);
+
     this.db
       .prepare(
         `INSERT INTO federated_agents (
-          driver_id, display_name, url, city, state, coverage_zones_json,
+          driver_id, agent_did, key_thumbprint, public_key_jwk_json, display_name,
+          job_title, primary_role, service_roles_json, capabilities_json, attestations_json,
+          card_signature_verified, signed_at_iso,
+          url, city, state, coverage_zones_json,
           h3_cells_json, vehicle_class, accepts_scheduled, supports_handoff,
           compliance_json, source_directory, registered_at_iso, expires_at_iso
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(driver_id) DO UPDATE SET
+          agent_did = excluded.agent_did,
+          key_thumbprint = excluded.key_thumbprint,
+          public_key_jwk_json = excluded.public_key_jwk_json,
           display_name = excluded.display_name,
+          job_title = excluded.job_title,
+          primary_role = excluded.primary_role,
+          service_roles_json = excluded.service_roles_json,
+          capabilities_json = excluded.capabilities_json,
+          attestations_json = excluded.attestations_json,
+          card_signature_verified = excluded.card_signature_verified,
+          signed_at_iso = excluded.signed_at_iso,
           url = excluded.url,
           city = excluded.city,
           state = excluded.state,
@@ -139,7 +247,17 @@ export class SqliteDirectoryStore {
       )
       .run(
         record.driverId,
+        record.agentDid ?? null,
+        record.keyThumbprint ?? null,
+        record.publicKeyJwk ? JSON.stringify(record.publicKeyJwk) : null,
         record.displayName,
+        jobTitle,
+        primaryRole,
+        JSON.stringify(serviceRoles),
+        record.capabilities ? JSON.stringify(record.capabilities) : null,
+        record.attestations ? JSON.stringify(record.attestations) : null,
+        record.cardSignatureVerified ? 1 : 0,
+        record.signedAtIso ?? null,
         record.url,
         record.city,
         record.state,
@@ -178,6 +296,9 @@ export class SqliteDirectoryStore {
       if (wantedZone && !rec.coverageZones.some((z) => normalizeZone(z) === wantedZone)) {
         return false;
       }
+      if (filter.role && !matchesServiceRoleFilter(rec.serviceRoles, filter.role)) return false;
+      if (filter.agentDid && rec.agentDid !== filter.agentDid) return false;
+      if (filter.verifiedOnly && rec.compliance.verificationLevel !== "kyc_verified") return false;
       if (filter.vehicleClass && rec.vehicleClass !== filter.vehicleClass) return false;
       if (filter.supportsHandoff !== undefined && rec.supportsHandoff !== filter.supportsHandoff) {
         return false;

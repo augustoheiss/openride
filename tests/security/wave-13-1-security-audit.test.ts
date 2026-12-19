@@ -827,6 +827,11 @@ describe("Wave 13.1 — Security Audit Regression Suite (Waves 10–13 Hardening
     expect(deployYml).toContain("chmod 600 apps/pilot-gateway/public/index.html");
     expect(deployYml).toContain("scripts/vps-deploy.sh");
     expect(deployYml).toContain("External HTTPS verification");
+    expect(deployYml).toContain("- staging");
+    expect(deployYml).toContain(
+      "if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')",
+    );
+    expect(deployYml).toContain("Guard production branch (main only)");
     expect(deployYml).not.toContain("--reviewer-password");
 
     const vpsDeploySh = fs.readFileSync(

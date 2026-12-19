@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type express from "express";
 import { z } from "zod";
+import { ServiceRoleSchema } from "@openride/protocol";
 
 export const FORBIDDEN_SECRET_SUBSTRINGS = [
   "change-me",
@@ -68,6 +69,8 @@ export const EDITABLE_POLICY_KEYS = [
   "defaultPaymentMode",
   "cancellationPolicy",
   "timezone",
+  "jobTitle",
+  "capabilities",
 ] as const;
 
 export function pickEditablePolicyFields(rawBody: unknown): Record<string, unknown> {
@@ -179,4 +182,7 @@ export const OpenRideCreateSchema = z.object({
   preferredVehicleModel: z.string().trim().max(60).optional(),
   preferredFeatures: z.array(z.string().max(40)).max(12).optional(),
   allowOtherVehiclesInRadius: z.boolean().optional(),
+  /** RFC-0002 optional service role & structured role payload (e.g. roadside.tow_truck rescue details) */
+  serviceRole: ServiceRoleSchema.optional(),
+  rolePayload: z.record(z.string(), z.unknown()).optional(),
 });

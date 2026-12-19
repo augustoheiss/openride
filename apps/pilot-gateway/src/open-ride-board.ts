@@ -2,7 +2,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { VehicleClass } from "@openride/protocol";
+import {
+  matchesServiceRoleFilter,
+  type ServiceRole,
+  type VehicleClass,
+} from "@openride/protocol";
 import { sanitizeVehicleFeatures, type VehicleFeatureCode } from "./vehicle-catalog.js";
 
 export type OpenRideRequestStatus = "OPEN" | "CLAIMED" | "DECLINED" | "CANCELLED" | "EXPIRED";
@@ -54,6 +58,8 @@ export interface OpenRideRequestPublic {
   preferredVehicleModel?: string;
   preferredFeatures?: VehicleFeatureCode[];
   allowOtherVehiclesInRadius?: boolean;
+  serviceRole?: ServiceRole;
+  rolePayload?: Record<string, unknown>;
   passengerRequestedRidesCount?: number;
   declinedReason?: string;
   status: OpenRideRequestStatus;
@@ -89,6 +95,8 @@ export interface CreateOpenRideRequestInput {
   preferredVehicleModel?: string;
   preferredFeatures?: VehicleFeatureCode[];
   allowOtherVehiclesInRadius?: boolean;
+  serviceRole?: ServiceRole;
+  rolePayload?: Record<string, unknown>;
   passengerRequestedRidesCount?: number;
 }
 
@@ -100,7 +108,12 @@ export type BeginOpenClaimResult =
   | { ok: true; request: OpenRideRequestPublic; passengerContact?: string }
   | {
       ok: false;
-      code: "NOT_FOUND" | "ALREADY_CLOSED" | "PRICE_OUT_OF_RANGE" | "FORBIDDEN_DIRECT_TARGET";
+      code:
+        | "NOT_FOUND"
+        | "ALREADY_CLOSED"
+        | "PRICE_OUT_OF_RANGE"
+        | "FORBIDDEN_DIRECT_TARGET"
+        | "ROLE_MISMATCH";
       reason: string;
     };
 
@@ -157,6 +170,8 @@ interface OpenRequestRow {
   preferred_vehicle_model: string | null;
   preferred_features_json: string | null;
   allow_other_vehicles_in_radius: number | null;
+  service_role: string | null;
+  role_payload_json: string | null;
   passenger_requested_rides_count: number | null;
   declined_reason: string | null;
   status: OpenRideRequestStatus;
@@ -280,6 +295,18 @@ function rowToPublic(row: OpenRequestRow): OpenRideRequestPublic {
       row.allow_other_vehicles_in_radius === null || row.allow_other_vehicles_in_radius === undefined
         ? true
         : row.allow_other_vehicles_in_radius !== 0,
+    serviceRole: (row.service_role || "mobility.passenger.private") as ServiceRole,
+    rolePayload: (() => {
+      if (!row.role_payload_json) return undefined;
+      try {
+        const parsed = JSON.parse(row.role_payload_json);
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : undefined;
+      } catch {
+        return undefined;
+      }
+    })(),
     passengerRequestedRidesCount: Number(row.passenger_requested_rides_count ?? 0),
     declinedReason: row.declined_reason ?? undefined,
     status: row.status,
@@ -517,6 +544,23 @@ export class OpenRideBoardService {
         `);
       });
     }
+
+    // Wave 16B idempotent migration: add service_role & role_payload_json to open_ride_requests
+    const latestCols = this.db
+      .prepare(`PRAGMA table_info(open_ride_requests)`)
+      .all() as Array<{ name: string }>;
+    const latestColNames = new Set(latestCols.map((c) => c.name));
+    if (!latestColNames.has("service_role")) {
+      this.db.exec(
+        `ALTER TABLE open_ride_requests ADD COLUMN service_role TEXT NOT NULL DEFAULT 'mobility.passenger.private';`,
+      );
+    }
+    if (!latestColNames.has("role_payload_json")) {
+      this.db.exec(`ALTER TABLE open_ride_requests ADD COLUMN role_payload_json TEXT;`);
+    }
+    this.db.exec(
+      `CREATE INDEX IF NOT EXISTS idx_open_requests_service_role ON open_ride_requests (service_role, status);`,
+    );
   }
 
   private withImmediateTx<T>(fn: () => T): T {
@@ -653,6 +697,11 @@ export class OpenRideBoardService {
       const cleanPrefFeaturesJson =
         cleanPrefFeatures.length > 0 ? JSON.stringify(cleanPrefFeatures) : null;
       const allowOtherInRadius = input.allowOtherVehiclesInRadius === false ? 0 : 1;
+      const serviceRole: ServiceRole = input.serviceRole ?? "mobility.passenger.private";
+      const rolePayloadJson =
+        input.rolePayload && Object.keys(input.rolePayload).length > 0
+          ? JSON.stringify(input.rolePayload)
+          : null;
 
       const prevCountRow = this.db
         .prepare(`SELECT COUNT(*) AS cnt FROM open_ride_requests WHERE passenger_id = ?`)
@@ -671,11 +720,11 @@ export class OpenRideBoardService {
             min_price_cents, max_price_cents, notes, visibility, target_driver_id,
             target_driver_display_name, reference_driver_id, allowed_driver_ids_json, priority_until_iso,
             preferred_vehicle_class, preferred_vehicle_model, preferred_features_json,
-            allow_other_vehicles_in_radius, passenger_requested_rides_count,
+            allow_other_vehicles_in_radius, service_role, role_payload_json, passenger_requested_rides_count,
             declined_reason, status,
             claimed_by_driver_id, claimed_by_display_name, claimed_fare_cents, booking_id, claimed_payload_json,
             created_at_iso, expires_at_iso, updated_at_iso
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'OPEN', NULL, NULL, NULL, NULL, NULL, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'OPEN', NULL, NULL, NULL, NULL, NULL, ?, ?, ?)`,
         )
         .run(
           requestId,
@@ -706,6 +755,8 @@ export class OpenRideBoardService {
           cleanPrefModel,
           cleanPrefFeaturesJson,
           allowOtherInRadius,
+          serviceRole,
+          rolePayloadJson,
           requestedRidesCount,
           now,
           expiresAtIso,
@@ -756,6 +807,7 @@ export class OpenRideBoardService {
   listOpenRequestsForDriver(
     driverId: string,
     nowIso: string = new Date().toISOString(),
+    driverRoles?: ReadonlyArray<string>,
   ): OpenRideRequestPublic[] {
     const now = new Date(nowIso).toISOString();
     return this.withImmediateTx(() => {
@@ -772,6 +824,12 @@ export class OpenRideBoardService {
       const visible: OpenRideRequestPublic[] = [];
       for (const row of rows) {
         const pub = rowToPublic(row);
+        if (driverRoles && driverRoles.length > 0) {
+          const reqRole = pub.serviceRole ?? "mobility.passenger.private";
+          if (!matchesServiceRoleFilter(driverRoles, reqRole)) {
+            continue;
+          }
+        }
         const inPriorityForOther =
           Boolean(pub.priorityUntilIso && pub.priorityUntilIso > now) &&
           Boolean(pub.targetDriverId) &&
@@ -883,6 +941,7 @@ export class OpenRideBoardService {
     driverId: string,
     acceptedFareCents: number,
     nowIso: string = new Date().toISOString(),
+    driverRoles?: ReadonlyArray<string>,
   ): BeginOpenClaimResult {
     const now = new Date(nowIso).toISOString();
     return this.withImmediateTx<BeginOpenClaimResult>(() => {
@@ -892,6 +951,16 @@ export class OpenRideBoardService {
         .get(requestId) as OpenRequestRow | undefined;
       if (!row) {
         return { ok: false, code: "NOT_FOUND", reason: "Pedido aberto não encontrado." };
+      }
+      if (driverRoles && driverRoles.length > 0) {
+        const reqRole = row.service_role || "mobility.passenger.private";
+        if (!matchesServiceRoleFilter(driverRoles, reqRole)) {
+          return {
+            ok: false,
+            code: "ROLE_MISMATCH",
+            reason: `Seu agente não está habilitado para aceitar pedidos da categoria '${reqRole}'.`,
+          };
+        }
       }
       if (row.visibility === "direct_only" && row.target_driver_id && row.target_driver_id !== driverId) {
         return {

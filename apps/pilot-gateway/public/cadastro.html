@@ -180,9 +180,62 @@
           </div>
         </div>
 
-        <h2>1. Seus Dados de Acesso</h2>
-        <label for="displayName">Como você quer aparecer para os passageiros</label>
+        <h2>1. Seus Dados de Acesso &amp; Papel do Agente</h2>
+        <div class="grid-2">
+          <div>
+            <label for="primaryRole">Categoria do seu Agente (RFC-0002)</label>
+            <select id="primaryRole">
+              <option value="mobility.passenger.private">🚗 Motorista Particular (Passageiros · CNH+EAR)</option>
+              <option value="roadside.tow_truck">🚚 Guincho Plataforma &amp; Resgate 24h</option>
+            </select>
+          </div>
+          <div>
+            <label for="jobTitle">Título Público do Agente (jobTitle · Zero PII)</label>
+            <input id="jobTitle" maxlength="80" placeholder="Ex.: Motorista Executivo · ou Guincho Plataforma 24h" />
+          </div>
+        </div>
+
+        <label for="displayName">Como você quer aparecer para os clientes</label>
         <input id="displayName" required minlength="2" maxlength="80" placeholder="Ex.: Carlos Eduardo · Executivo SP" />
+
+        <div id="towTruckCapsBox" class="hidden" style="margin-top:12px;padding:12px 14px;border-radius:12px;border:1px solid var(--border-accent);background:var(--bg-subtle);">
+          <strong style="font-size:0.9rem;">🚚 Especificações do Guincho (PolicyGuard Determinístico)</strong>
+          <div class="grid-3" style="margin-top:8px;">
+            <div>
+              <label for="towBedType">Tipo de Equipamento</label>
+              <select id="towBedType">
+                <option value="flatbed_plataforma">Plataforma (Prancha)</option>
+                <option value="wheel_lift_asa_delta">Asa Delta (Wheel-Lift)</option>
+                <option value="heavy_lanca">Lança / Pesado</option>
+                <option value="moto_trailer">Reboque de Motos</option>
+              </select>
+            </div>
+            <div>
+              <label for="towMaxWeightKg">Peso Máximo (kg)</label>
+              <input id="towMaxWeightKg" type="number" min="300" max="45000" value="3500" />
+            </div>
+            <div>
+              <label for="towGarageHeightCm">Altura Mín. Garagem (cm)</label>
+              <input id="towGarageHeightCm" type="number" min="150" max="500" value="240" />
+            </div>
+          </div>
+          <div class="grid-2" style="margin-top:8px;">
+            <div>
+              <label for="towCalloutBase">Saída Mínima / Chamado (R$)</label>
+              <input id="towCalloutBase" type="number" min="0" step="10" value="150" />
+            </div>
+            <div style="display:flex;flex-direction:column;justify-content:center;gap:6px;padding-top:14px;">
+              <label class="check-row" style="margin:0;">
+                <input id="towHasWheelSkates" type="checkbox" checked />
+                <span>Possuo patins (para roda travada)</span>
+              </label>
+              <label class="check-row" style="margin:0;">
+                <input id="towHasWinch" type="checkbox" checked />
+                <span>Possuo guincho de cabo / arraste</span>
+              </label>
+            </div>
+          </div>
+        </div>
 
         <div class="grid-2">
           <div>
@@ -221,10 +274,13 @@
         <input id="baseLng" type="hidden" />
 
         <div style="margin-top:14px;">
-          <label class="check-row">
+          <label class="check-row" id="hasEarRow">
             <input id="hasEar" type="checkbox" required />
             <span>Declaro possuir CNH com observação EAR (Exerce Atividade Remunerada)</span>
           </label>
+          <div id="towComplianceHint" class="hidden muted" style="font-size:0.82rem;margin-bottom:8px;">
+            🚚 <strong>Guincho / Socorro Automotivo:</strong> não exige EAR de passageiros — após o cadastro, basta enviar CNH válida e CRLV-e do caminhão no painel para receber seu selo criptográfico verificado.
+          </div>
           <label class="check-row">
             <input id="acceptTerms" type="checkbox" required />
             <span>Li e concordo com os <a href="/termos" target="_blank" rel="noopener">Termos de Uso</a> e a <a href="/privacidade" target="_blank" rel="noopener">Política de Privacidade (LGPD)</a> do OpenRide.</span>

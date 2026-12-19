@@ -1,4 +1,8 @@
-import type { VehicleClass } from "@openride/protocol";
+import {
+  matchesServiceRoleFilter,
+  type ServiceRole,
+  type VehicleClass,
+} from "@openride/protocol";
 import type { OpenRidePoint, OpenRideRequestPublic, OpenRideVisibility } from "./open-ride-board.js";
 import { normalizeVehicleModelKey, type VehicleFeatureCode } from "./vehicle-catalog.js";
 import type { ModelMatchAlertScope } from "./driver-auth.js";
@@ -44,6 +48,7 @@ export interface DriverDispatchCandidate {
   minAlertCooldownSec: number;
   lastAlertSentMs: number | null;
   anchorInput: DriverAnchorInput;
+  serviceRoles?: ReadonlyArray<ServiceRole | string>;
   vehicleClass?: VehicleClass;
   vehicleModel?: string;
   vehicleFeatures?: VehicleFeatureCode[];
@@ -285,6 +290,7 @@ function evaluateVehiclePreferenceMatch(
 
 export function matchDriversForOpenRide(
   request: Pick<OpenRideRequestPublic, "pickup" | "scheduledAtIso"> & {
+    serviceRole?: ServiceRole;
     visibility?: OpenRideVisibility;
     targetDriverId?: string;
     allowedDriverIds?: string[];
@@ -312,6 +318,14 @@ export function matchDriversForOpenRide(
   const matched: MatchedDriverAlert[] = [];
 
   for (const c of candidates) {
+    const reqRole = request.serviceRole ?? "mobility.passenger.private";
+    const candidateRoles =
+      c.serviceRoles && c.serviceRoles.length > 0
+        ? c.serviceRoles
+        : ["mobility.passenger.private"];
+    if (!matchesServiceRoleFilter(candidateRoles, reqRole)) {
+      continue;
+    }
     if (isDirectOnly && c.driverId !== request.targetDriverId) {
       continue;
     }
@@ -417,6 +431,7 @@ export function findOpenRidesWithinDriverRadius(
     anchorInput: DriverAnchorInput;
     alertRadiusKm: number;
     driverId?: string;
+    serviceRoles?: ReadonlyArray<ServiceRole | string>;
     vehicleClass?: VehicleClass;
     vehicleModel?: string;
     vehicleFeatures?: VehicleFeatureCode[];
@@ -436,6 +451,14 @@ export function findOpenRidesWithinDriverRadius(
   const matches: OpenRideInDriverRadius[] = [];
   for (const req of requests) {
     if (req.status !== "OPEN") continue;
+    const reqRole = req.serviceRole ?? "mobility.passenger.private";
+    const driverRoles =
+      input.serviceRoles && input.serviceRoles.length > 0
+        ? input.serviceRoles
+        : ["mobility.passenger.private"];
+    if (!matchesServiceRoleFilter(driverRoles, reqRole)) {
+      continue;
+    }
     const isDirectOnly =
       req.visibility === "direct_only" &&
       (!input.driverId || req.targetDriverId === input.driverId);

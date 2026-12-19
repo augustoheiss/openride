@@ -1,21 +1,38 @@
 import crypto from "node:crypto";
 import {
+  AgentCard,
   Role,
   TaskState,
-  type AgentCard,
   type Artifact,
   type Message,
   type Part,
   type Task,
 } from "@a2a-js/sdk";
+import type { JWK } from "jose";
 import {
+  OPENRIDE_DISPATCH_EXTENSION_URI,
+  OPENRIDE_DISPATCH_PROTOCOL_VERSION,
   OPENRIDE_EXTENSION_URI,
   OPENRIDE_PROTOCOL_VERSION,
   OpenRideAgentCardMetadataSchema,
+  OpenRideUniversalAgentMetadataSchema,
   assertNoPiiInAgentCardMetadata,
+  resolveDefaultJobTitle,
+  signAgentCardPayload,
   type DriverPolicy,
+  type Ed25519PublicKeyJwk,
   type OpenRideAgentCardMetadata,
+  type OpenRideUniversalAgentMetadata,
+  type ServiceRole,
 } from "@openride/protocol";
+
+export interface AgentCardIdentityOptions {
+  agentDid: string;
+  keyThumbprint: string;
+  publicKeyJwk: Ed25519PublicKeyJwk;
+  attestations?: string[];
+  h3Cells?: string[];
+}
 
 export interface AgentTraceEvent {
   timestampIso: string;
@@ -34,7 +51,18 @@ export interface AgentTraceEvent {
   data?: Record<string, unknown>;
 }
 
-export function buildDriverAgentCard(policy: DriverPolicy, baseUrl: string): AgentCard {
+export function buildDriverAgentCard(
+  policy: DriverPolicy,
+  baseUrl: string,
+  identity?: AgentCardIdentityOptions,
+): AgentCard {
+  const primaryRole: ServiceRole = policy.primaryRole ?? "mobility.passenger.private";
+  const serviceRoles: ServiceRole[] =
+    policy.serviceRoles && policy.serviceRoles.length > 0
+      ? policy.serviceRoles
+      : [primaryRole];
+  const jobTitle = policy.jobTitle?.trim() || resolveDefaultJobTitle(primaryRole);
+
   const metadata: OpenRideAgentCardMetadata = OpenRideAgentCardMetadataSchema.parse({
     protocolVersion: OPENRIDE_PROTOCOL_VERSION,
     driverId: policy.driverId,
@@ -51,9 +79,72 @@ export function buildDriverAgentCard(policy: DriverPolicy, baseUrl: string): Age
 
   const normalizedBase = baseUrl.replace(/\/+$/, "");
 
+  const extensions: Array<{
+    uri: string;
+    description: string;
+    required: boolean;
+    params: Record<string, unknown>;
+  }> = [
+    {
+      uri: OPENRIDE_EXTENSION_URI,
+      description: "OpenRide Mobility Profile v0.1 metadata (zero PII)",
+      required: false,
+      params: metadata as unknown as Record<string, unknown>,
+    },
+  ];
+
+  if (identity) {
+    const universalMeta: OpenRideUniversalAgentMetadata =
+      OpenRideUniversalAgentMetadataSchema.parse({
+        protocolVersion: OPENRIDE_DISPATCH_PROTOCOL_VERSION,
+        agentId: policy.driverId,
+        agentDid: identity.agentDid,
+        keyThumbprint: identity.keyThumbprint,
+        publicKeyJwk: identity.publicKeyJwk,
+        displayName: policy.displayName,
+        jobTitle,
+        primaryRole,
+        serviceRoles,
+        serviceArea: {
+          ...policy.serviceArea,
+          h3Cells: identity.h3Cells ?? [],
+        },
+        capabilities: policy.capabilities ?? {},
+        settlementRails:
+          policy.defaultPaymentMode === "pix_api_prepaid"
+            ? ["pix_api_prepaid", "pix_direct", "ap2_ed25519"]
+            : ["pix_direct", "ap2_ed25519"],
+        acceptsScheduled: true,
+        acceptsOnDemand: true,
+        supportsHandoff: policy.handoff.enabled,
+        supportsCrossRoleComposition: serviceRoles.some(
+          (r) => r.startsWith("roadside.") || r.startsWith("logistics.") || r.startsWith("commerce."),
+        ),
+        attestations: identity.attestations ?? [],
+      });
+
+    assertNoPiiInAgentCardMetadata(universalMeta);
+
+    extensions.push({
+      uri: OPENRIDE_DISPATCH_EXTENSION_URI,
+      description: "OpenRide Universal Service & Dispatch Profile v0.2 (did:key + jobTitle + zero PII)",
+      required: false,
+      params: universalMeta as unknown as Record<string, unknown>,
+    });
+  }
+
+  const isLegacyPassengerOnly =
+    primaryRole === "mobility.passenger.private" && !policy.jobTitle;
+  const cardName = isLegacyPassengerOnly
+    ? `${policy.displayName} (OpenRide Driver Agent)`
+    : `${policy.displayName} — ${jobTitle} (OpenRide Agent)`;
+  const cardDescription = isLegacyPassengerOnly
+    ? `Sovereign OpenRide A2A driver agent serving ${policy.serviceArea.city}/${policy.serviceArea.state} (${policy.vehicleClass}). Zero platform commission.`
+    : `Sovereign OpenRide A2A agent (${jobTitle} / ${primaryRole}) serving ${policy.serviceArea.city}/${policy.serviceArea.state}. Zero platform commission.`;
+
   return {
-    name: `${policy.displayName} (OpenRide Driver Agent)`,
-    description: `Sovereign OpenRide A2A driver agent serving ${policy.serviceArea.city}/${policy.serviceArea.state} (${policy.vehicleClass}). Zero platform commission.`,
+    name: cardName,
+    description: cardDescription,
     supportedInterfaces: [
       {
         url: `${normalizedBase}/a2a/jsonrpc`,
@@ -70,14 +161,7 @@ export function buildDriverAgentCard(policy: DriverPolicy, baseUrl: string): Age
     capabilities: {
       streaming: true,
       pushNotifications: false,
-      extensions: [
-        {
-          uri: OPENRIDE_EXTENSION_URI,
-          description: "OpenRide Mobility Profile v0.1 metadata (zero PII)",
-          required: false,
-          params: metadata as unknown as Record<string, unknown>,
-        },
-      ],
+      extensions,
     },
     securitySchemes: {
       peerBearer: {
@@ -147,6 +231,30 @@ export function extractAgentCardMetadata(card: AgentCard): OpenRideAgentCardMeta
   if (!ext?.params) return null;
   const parsed = OpenRideAgentCardMetadataSchema.safeParse(ext.params);
   return parsed.success ? parsed.data : null;
+}
+
+export function extractUniversalAgentCardMetadata(
+  card: AgentCard,
+): OpenRideUniversalAgentMetadata | null {
+  const ext = card.capabilities?.extensions?.find(
+    (e) => e.uri === OPENRIDE_DISPATCH_EXTENSION_URI,
+  );
+  if (!ext?.params) return null;
+  const parsed = OpenRideUniversalAgentMetadataSchema.safeParse(ext.params);
+  return parsed.success ? parsed.data : null;
+}
+
+export async function signAgentCardInPlace(
+  card: AgentCard,
+  signer: { agentDid: string; privateKeyJwk: JWK },
+  signedAtIso: string = new Date().toISOString(),
+): Promise<AgentCard> {
+  // Sign the exact A2A v1.0 wire JSON produced by AgentCard.toJSON() so both raw HTTP
+  // clients (fetch / Python a2a-sdk) and @a2a-js/sdk DefaultAgentCardResolver verify identically.
+  const wireJson = AgentCard.toJSON(card) as Record<string, unknown>;
+  const sig = await signAgentCardPayload(wireJson, signer, signedAtIso);
+  card.signatures = [sig];
+  return card;
 }
 
 export function createDataParts(data: unknown, textSummary: string): Part[] {
