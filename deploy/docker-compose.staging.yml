@@ -1,0 +1,55 @@
+# OpenRide — Isolated Staging Preview Stack (Zero interference with production or global-caddy)
+# Run with explicit project name `-p openride-staging` and NEVER `--remove-orphans`.
+# Example:
+#   docker compose -p openride-staging -f deploy/docker-compose.staging.yml --env-file deploy/.env.staging up -d --build
+#
+# Binds ONLY to 127.0.0.1:4101 so an external reverse proxy (or SSH tunnel `ssh -L 4101:127.0.0.1:4101`)
+# can expose https://staging.openride.network safely without touching production containers or volumes.
+
+services:
+  openride-staging:
+    container_name: openride-staging-app
+    image: openride-staging:local
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4101:4100"
+    environment:
+      OPENRIDE_MODE: "${OPENRIDE_STAGING_MODE:-real}"
+      OPENRIDE_REQUIRE_KYC: "${OPENRIDE_STAGING_REQUIRE_KYC:-true}"
+      OPENRIDE_HOST: "0.0.0.0"
+      OPENRIDE_TRUST_PROXY: "1"
+      OPENRIDE_PILOT_PORT: "4100"
+      OPENRIDE_PUBLIC_BASE_URL: "${OPENRIDE_STAGING_PUBLIC_BASE_URL:-https://staging.openride.network}"
+      OPENRIDE_NETWORK_SECRET: "${OPENRIDE_STAGING_NETWORK_SECRET:?Defina OPENRIDE_STAGING_NETWORK_SECRET com >= 32 chars}"
+      OPENRIDE_PIX_WEBHOOK_SECRET: "${OPENRIDE_STAGING_PIX_WEBHOOK_SECRET:?Defina OPENRIDE_STAGING_PIX_WEBHOOK_SECRET com >= 32 chars}"
+      OPENRIDE_REVIEWER_PASSWORD: "${OPENRIDE_STAGING_REVIEWER_PASSWORD:?Defina OPENRIDE_STAGING_REVIEWER_PASSWORD forte}"
+      OPENRIDE_KYC_VAULT_KEY: "${OPENRIDE_STAGING_KYC_VAULT_KEY:?Defina OPENRIDE_STAGING_KYC_VAULT_KEY com >= 32 chars}"
+      OPENRIDE_OPERATOR_NAME: "${OPENRIDE_STAGING_OPERATOR_NAME:-OpenRide Staging Preview}"
+      OPENRIDE_LEGAL_CONTACT_EMAIL: "${OPENRIDE_STAGING_LEGAL_CONTACT_EMAIL:-staging@example.test}"
+      OPENRIDE_WHATSAPP_PROVIDER: "disabled"
+      OPENRIDE_EMAIL_PROVIDER: "disabled"
+      OPENRIDE_MAPS_FREE_ONLY_MODE: "true"
+    volumes:
+      - openride_staging_data:/app/data
+    mem_limit: 512m
+    cpus: 1.0
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+    networks:
+      - openride_staging_net
+
+volumes:
+  openride_staging_data:
+
+networks:
+  openride_staging_net:

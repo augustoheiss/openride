@@ -134,13 +134,24 @@ async function loadHomeLive() {
       .map((d) => {
         const verified = d.compliance?.verificationLevel === "kyc_verified";
         const isTow = d.primaryRole === "roadside.tow_truck";
+        const isCarpool = d.primaryRole === "mobility.carpool.cost_share";
         const badgeHtml = verified
-          ? `<span class="pill">${isTow ? "✓ Guincho Verificado" : "✓ CNH + EAR Verificada"}</span>`
-          : `<span class="pill demo">${isTow ? "Guincho · Em validação" : d.compliance?.hasEarDeclaration ? "EAR Declarado" : "Em validação"}</span>`;
-        const roleLabel = d.jobTitle || (isTow ? "Guincho Plataforma & Resgate" : "Motorista Particular");
+          ? `<span class="pill">${isTow ? "✓ Guincho Verificado" : isCarpool ? "✓ Carona Solidária · Rateio" : "✓ CNH + EAR Verificada"}</span>`
+          : `<span class="pill demo">${isTow ? "Guincho · Em validação" : isCarpool ? "Carona · Em validação" : d.compliance?.hasEarDeclaration ? "EAR Declarado" : "Em validação"}</span>`;
+        const roleLabel =
+          d.jobTitle ||
+          (isTow
+            ? "Guincho Plataforma & Resgate"
+            : isCarpool
+              ? "Carona Solidária (Rateio de Custos)"
+              : "Motorista Particular");
         const didBadge = d.agentDidShort
           ? `<div class="muted" style="font-size:0.75rem;font-family:var(--font-mono);margin-top:6px;" title="Identidade Pública Ed25519 (RFC-0002)">🔑 ${escapeHtml(d.agentDidShort)}${d.cardSignatureVerified ? " · Assinado" : ""}</div>`
           : "";
+        const handoffRow = isCarpool
+          ? `Modalidade: <strong>Rateio sem fins lucrativos · Pontos fixos</strong>`
+          : `Indicação entre colegas: <strong>${d.supportsHandoff ? "Ativa (rede confiável)" : "Atendimento direto"}</strong>`;
+        const ctaPrefix = isTow ? "Acionar" : isCarpool ? "Ver Carona de" : "Agendar com";
         return `
           <article class="or-driver-card">
             <div>
@@ -152,14 +163,14 @@ async function loadHomeLive() {
                 ${badgeHtml}
               </div>
               <div class="muted" style="font-size:0.85rem;">
-                ${escapeHtml(d.serviceArea?.city || "-")}/${escapeHtml(d.serviceArea?.state || "-")}${isTow ? "" : ` · Classe ${escapeHtml(d.vehicleClass)}`}
+                ${escapeHtml(d.serviceArea?.city || "-")}/${escapeHtml(d.serviceArea?.state || "-")}${isTow || isCarpool ? "" : ` · Classe ${escapeHtml(d.vehicleClass)}`}
               </div>
               <div class="muted" style="font-size:0.82rem;margin-top:4px;">
-                Indicação entre colegas: <strong>${d.supportsHandoff ? "Ativa (rede confiável)" : "Atendimento direto"}</strong>
+                ${handoffRow}
               </div>
               ${didBadge}
             </div>
-            <a href="/book/${encodeURIComponent(d.driverId)}" class="btn green" style="margin-top:4px;">${isTow ? "Acionar" : "Agendar com"} ${escapeHtml(d.displayName)} →</a>
+            <a href="/book/${encodeURIComponent(d.driverId)}" class="btn green" style="margin-top:4px;">${ctaPrefix} ${escapeHtml(d.displayName)} →</a>
           </article>`;
       })
       .join("");

@@ -94,7 +94,7 @@ export const Ed25519PublicKeyJwkSchema = z.object({
 export type Ed25519PublicKeyJwk = z.infer<typeof Ed25519PublicKeyJwkSchema>;
 
 export const DID_KEY_RE = /^did:key:z[1-9A-HJ-NP-Za-km-z]{40,64}$/;
-export const DID_WEB_RE = /^did:web:[A-Za-z0-9.-]+(?::[A-Za-z0-9._%-]+)*$/;
+export const DID_WEB_RE = /^did:web:[A-Za-z0-9.-]+(?:%3A[0-9]{1,5})?(?::[A-Za-z0-9._%-]+)*$/;
 
 export function publicKeyJwkToDidKey(jwk: JWK | Ed25519PublicKeyJwk): string {
   const parsed = Ed25519PublicKeyJwkSchema.parse(jwk);
