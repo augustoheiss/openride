@@ -143,23 +143,43 @@ export function renderAgentIdentitySection(data) {
   }
 }
 
+async function copyTextWithFallback(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback for non-HTTPS mobile local dev contexts
+    }
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.left = "-9999px";
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  }
+  document.body.removeChild(ta);
+  return ok;
+}
+
 export async function copyAgentDid() {
   if (!latestAgentData?.agentDid) return;
-  try {
-    await navigator.clipboard.writeText(latestAgentData.agentDid);
+  if (await copyTextWithFallback(latestAgentData.agentDid)) {
     if (window.openrideToast) window.openrideToast("Chave pública did:key copiada!", "success");
-  } catch {
-    // ignore
   }
 }
 
 export async function copyAgentCardUrl() {
   if (!latestAgentData?.a2aCardPublicUrl) return;
-  try {
-    await navigator.clipboard.writeText(latestAgentData.a2aCardPublicUrl);
+  if (await copyTextWithFallback(latestAgentData.a2aCardPublicUrl)) {
     if (window.openrideToast) window.openrideToast("URL do AgentCard A2A copiada!", "success");
-  } catch {
-    // ignore
   }
 }
 
@@ -268,6 +288,23 @@ export async function loadMyCarpoolRoutes() {
   }
 }
 
+async function geocodeCityPoint(query) {
+  try {
+    const res = await fetch(`/api/public/geocode?q=${encodeURIComponent(query)}`, {
+      credentials: "same-origin",
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const first = Array.isArray(data.places) ? data.places[0] : null;
+    if (first && Number.isFinite(Number(first.lat)) && Number.isFinite(Number(first.lng))) {
+      return { lat: Number(first.lat), lng: Number(first.lng) };
+    }
+  } catch {
+    // handled by caller
+  }
+  return null;
+}
+
 export async function publishCarpoolRoute(triggerBtn) {
   return runLockedAction("publish-carpool", triggerBtn, async () => {
     const msg = document.getElementById("cpPublishMsg");
@@ -291,8 +328,20 @@ export async function publishCarpoolRoute(triggerBtn) {
       return;
     }
 
-    const baseLat = state.currentPolicy?.baseLocation?.lat ?? -25.4284;
-    const baseLng = state.currentPolicy?.baseLocation?.lng ?? -49.2733;
+    if (msg) msg.textContent = "Geocodificando cidades de origem e destino para o corredor H3...";
+    const [originGeo, destGeo] = await Promise.all([
+      geocodeCityPoint(`${originCity}, ${originState}, Brasil`),
+      geocodeCityPoint(`${destinationCity}, ${destinationState}, Brasil`),
+    ]);
+
+    const originLat = originGeo?.lat ?? state.currentPolicy?.baseLocation?.lat;
+    const originLng = originGeo?.lng ?? state.currentPolicy?.baseLocation?.lng;
+    if (!Number.isFinite(originLat) || !Number.isFinite(originLng) || !destGeo) {
+      if (msg) {
+        msg.innerHTML = `<span class="err">Não foi possível localizar as coordenadas reais da cidade de origem/destino. Confira o nome da cidade e UF antes de publicar.</span>`;
+      }
+      return;
+    }
 
     if (msg) msg.textContent = "Validando teto legal e indexando corredor H3...";
     try {
@@ -316,16 +365,16 @@ export async function publishCarpoolRoute(triggerBtn) {
             {
               pointId: "pt-origem",
               label: pickupLabel || `Ponto de Embarque · ${originCity}`,
-              lat: baseLat,
-              lng: baseLng,
+              lat: originLat,
+              lng: originLng,
               kind: "pickup",
               offsetMinutesFromDeparture: 0,
             },
             {
               pointId: "pt-destino",
               label: dropoffLabel || `Ponto de Desembarque · ${destinationCity}`,
-              lat: Number((baseLat - 0.35).toFixed(5)),
-              lng: Number((baseLng + 0.25).toFixed(5)),
+              lat: destGeo.lat,
+              lng: destGeo.lng,
               kind: "dropoff",
               offsetMinutesFromDeparture: estimatedDurationMin,
             },
@@ -346,15 +395,22 @@ export async function publishCarpoolRoute(triggerBtn) {
   });
 }
 
-export async function cancelMyCarpoolRoute(routeId) {
-  const res = await fetch(`/api/me/carpool/routes/${encodeURIComponent(routeId)}`, {
-    method: "DELETE",
-    credentials: "same-origin",
-  });
-  if (res.ok) {
-    if (window.openrideToast) window.openrideToast("Rota de carona cancelada.", "success");
-    await loadMyCarpoolRoutes();
+export async function cancelMyCarpoolRoute(routeId, triggerBtn) {
+  if (!window.confirm("Tem certeza que deseja cancelar esta rota de carona solidária? Todas as reservas confirmadas nesta viagem também serão canceladas.")) {
+    return;
   }
+  return runLockedAction(`cancel-carpool:${routeId}`, triggerBtn, async () => {
+    const res = await fetch(`/api/me/carpool/routes/${encodeURIComponent(routeId)}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+    });
+    if (res.ok) {
+      if (window.openrideToast) window.openrideToast("Rota de carona cancelada.", "success");
+      await loadMyCarpoolRoutes();
+    } else if (window.openrideToast) {
+      window.openrideToast("Não foi possível cancelar a rota de carona.", "error");
+    }
+  });
 }
 
 export function initAgentIdentityListeners() {
@@ -378,6 +434,6 @@ export function initAgentIdentityListeners() {
     const btn = ev.target instanceof Element ? ev.target.closest("[data-carpool-cancel]") : null;
     if (!btn) return;
     const rid = btn.getAttribute("data-carpool-cancel");
-    if (rid) void cancelMyCarpoolRoute(rid);
+    if (rid) void cancelMyCarpoolRoute(rid, btn);
   });
 }

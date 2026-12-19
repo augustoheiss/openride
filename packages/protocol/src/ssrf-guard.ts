@@ -125,8 +125,13 @@ export function classifyIpAddress(rawIp: string): "metadata" | "loopback" | "pri
     const top96 = v6 >> 32n;
     const low32 = Number(v6 & 0xffffffffn);
 
-    // ::ffff:0:0/96 (IPv4-mapped) & ::ffff:0:0:0/96 (IPv4-translated) & 64:ff9b::/96 (NAT64)
-    if (top96 === 0xffffn || top96 === 0xffff00000000n || top96 === 0x0064ff9b0000000000000000n) {
+    // ::ffff:0:0/96 (IPv4-mapped), ::ffff:0:0:0/96 (RFC 2765 IPv4-translated = 0xffff0000n) & 64:ff9b::/96 (NAT64)
+    if (
+      top96 === 0xffffn ||
+      top96 === 0xffff0000n ||
+      top96 === 0xffff00000000n ||
+      top96 === 0x0064ff9b0000000000000000n
+    ) {
       return classifyIpv4Uint32(low32 >>> 0);
     }
     // Deprecated IPv4-compatible ::/96
@@ -357,11 +362,11 @@ export function createPinnedSafeFetch(options: PinnedSafeFetchOptions = {}): typ
 
     const reqHeaders: Record<string, string> = {};
     mergedHeaders.forEach((v, k) => {
+      if (k.toLowerCase() === "host") return;
       reqHeaders[k] = v;
     });
-    if (!reqHeaders.host) {
-      reqHeaders.host = target.url.host;
-    }
+    // Always pin Host header to the validated target URL host (prevents Host header injection)
+    reqHeaders.host = target.url.host;
 
     const isHttps = target.url.protocol === "https:";
     const transport = isHttps ? https : http;
@@ -416,7 +421,9 @@ export function createPinnedSafeFetch(options: PinnedSafeFetchOptions = {}): typ
           method,
           headers: reqHeaders,
           lookup: pinnedLookup as unknown as typeof import("node:dns").lookup,
-          ...(isHttps && !isHostnameLiteralIp ? { servername: target.url.hostname } : {}),
+          ...(isHttps && !isHostnameLiteralIp
+            ? { servername: target.url.hostname.replace(/\.+$/, "") }
+            : {}),
         },
         (res) => {
           const status = res.statusCode ?? 500;
@@ -449,25 +456,34 @@ export function createPinnedSafeFetch(options: PinnedSafeFetchOptions = {}): typ
             chunks.push(chunk);
           });
           res.on("end", () => {
-            const outHeaders = new Headers();
-            for (const [k, val] of Object.entries(res.headers)) {
-              if (Array.isArray(val)) {
-                for (const item of val) outHeaders.append(k, item);
-              } else if (typeof val === "string") {
-                outHeaders.set(k, val);
+            try {
+              if (status < 200 || status > 599) {
+                done(() =>
+                  reject(new Error(`Peer returned out-of-range HTTP status ${status}`)),
+                );
+                return;
               }
+              const outHeaders = new Headers();
+              for (const [k, val] of Object.entries(res.headers)) {
+                if (Array.isArray(val)) {
+                  for (const item of val) outHeaders.append(k, item);
+                } else if (typeof val === "string") {
+                  outHeaders.set(k, val);
+                }
+              }
+              const payload = Buffer.concat(chunks);
+              const isNullBodyStatus = status === 204 || status === 205 || status === 304;
+              const body = isNullBodyStatus ? null : new Uint8Array(payload);
+              const safeStatusText = String(res.statusMessage ?? "").replace(/[^\x20-\x7e]/g, "");
+              const response = new Response(body, {
+                status,
+                statusText: safeStatusText,
+                headers: outHeaders,
+              });
+              done(() => resolve(response));
+            } catch (err) {
+              done(() => reject(err instanceof Error ? err : new Error(String(err))));
             }
-            const payload = Buffer.concat(chunks);
-            const body = status === 204 || status === 304 ? null : new Uint8Array(payload);
-            done(() =>
-              resolve(
-                new Response(body, {
-                  status,
-                  statusText: res.statusMessage ?? "",
-                  headers: outHeaders,
-                }),
-              ),
-            );
           });
           res.on("error", (err) => done(() => reject(err)));
         },

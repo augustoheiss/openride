@@ -30,7 +30,7 @@ export const REVIEWER_SESSION_COOKIE_NAME = "openride_reviewer_session" as const
 export const TRUSTED_DEVICE_COOKIE_NAME = "openride_trusted_device" as const;
 export const PASSENGER_SESSION_COOKIE_NAME = "openride_pax_session" as const;
 export const OAUTH_STATE_COOKIE_NAME = "openride_oauth_state" as const;
-export const CURRENT_TERMS_VERSION = "2026-12-15-v2" as const;
+export const CURRENT_TERMS_VERSION = "2026-12-19-v3" as const;
 
 export const DriverRegisterInputSchema = z.object({
   email: z.string().email().max(120),
@@ -1578,11 +1578,15 @@ export class DriverAuthService {
     return row ? rowToVerification(row) : undefined;
   }
 
-  getMissingRequiredKycKinds(driverId: string): KycDocumentKind[] {
+  getMissingRequiredKycKinds(
+    driverId: string,
+    requiredKinds: ReadonlyArray<KycDocumentKind> = ["cnh_ear", "vehicle_crlv"],
+  ): KycDocumentKind[] {
     const activeKinds = new Set(this.listVerificationDocs(driverId, true).map((d) => d.kind));
     const missing: KycDocumentKind[] = [];
-    if (!activeKinds.has("cnh_ear")) missing.push("cnh_ear");
-    if (!activeKinds.has("vehicle_crlv")) missing.push("vehicle_crlv");
+    for (const kind of requiredKinds) {
+      if (!activeKinds.has(kind)) missing.push(kind);
+    }
     return missing;
   }
 
@@ -1594,6 +1598,7 @@ export class DriverAuthService {
     byteSize: number;
     sha256: string;
     uploadedAtIso?: string;
+    requiredKinds?: ReadonlyArray<KycDocumentKind>;
   }): {
     doc: KycDocumentMetadata;
     verification: DriverVerificationRecord;
@@ -1638,8 +1643,11 @@ export class DriverAuthService {
         now,
       );
 
-    // STRICT DUAL-DOC GATE: transition to UNDER_REVIEW ONLY when BOTH cnh_ear AND vehicle_crlv are uploaded!
-    const missingRequiredKinds = this.getMissingRequiredKycKinds(input.driverId);
+    // Role-aware doc gate: transition to UNDER_REVIEW once all required kinds for this account's roles are uploaded
+    const missingRequiredKinds = this.getMissingRequiredKycKinds(
+      input.driverId,
+      input.requiredKinds,
+    );
     const readyForReview = missingRequiredKinds.length === 0;
     const current = this.getVerificationRecord(input.driverId)!;
     if (
@@ -1890,12 +1898,17 @@ export class DriverAuthService {
     return true;
   }
 
-  listVerificationQueue(): VerificationQueueItem[] {
+  listVerificationQueue(
+    resolveRequiredKinds?: (driverId: string) => ReadonlyArray<KycDocumentKind>,
+  ): VerificationQueueItem[] {
     const accounts = this.listAccounts();
     return accounts.map((acc) => {
       const verification = this.ensureVerificationRecord(acc.driverId, "PENDING_DOCUMENTS");
       const activeDocuments = this.listVerificationDocs(acc.driverId, true);
-      const missingRequiredKinds = this.getMissingRequiredKycKinds(acc.driverId);
+      const requiredKinds = resolveRequiredKinds
+        ? resolveRequiredKinds(acc.driverId)
+        : undefined;
+      const missingRequiredKinds = this.getMissingRequiredKycKinds(acc.driverId, requiredKinds);
       const vehicle = this.getVehicleInfo(acc.driverId);
       return {
         driverId: acc.driverId,

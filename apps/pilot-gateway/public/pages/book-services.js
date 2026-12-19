@@ -111,32 +111,68 @@
     return roles.includes(serviceKey);
   }
 
+  function cssEscapeAttr(val) {
+    if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+      return CSS.escape(String(val ?? ""));
+    }
+    return String(val ?? "").replace(/["\\]/g, "\\$&");
+  }
+
+  function inferTowVehicleType(weightKg) {
+    if (weightKg <= 450) return "moto";
+    if (weightKg <= 1900) return "carro_passeio";
+    if (weightKg <= 2800) return "suv_4x4";
+    if (weightKg <= 4500) return "utilitario";
+    return "pesado";
+  }
+
   function buildRolePayload() {
     if (activeServiceKey === "roadside.tow_truck") {
-      const weightKg = Number(document.getElementById("towReqWeightKg")?.value || 1500);
-      const garageCm = Number(document.getElementById("towReqGarageHeightCm")?.value || 0);
+      const rawWeight = Math.round(Number(document.getElementById("towReqWeightKg")?.value || 1500));
+      const targetVehicleWeightKg =
+        Number.isFinite(rawWeight) && rawWeight >= 80 && rawWeight <= 45000 ? rawWeight : 1500;
+      const rawGarage = Math.round(Number(document.getElementById("towReqGarageHeightCm")?.value || 0));
+      const hasGarageHeight = Number.isFinite(rawGarage) && rawGarage >= 120 && rawGarage <= 600;
       const condition = document.getElementById("towReqCondition")?.value || "not_running";
+      const wheelsLocked =
+        Boolean(document.getElementById("towReqSkates")?.checked) || condition === "locked_wheels";
+      const needsWinch = Boolean(document.getElementById("towReqWinch")?.checked);
+      const schedVal = document.getElementById("scheduledAtInput")?.value;
+      const schedHour = schedVal ? new Date(schedVal).getHours() : new Date().getHours();
+      const isNightEmergency = Number.isFinite(schedHour) && (schedHour >= 22 || schedHour < 6);
       return {
-        vehicleWeightKg: Number.isFinite(weightKg) && weightKg > 0 ? weightKg : 1500,
-        garageHeightCm: Number.isFinite(garageCm) && garageCm >= 150 ? garageCm : undefined,
+        targetVehicleType: inferTowVehicleType(targetVehicleWeightKg),
+        targetVehicleWeightKg,
+        wheelsLocked,
+        needsWinch,
+        inUndergroundGarage: hasGarageHeight,
+        garageHeightCm: hasGarageHeight ? rawGarage : undefined,
+        isNightEmergency,
         vehicleCondition: condition,
-        requiresWheelSkates: Boolean(document.getElementById("towReqSkates")?.checked),
-        requiresWinch: Boolean(document.getElementById("towReqWinch")?.checked),
       };
     }
     if (activeServiceKey === "logistics.delivery") {
-      const weightKg = Number(document.getElementById("deliveryWeightKg")?.value || 2);
+      const rawWeight = Number(document.getElementById("deliveryWeightKg")?.value || 2);
+      const parcelWeightKg =
+        Number.isFinite(rawWeight) && rawWeight >= 0.1 && rawWeight <= 200 ? rawWeight : 2;
       return {
-        packageWeightKg: Number.isFinite(weightKg) && weightKg > 0 ? weightKg : 2,
-        requiresThermalBox: Boolean(document.getElementById("deliveryThermalCheck")?.checked),
+        parcelWeightKg,
+        requiresThermalBag: Boolean(document.getElementById("deliveryThermalCheck")?.checked),
+        requiresColdChain: false,
         fragile: Boolean(document.getElementById("deliveryFragileCheck")?.checked),
         itemSummary: (document.getElementById("deliverySummaryInput")?.value || "").trim().slice(0, 120) || undefined,
       };
     }
     if (activeServiceKey === "logistics.freight") {
+      const sizeRole = document.getElementById("freightSizeSelect")?.value || "logistics.freight.light";
+      const isHeavy = sizeRole === "logistics.moving.heavy";
+      const needsHelper = Boolean(document.getElementById("freightHelperCheck")?.checked);
+      const hasStairs = Boolean(document.getElementById("freightStairsCheck")?.checked);
       return {
-        needsHelper: Boolean(document.getElementById("freightHelperCheck")?.checked),
-        hasStairs: Boolean(document.getElementById("freightStairsCheck")?.checked),
+        cargoWeightKg: isHeavy ? 600 : 180,
+        cargoVolumeM3: isHeavy ? 8 : 2.5,
+        helpersRequested: needsHelper ? 1 : 0,
+        stairFlightsCount: hasStairs ? 2 : 0,
         cargoSummary: (document.getElementById("freightSummaryInput")?.value || "").trim().slice(0, 160) || undefined,
       };
     }
@@ -271,7 +307,7 @@
                 </div>
                 <div style="text-align:right;">
                   <span class="pill">R$ ${seatBrl} / assento</span>
-                  <div class="muted" style="font-size:0.76rem;margin-top:4px;">${esc(rt.seatsAvailable)} de ${esc(rt.seatsTotal)} vaga(s) livre(s)</div>
+                  <div class="muted" data-cp-avail="${routeIdEsc}" style="font-size:0.76rem;margin-top:4px;">${esc(rt.seatsAvailable)} de ${esc(rt.seatsTotal)} vaga(s) livre(s)</div>
                 </div>
               </div>
               <div class="muted" style="font-size:0.78rem;">
@@ -318,12 +354,14 @@
   }
 
   async function reserveCarpoolRoute(routeId, btn) {
-    const msgEl = document.querySelector(`[data-cp-msg="${routeId}"]`);
-    const pickupPointId = document.querySelector(`[data-cp-pickup="${routeId}"]`)?.value || "";
-    const dropoffPointId = document.querySelector(`[data-cp-dropoff="${routeId}"]`)?.value || "";
-    const seatsRequested = Number(document.querySelector(`[data-cp-seats="${routeId}"]`)?.value || 1);
+    const safeRouteAttr = cssEscapeAttr(routeId);
+    const msgEl = document.querySelector(`[data-cp-msg="${safeRouteAttr}"]`);
+    const pickupPointId = document.querySelector(`[data-cp-pickup="${safeRouteAttr}"]`)?.value || "";
+    const dropoffPointId = document.querySelector(`[data-cp-dropoff="${safeRouteAttr}"]`)?.value || "";
+    const seatsSelectEl = document.querySelector(`[data-cp-seats="${safeRouteAttr}"]`);
+    const seatsRequested = Number(seatsSelectEl?.value || 1);
     const passengerName =
-      (document.querySelector(`[data-cp-name="${routeId}"]`)?.value || "").trim() ||
+      (document.querySelector(`[data-cp-name="${safeRouteAttr}"]`)?.value || "").trim() ||
       (document.getElementById("passengerName")?.value || "").trim();
 
     if (passengerName.length < 2) {
@@ -355,6 +393,31 @@
         return;
       }
       const b = data.booking;
+      const updatedRoute = data.route;
+      if (updatedRoute) {
+        const availEl = document.querySelector(`[data-cp-avail="${safeRouteAttr}"]`);
+        if (availEl) {
+          availEl.textContent =
+            updatedRoute.seatsAvailable > 0
+              ? `${updatedRoute.seatsAvailable} de ${updatedRoute.seatsTotal} vaga(s) livre(s)`
+              : `Lotada (0 de ${updatedRoute.seatsTotal} vagas livres)`;
+        }
+        if (seatsSelectEl) {
+          if (updatedRoute.seatsAvailable > 0) {
+            seatsSelectEl.innerHTML = Array.from(
+              { length: Math.max(1, Math.min(4, updatedRoute.seatsAvailable)) },
+              (_, i) => `<option value="${i + 1}">${i + 1} assento(s)</option>`,
+            ).join("");
+          } else {
+            seatsSelectEl.innerHTML = `<option value="0">Sem vagas</option>`;
+            seatsSelectEl.disabled = true;
+          }
+        }
+        if (btn && updatedRoute.seatsAvailable <= 0) {
+          btn.disabled = true;
+          btn.textContent = "Carona Lotada";
+        }
+      }
       const totalBrl = (b.totalCostShareCents / 100).toFixed(2).replace(".", ",");
       const pixHtml = b.pixPayload
         ? `<div style="margin-top:6px;"><strong>Pix Direto (Copia e Cola):</strong><pre class="or-json-viewer" style="max-height:90px;margin-top:4px;">${esc(b.pixPayload)}</pre></div>`
@@ -370,7 +433,7 @@
     } catch {
       if (msgEl) msgEl.innerHTML = `<span class="error">Erro de rede ao reservar carona.</span>`;
     } finally {
-      if (btn) btn.disabled = false;
+      if (btn && btn.textContent !== "Carona Lotada") btn.disabled = false;
     }
   }
 

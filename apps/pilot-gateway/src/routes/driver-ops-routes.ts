@@ -21,6 +21,7 @@ import {
   formatShortDid,
   generatePixBrCode,
   getRoleComplianceRule,
+  isRoleEnabled,
   resolveDefaultJobTitle,
   type KycDocumentKind,
   type ServiceRole,
@@ -67,11 +68,13 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
     driverLiveEphemeralIds,
     drivers,
     emailAlertNotifier,
+    enabledRoles,
     enforceAllApprovedCnhValidity,
     executeSafeCancellation,
     getDriverSession,
     getOrCreateDriverFinanceStore,
     getPublicBaseUrl,
+    getRequiredKycKindsForDriver,
     getResolvedPublicBaseUrl,
     googleOAuth,
     kycUploadRateLimiter,
@@ -142,23 +145,32 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       const jobTitle = policy.jobTitle?.trim() || resolveDefaultJobTitle(primaryRole);
       const isApprovedKyc = verification.status === "APPROVED";
       const hasVerifiedEar = Boolean(verification.earConfirmed);
+      const hasVerifiedCrlv = Boolean(verification.crlvConfirmed);
       const verifiedCnhCat = verification.cnhCategory;
       const roleEligibility = CANONICAL_SERVICE_ROLES.map((role) => {
         const rule = ROLE_COMPLIANCE_MATRIX[role];
         let allowedNow = true;
         let reasonPtBr: string | undefined;
-        if (requireKyc && isApprovedKyc) {
+        if (!isRoleEnabled(role, enabledRoles)) {
+          allowedNow = false;
+          reasonPtBr = "Serviço temporariamente indisponível nesta instância (rollout gradual).";
+        } else if (requireKyc && isApprovedKyc) {
           if (rule.earRequired && !hasVerifiedEar) {
             allowedNow = false;
             reasonPtBr = "Requer CNH com EAR aprovada (Lei 13.640/2018).";
           } else if (
             rule.cnhRequired &&
-            verifiedCnhCat &&
-            rule.allowedCnhCategories.length > 0 &&
-            !rule.allowedCnhCategories.includes(verifiedCnhCat)
+            (!verifiedCnhCat ||
+              (rule.allowedCnhCategories.length > 0 &&
+                !rule.allowedCnhCategories.includes(verifiedCnhCat)))
           ) {
             allowedNow = false;
-            reasonPtBr = `Requer CNH categoria ${rule.allowedCnhCategories.join("/")} (sua CNH verificada: ${verifiedCnhCat}).`;
+            reasonPtBr = verifiedCnhCat
+              ? `Requer CNH categoria ${rule.allowedCnhCategories.join("/")} (sua CNH verificada: ${verifiedCnhCat}).`
+              : `Requer CNH verificada (categoria ${rule.allowedCnhCategories.join("/")}).`;
+          } else if (rule.crlvRequired && !hasVerifiedCrlv) {
+            allowedNow = false;
+            reasonPtBr = "Requer CRLV-e (licenciamento do veículo) verificado.";
           }
         }
         return {
@@ -202,7 +214,10 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         ),
         verification,
         verificationDocs: auth.listVerificationDocs(session.driverId, true),
-        missingRequiredKinds: auth.getMissingRequiredKycKinds(session.driverId),
+        missingRequiredKinds: auth.getMissingRequiredKycKinds(
+          session.driverId,
+          getRequiredKycKindsForDriver(session.driverId),
+        ),
         vehicle: auth.getVehicleInfo(session.driverId),
         profilePrivacy: auth.getDriverProfilePrivacy(session.driverId),
         hasAvatar: avatarStore.hasAvatar(session.driverId),
@@ -533,6 +548,10 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
                 session.driverId,
                 nowMs,
               ).length,
+              activeAttestations: agentIdentities.listActiveAttestationsSummary(
+                session.driverId,
+                nowMs,
+              ),
             }
           : null,
         profileAndSecurity: extendedAccount,
@@ -566,6 +585,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         activeSlots,
         settlements,
         bookingLiveTrackings: liveTrackings,
+        carpoolRoutes: carpoolStore.listByDriver(session.driverId),
         telemetryStorage:
           "Mapa público usa RAM TTL 60s + agregação H3 anônima; enquanto Online, o último ponto de turno fica em auth.sqlite (limpo ao ficar Offline/Sair) e pontos de corridas ativas em booking_live_tracking (expurgados na exclusão de conta).",
       };
@@ -705,6 +725,13 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           compliance: currentPolicy.compliance,
           trustedPeers: currentPolicy.trustedPeers,
         });
+        // LGPD Zero-PII guard: block CPF/phone/license plate even on direct policy edits (incl. pending accounts)
+        assertNoPiiInAgentCardMetadata({
+          displayName: merged.displayName,
+          jobTitle: merged.jobTitle,
+          serviceArea: merged.serviceArea,
+          capabilities: merged.capabilities,
+        });
         const updated = srv ? srv.updatePolicy(merged) : merged;
         saveDriverPolicyAtomic(policyFile, updated);
         // BUG-03 fix: keep auth.sqlite display_name and city synchronized with policy JSON
@@ -718,6 +745,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
             baseLocation: srv.policy.baseLocation,
             ttlSeconds: 600,
             allowLoopbackOverride: true,
+            trustedLocalRegistration: true,
           }).catch(() => {});
         }
         return res.json({ ok: true, policy: updated });
@@ -770,8 +798,18 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       );
       const isApprovedKyc = verification.status === "APPROVED";
 
+      const disabledRole = requestedRoles.find((r) => !isRoleEnabled(r, enabledRoles));
+      if (disabledRole) {
+        return res.status(403).json({
+          code: "ROLE_DISABLED_BY_ROLLOUT",
+          role: disabledRole,
+          error: `O papel '${resolveDefaultJobTitle(disabledRole)}' ainda não está habilitado nesta instância (OPENRIDE_ENABLED_ROLES).`,
+        });
+      }
+
       if (requireKyc && isApprovedKyc) {
         const hasVerifiedEar = Boolean(verification.earConfirmed);
+        const hasVerifiedCrlv = Boolean(verification.crlvConfirmed);
         const verifiedCnhCat = verification.cnhCategory;
         for (const role of requestedRoles) {
           const rule = getRoleComplianceRule(role);
@@ -784,14 +822,25 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           }
           if (
             rule.cnhRequired &&
-            verifiedCnhCat &&
-            rule.allowedCnhCategories.length > 0 &&
-            !rule.allowedCnhCategories.includes(verifiedCnhCat)
+            (!verifiedCnhCat ||
+              (rule.allowedCnhCategories.length > 0 &&
+                !rule.allowedCnhCategories.includes(verifiedCnhCat)))
           ) {
             return res.status(403).json({
-              code: "ROLE_COMPLIANCE_CNH_CATEGORY_MISMATCH",
+              code: verifiedCnhCat
+                ? "ROLE_COMPLIANCE_CNH_CATEGORY_MISMATCH"
+                : "ROLE_COMPLIANCE_UPGRADE_REQUIRED",
               role,
-              error: `O papel '${resolveDefaultJobTitle(role)}' exige CNH categoria ${rule.allowedCnhCategories.join("/")} (sua CNH verificada é categoria ${verifiedCnhCat}).`,
+              error: verifiedCnhCat
+                ? `O papel '${resolveDefaultJobTitle(role)}' exige CNH categoria ${rule.allowedCnhCategories.join("/")} (sua CNH verificada é categoria ${verifiedCnhCat}).`
+                : `O papel '${resolveDefaultJobTitle(role)}' exige CNH verificada (categoria ${rule.allowedCnhCategories.join("/")}). Envie sua CNH Digital para habilitar este serviço.`,
+            });
+          }
+          if (rule.crlvRequired && !hasVerifiedCrlv) {
+            return res.status(403).json({
+              code: "ROLE_COMPLIANCE_UPGRADE_REQUIRED",
+              role,
+              error: `O papel '${resolveDefaultJobTitle(role)}' exige CRLV-e do veículo verificado. Envie o CRLV-e para habilitar este serviço.`,
             });
           }
         }
@@ -846,20 +895,25 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           verification.cnhExpiresAtIso && Date.parse(verification.cnhExpiresAtIso) > nowMs
             ? verification.cnhExpiresAtIso
             : new Date(nowMs + 365 * 86_400_000).toISOString();
+        const hasVerifiedCnhFact = Boolean(
+          verification.cnhCategory &&
+            verification.cnhExpiresAtIso &&
+            Date.parse(verification.cnhExpiresAtIso) > nowMs,
+        );
+        const hasVerifiedCrlvFact = Boolean(verification.crlvConfirmed);
         for (const role of requestedRoles) {
           if (attestedRoles.has(role)) continue;
-          const rule = getRoleComplianceRule(role);
           await agentIdentities.issueComplianceAttestation({
             driverId: session.driverId,
             serviceRole: role,
             verificationLevel: isApprovedKyc ? "kyc_verified" : "network_vouched",
             claims: {
               identityVerified: true,
-              cnhValid: rule.cnhRequired ? true : undefined,
+              cnhValid: hasVerifiedCnhFact ? true : undefined,
               cnhCategory: verification.cnhCategory,
               earConfirmed: Boolean(verification.earConfirmed),
-              crlvConfirmed: rule.crlvRequired ? true : false,
-              appInsuranceConfirmed: Boolean(currentPolicy.compliance.hasAppInsuranceDeclaration),
+              crlvConfirmed: hasVerifiedCrlvFact,
+              appInsuranceConfirmed: Boolean(verification.appInsuranceConfirmed),
             },
             expiresAtIso,
           });
@@ -882,6 +936,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
             baseLocation: updated.baseLocation,
             ttlSeconds: 600,
             allowLoopbackOverride: true,
+            trustedLocalRegistration: true,
           })
           .catch(() => {});
       }
@@ -913,7 +968,10 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         agentActive: drivers.has(session.driverId),
         verification,
         activeDocuments: auth.listVerificationDocs(session.driverId, true),
-        missingRequiredKinds: auth.getMissingRequiredKycKinds(session.driverId),
+        missingRequiredKinds: auth.getMissingRequiredKycKinds(
+          session.driverId,
+          getRequiredKycKindsForDriver(session.driverId),
+        ),
       });
     });
 
@@ -954,6 +1012,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
             mimeType: stored.mimeType,
             byteSize: stored.byteSize,
             sha256: stored.sha256,
+            requiredKinds: getRequiredKycKindsForDriver(session.driverId),
           });
 
         for (const oldDocId of replacedDocIds) {

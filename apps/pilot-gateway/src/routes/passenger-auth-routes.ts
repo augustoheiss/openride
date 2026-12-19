@@ -9,6 +9,7 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
   const router = express.Router();
   const {
     auth,
+    carpoolStore,
     emailAlertNotifier,
     forgotIpRateLimiter,
     forgotPasswordRateLimiter,
@@ -372,6 +373,7 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
         legalOperatorName,
         account: auth.getPassengerPrivacyRecord(pax.passengerId) ?? null,
         openRideRequests: openRideBoard.listRequestsByPassenger(pax.passengerId),
+        carpoolBookings: carpoolStore.listByPassenger(pax.passengerId),
         chatMessages: rideChat.listByPassenger(pax.passengerId),
         recommendations: recommendations.listByPassengerForExport(pax.passengerId),
       };
@@ -429,6 +431,7 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
       }
       const purgedChatMessages = rideChat.purgeByPassenger(pax.passengerId);
       const purgedRecommendations = recommendations.purgeByPassenger(pax.passengerId);
+      const purgedCarpoolBookings = carpoolStore.purgePassengerBookings(pax.passengerId, nowIso);
       auth.deletePassengerAccount(pax.passengerId);
       const verifiedZeroAccount = !auth.getPassengerPrivacyRecord(pax.passengerId);
 
@@ -445,6 +448,7 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
           erasureId,
           subjectHash,
           purgedRequests: boardPurge.purgedRequests,
+          purgedCarpoolBookings,
           purgedChatMessages,
           purgedRecommendations,
           purgedPushSubs,

@@ -5,6 +5,7 @@ import {
   CarpoolRoutePublishInputSchema,
   formatShortDid,
   generatePixBrCode,
+  isRoleEnabled,
   matchesServiceRoleFilter,
 } from "@openride/protocol";
 import { getClientIp } from "../gateway-helpers.js";
@@ -25,6 +26,7 @@ export function createCarpoolRouter(ctx: GatewayRouteContext): express.Router {
     auth,
     carpoolStore,
     drivers,
+    enabledRoles,
     enforceAllApprovedCnhValidity,
     getDriverSession,
     getPublicBaseUrl,
@@ -36,6 +38,12 @@ export function createCarpoolRouter(ctx: GatewayRouteContext): express.Router {
 
   // Driver publishes a non-profit cost-sharing intercity/commuter carpool route (BlaBlaCar model)
   router.post("/api/me/carpool/routes", requireOwnDriverSession, async (req, res) => {
+    if (!isRoleEnabled("mobility.carpool.cost_share", enabledRoles)) {
+      return res.status(403).json({
+        code: "ROLE_DISABLED_BY_ROLLOUT",
+        error: "Carona Solidária ainda não está habilitada nesta instância (OPENRIDE_ENABLED_ROLES).",
+      });
+    }
     await enforceAllApprovedCnhValidity();
     const session = getDriverSession(req);
     const srv = drivers.get(session.driverId);
@@ -118,6 +126,9 @@ export function createCarpoolRouter(ctx: GatewayRouteContext): express.Router {
 
   // Public H3 corridor + city carpool discovery (Zero PII)
   router.get("/api/public/carpool/routes", async (req, res) => {
+    if (!isRoleEnabled("mobility.carpool.cost_share", enabledRoles)) {
+      return res.json({ routes: [] });
+    }
     await enforceAllApprovedCnhValidity();
     const pubBase = getPublicBaseUrl(req);
     const originLat = req.query.originLat !== undefined ? Number(req.query.originLat) : undefined;
@@ -161,27 +172,47 @@ export function createCarpoolRouter(ctx: GatewayRouteContext): express.Router {
 
   // Public atomic seat reservation choosing driver's fixed pickup/dropoff waypoints + direct Pix (0% fee)
   router.post("/api/public/carpool/routes/:routeId/reserve", async (req, res) => {
-    const rateKey = `carpool-res:${getClientIp(req)}`;
+    if (!isRoleEnabled("mobility.carpool.cost_share", enabledRoles)) {
+      return res.status(403).json({
+        code: "ROLE_DISABLED_BY_ROLLOUT",
+        error: "Carona Solidária ainda não está habilitada nesta instância (OPENRIDE_ENABLED_ROLES).",
+      });
+    }
+    const clientIp = getClientIp(req);
+    const routeIdParam = String(req.params.routeId ?? "").trim();
+    const rateKey = `carpool-res:${clientIp}`;
+    const routeRateKey = `carpool-rt:${routeIdParam}:${clientIp}`;
     const rate = publicConfirmRateLimiter.check(rateKey);
-    if (!rate.allowed) {
-      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+    const routeRate = publicConfirmRateLimiter.check(routeRateKey);
+    if (!rate.allowed || !routeRate.allowed) {
+      const wait = Math.max(rate.retryAfterSeconds, routeRate.retryAfterSeconds);
+      res.setHeader("Retry-After", String(wait));
       return res.status(429).json({
-        error: `Muitas reservas em sequência. Aguarde ${rate.retryAfterSeconds}s.`,
+        error: `Muitas reservas em sequência. Aguarde ${wait}s.`,
       });
     }
     publicConfirmRateLimiter.recordFailure(rateKey);
+    publicConfirmRateLimiter.recordFailure(routeRateKey);
 
     try {
       await enforceAllApprovedCnhValidity();
       const routeId = String(req.params.routeId ?? "").trim();
       const parsed = ReserveCarpoolBodySchema.parse(req.body);
       const paxSession = resolveSessionPassenger(req);
-      const passengerId = paxSession
-        ? paxSession.passengerId
-        : `guest_${crypto.randomBytes(8).toString("hex")}`;
-      const passengerName = paxSession ? paxSession.displayName : parsed.passengerName;
       const idempotencyKey =
         parsed.idempotencyKey?.trim() || `idem_cp_${crypto.randomBytes(12).toString("hex")}`;
+      // Scope guest idempotency replays to (clientIp + idempotencyKey) so retries from the same
+      // device succeed while preventing other IPs or guests from hijacking authenticated or foreign bookings.
+      const passengerId = paxSession
+        ? paxSession.passengerId
+        : parsed.idempotencyKey?.trim()
+          ? `guest_${crypto
+              .createHash("sha256")
+              .update(`carpool-guest:${clientIp}:${idempotencyKey}`)
+              .digest("hex")
+              .slice(0, 16)}`
+          : `guest_${crypto.randomBytes(8).toString("hex")}`;
+      const passengerName = paxSession ? paxSession.displayName : parsed.passengerName;
 
       const targetRoute = carpoolStore.getRoute(routeId);
       if (!targetRoute || !drivers.has(targetRoute.driverId)) {

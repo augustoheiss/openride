@@ -221,7 +221,7 @@ main() {
 
   if [ "${healthy}" -eq 1 ]; then
     echo "Verifying live HTML & API routes inside openride-app..."
-    if ! docker exec openride-app node -e 'const routes=["/healthz","/","/motoristas","/protocolo","/book","/meu-painel","/central","/termos","/robots.txt","/sitemap.xml","/sw.js","/api/public/config"]; Promise.all(routes.map(async (r)=>{const res=await fetch("http://127.0.0.1:4100"+r); console.log("POST-DEPLOY",r,"->",res.status); if(res.status!==200) throw new Error(r+" returned HTTP "+res.status);})).catch((err)=>{console.error(err); process.exit(1);});'; then
+    if ! docker exec openride-app node -e 'const routes=["/healthz","/","/motoristas","/protocolo","/book","/meu-painel","/central","/termos","/robots.txt","/sitemap.xml","/sw.js","/api/public/config","/api/public/roles","/api/public/carpool/routes","/api/directory/discover","/.well-known/agent-card.json","/.well-known/openride-issuer.json","/.well-known/openride-revocations.json"]; Promise.all(routes.map(async (r)=>{const res=await fetch("http://127.0.0.1:4100"+r); console.log("POST-DEPLOY",r,"->",res.status); if(res.status!==200) throw new Error(r+" returned HTTP "+res.status);})).catch((err)=>{console.error(err); process.exit(1);});'; then
       echo "::error::Post-deploy HTML/API route verification failed!"
       healthy=0
     fi

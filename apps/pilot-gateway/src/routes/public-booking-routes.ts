@@ -10,6 +10,7 @@ import {
   centsToBrl,
   formatCancellationPolicySummary,
   formatShortDid,
+  isRoleEnabled,
   matchesServiceRoleFilter,
   resolveDefaultJobTitle,
   signPaymentMandate,
@@ -49,6 +50,7 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
     directory,
     drivers,
     emailAlertNotifier,
+    enabledRoles,
     enforceAllApprovedCnhValidity,
     executeSafeCancellation,
     gatewayMandateKeys,
@@ -137,23 +139,27 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
           countByRole.set(r, (countByRole.get(r) ?? 0) + 1);
         }
       }
-      const openCarpoolRoutes = carpoolStore.searchRoutes({ nowIso });
-      const roles = CANONICAL_SERVICE_ROLES.map((role) => {
-        const rule = ROLE_COMPLIANCE_MATRIX[role];
-        const category = role.split(".")[0] ?? "mobility";
-        return {
-          role,
-          category,
-          defaultJobTitle: resolveDefaultJobTitle(role),
-          complianceLabel: rule.labelPtBr,
-          earRequired: rule.earRequired,
-          cnhRequired: rule.cnhRequired,
-          crlvRequired: rule.crlvRequired,
-          allowedCnhCategories: rule.allowedCnhCategories,
-          pricingMode: rule.pricingMode,
-          activeAgentsCount: countByRole.get(role) ?? 0,
-        };
-      });
+      const openCarpoolRoutes = isRoleEnabled("mobility.carpool.cost_share", enabledRoles)
+        ? carpoolStore.searchRoutes({ nowIso })
+        : [];
+      const roles = CANONICAL_SERVICE_ROLES.filter((role) => isRoleEnabled(role, enabledRoles)).map(
+        (role) => {
+          const rule = ROLE_COMPLIANCE_MATRIX[role];
+          const category = role.split(".")[0] ?? "mobility";
+          return {
+            role,
+            category,
+            defaultJobTitle: resolveDefaultJobTitle(role),
+            complianceLabel: rule.labelPtBr,
+            earRequired: rule.earRequired,
+            cnhRequired: rule.cnhRequired,
+            crlvRequired: rule.crlvRequired,
+            allowedCnhCategories: rule.allowedCnhCategories,
+            pricingMode: rule.pricingMode,
+            activeAgentsCount: countByRole.get(role) ?? 0,
+          };
+        },
+      );
       return res.json({
         protocolVersion: OPENRIDE_DISPATCH_PROTOCOL_VERSION,
         mode,
@@ -412,79 +418,75 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
           : undefined;
       const nowMs = nowFn().getTime();
       const matchingServers = [...drivers.values()].filter((srv) => {
-        if (!roleFilter) return true;
-        const roles =
+        const rawRoles =
           srv.policy.serviceRoles && srv.policy.serviceRoles.length > 0
             ? srv.policy.serviceRoles
             : [srv.policy.primaryRole ?? "mobility.passenger.private"];
-        return matchesServiceRoleFilter(roles, roleFilter);
+        const visibleRoles = rawRoles.filter((r) => isRoleEnabled(r, enabledRoles));
+        if (visibleRoles.length === 0) return false;
+        if (!roleFilter) return true;
+        return matchesServiceRoleFilter(visibleRoles, roleFilter);
       });
-      const list = await Promise.all(
-        matchingServers.map(async (srv) => {
-          const discovered = await passenger.discoverDriver(srv.url);
-          const publicSlug = auth.getPublicSlug(srv.driverId);
-          const privacy = auth.getDriverProfilePrivacy(srv.driverId);
-          const hasAvatar = avatarStore.hasAvatar(srv.driverId);
-          const completedRidesCount = srv.ledger.countCompletedRides?.(srv.driverId) ?? 0;
-          const recSummary = recommendations.listApprovedForDriver(srv.driverId);
-          const pubId = agentIdentities.getPublicIdentity(srv.driverId);
-          const primaryRole =
-            discovered.universalMetadata?.primaryRole ??
-            srv.policy.primaryRole ??
-            "mobility.passenger.private";
-          const serviceRoles =
-            discovered.universalMetadata?.serviceRoles ??
-            (srv.policy.serviceRoles && srv.policy.serviceRoles.length > 0
-              ? srv.policy.serviceRoles
-              : [primaryRole]);
-          const jobTitle =
-            discovered.universalMetadata?.jobTitle ??
-            srv.policy.jobTitle?.trim() ??
-            resolveDefaultJobTitle(primaryRole);
-          const resolvedDid =
-            discovered.universalMetadata?.agentDid ?? pubId?.agentDid ?? srv.agentDid;
-          const activeAttestations = agentIdentities.listActiveAttestationJws(srv.driverId, nowMs);
-          return {
-            driverId: srv.driverId,
-            agentDid: resolvedDid,
-            agentDidShort: resolvedDid ? formatShortDid(resolvedDid) : undefined,
-            keyThumbprint: discovered.universalMetadata?.keyThumbprint ?? pubId?.keyThumbprint,
-            publicKeyJwk: discovered.universalMetadata?.publicKeyJwk ?? pubId?.publicKeyJwk,
-            primaryRole,
-            serviceRoles,
-            jobTitle,
-            capabilities: discovered.universalMetadata?.capabilities ?? srv.policy.capabilities ?? {},
-            attestationsCount:
-              discovered.universalMetadata?.attestations.length ?? activeAttestations.length,
-            cardSignatureVerified: discovered.signatureVerified,
-            publicSlug,
-            publicBookingUrl: `${pubBase}/book/${encodeURIComponent(publicSlug || srv.driverId)}`,
-            displayName: discovered.metadata?.displayName ?? srv.policy.displayName,
-            vehicleClass: discovered.metadata?.vehicleClass ?? srv.policy.vehicleClass,
-            serviceArea: discovered.metadata?.serviceArea ?? srv.policy.serviceArea,
-            supportsHandoff: discovered.metadata?.supportsHandoff ?? true,
-            trustedPeersCount: srv.policy.trustedPeers.length,
-            completedRidesCount,
-            publicProfileDiscreet: privacy.publicProfileDiscreet,
-            hasAvatar,
-            showAvatarPublicly: privacy.showAvatarPublicly,
-            publicAvatarUrl:
-              hasAvatar && privacy.showAvatarPublicly
-                ? `/api/public/drivers/${encodeURIComponent(srv.driverId)}/avatar`
-                : undefined,
-            approvedRecommendationsCount: recSummary.count,
-            approvedRatingAvg: recSummary.avgRating,
-            compliance: discovered.metadata?.compliance,
-            defaultPaymentMode: srv.policy.defaultPaymentMode,
-            cancellationPolicy: srv.policy.cancellationPolicy,
-            cancellationPolicySummary: formatCancellationPolicySummary(
-              srv.policy.cancellationPolicy,
-              srv.policy.defaultPaymentMode,
-            ),
-            agentCardUrl: `${pubBase}/a2a/${encodeURIComponent(srv.driverId)}/.well-known/agent-card.json`,
-          };
-        }),
-      );
+      // Read in-process driver state directly (eliminates N parallel HTTP loopbacks & 2N Ed25519 ops DoS amplification!)
+      const list = matchingServers.map((srv) => {
+        const publicSlug = auth.getPublicSlug(srv.driverId);
+        const privacy = auth.getDriverProfilePrivacy(srv.driverId);
+        const hasAvatar = avatarStore.hasAvatar(srv.driverId);
+        const completedRidesCount = srv.ledger.countCompletedRides?.(srv.driverId) ?? 0;
+        const recSummary = recommendations.listApprovedForDriver(srv.driverId);
+        const pubId = agentIdentities.getPublicIdentity(srv.driverId);
+        const rawPrimaryRole = srv.policy.primaryRole ?? "mobility.passenger.private";
+        const rawServiceRoles =
+          srv.policy.serviceRoles && srv.policy.serviceRoles.length > 0
+            ? srv.policy.serviceRoles
+            : [rawPrimaryRole];
+        const serviceRoles = rawServiceRoles.filter((r) => isRoleEnabled(r, enabledRoles));
+        const primaryRole = isRoleEnabled(rawPrimaryRole, enabledRoles)
+          ? rawPrimaryRole
+          : (serviceRoles[0] ?? rawPrimaryRole);
+        const jobTitle = srv.policy.jobTitle?.trim() || resolveDefaultJobTitle(primaryRole);
+        const resolvedDid = pubId?.agentDid ?? srv.agentDid;
+        const activeAttestations = agentIdentities.listActiveAttestationJws(srv.driverId, nowMs);
+        const cardSignatureVerified = Boolean(resolvedDid);
+        return {
+          driverId: srv.driverId,
+          agentDid: resolvedDid,
+          agentDidShort: resolvedDid ? formatShortDid(resolvedDid) : undefined,
+          keyThumbprint: pubId?.keyThumbprint,
+          publicKeyJwk: pubId?.publicKeyJwk,
+          primaryRole,
+          serviceRoles,
+          jobTitle,
+          capabilities: srv.policy.capabilities ?? {},
+          attestationsCount: activeAttestations.length,
+          cardSignatureVerified,
+          publicSlug,
+          publicBookingUrl: `${pubBase}/book/${encodeURIComponent(publicSlug || srv.driverId)}`,
+          displayName: srv.policy.displayName,
+          vehicleClass: srv.policy.vehicleClass,
+          serviceArea: srv.policy.serviceArea,
+          supportsHandoff: Boolean(srv.policy.handoff?.enabled),
+          trustedPeersCount: srv.policy.trustedPeers.length,
+          completedRidesCount,
+          publicProfileDiscreet: privacy.publicProfileDiscreet,
+          hasAvatar,
+          showAvatarPublicly: privacy.showAvatarPublicly,
+          publicAvatarUrl:
+            hasAvatar && privacy.showAvatarPublicly
+              ? `/api/public/drivers/${encodeURIComponent(srv.driverId)}/avatar`
+              : undefined,
+          approvedRecommendationsCount: recSummary.count,
+          approvedRatingAvg: recSummary.avgRating,
+          compliance: srv.policy.compliance,
+          defaultPaymentMode: srv.policy.defaultPaymentMode,
+          cancellationPolicy: srv.policy.cancellationPolicy,
+          cancellationPolicySummary: formatCancellationPolicySummary(
+            srv.policy.cancellationPolicy,
+            srv.policy.defaultPaymentMode,
+          ),
+          agentCardUrl: `${pubBase}/a2a/${encodeURIComponent(srv.driverId)}/.well-known/agent-card.json`,
+        };
+      });
       res.json({
         mode,
         drivers: list,

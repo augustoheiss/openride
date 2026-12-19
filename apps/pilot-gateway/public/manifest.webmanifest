@@ -1,7 +1,7 @@
 {
-  "name": "OpenRide — Motoristas Particulares 0% Taxa",
+  "name": "OpenRide — Rede A2A Multi-Serviço 0% Taxa",
   "short_name": "OpenRide",
-  "description": "Agende corridas particulares direto com motoristas verificados (CNH + EAR e CRLV-e), com Pix direto e 0% de taxa de plataforma.",
+  "description": "Protocolo aberto A2A para corridas particulares, guincho, entregas, fretes e carona solidária direto com prestadores verificados — Pix direto e 0% de taxa.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

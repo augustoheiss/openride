@@ -8,6 +8,7 @@ services:
     environment:
       OPENRIDE_MODE: "real"
       OPENRIDE_REQUIRE_KYC: "true"
+      OPENRIDE_ENABLED_ROLES: "${OPENRIDE_ENABLED_ROLES:-}"
       OPENRIDE_HOST: "0.0.0.0"
       OPENRIDE_TRUST_PROXY: "1"
       OPENRIDE_PILOT_PORT: "4100"
@@ -132,7 +133,7 @@ services:
       OPENRIDE_EMAIL_SMTP_PASS: "${OPENRIDE_EMAIL_SMTP_PASS:-}"
     volumes:
       - openride_data:/app/data
-    mem_limit: 256m
+    mem_limit: 512m
     logging:
       driver: json-file
       options:

@@ -114,7 +114,7 @@ async function loadQueue() {
             <div>
               <label for="cat-${safeId}">Categoria CNH</label>
               <select id="cat-${safeId}">
-                ${["B", "C", "D", "E", "AB", "AC", "AD", "AE"]
+                ${["A", "B", "C", "D", "E", "AB", "AC", "AD", "AE"]
                   .map((c) => `<option value="${c}" ${v.cnhCategory === c ? "selected" : ""}>Categoria ${c}</option>`)
                   .join("")}
               </select>

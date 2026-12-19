@@ -459,15 +459,34 @@
         activeStepIdx = (activeStepIdx + 1) % sc.steps.length;
         renderPlayer();
       }
+      if (!document.hidden) {
+        rafId = window.requestAnimationFrame(tickAnimationLoop);
+      } else {
+        rafId = null;
+      }
     } else {
       const fillEl = document.getElementById("orActiveDotFill");
       if (fillEl) fillEl.style.width = "100%";
+      rafId = null;
     }
+  }
 
-    rafId = window.requestAnimationFrame(tickAnimationLoop);
+  function prefersReducedMotion() {
+    return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+
+  function stopLoopFrame() {
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId);
+      rafId = null;
+    }
   }
 
   function ensureLoopRunning() {
+    if (!isPlaying || document.hidden || prefersReducedMotion()) {
+      stopLoopFrame();
+      return;
+    }
     if (rafId === null) {
       rafId = window.requestAnimationFrame(tickAnimationLoop);
     }
@@ -475,6 +494,7 @@
 
   function stopAutoPlay() {
     isPlaying = false;
+    stopLoopFrame();
     const playBtn = document.getElementById("playerPlayBtn");
     if (playBtn) playBtn.textContent = "▶ Reproduzir Animação";
     const sc = SCENARIOS[activeScenarioKey] || SCENARIOS.handoff;
@@ -602,28 +622,57 @@
       void runLabEndpoint("/.well-known/openride-issuer.json");
     });
 
+    document.getElementById("labRunRevocationsBtn")?.addEventListener("click", () => {
+      void runLabEndpoint("/.well-known/openride-revocations.json");
+    });
+
     document.getElementById("labRunRolesBtn")?.addEventListener("click", () => {
       void runLabEndpoint("/api/public/roles");
     });
 
-    document.getElementById("labCopyCurlBtn")?.addEventListener("click", async () => {
-      if (!lastLabCurl) return;
-      try {
-        await navigator.clipboard.writeText(lastLabCurl);
-        if (window.openrideToast) window.openrideToast("Comando curl copiado!", "success");
-      } catch {
-        // ignore
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        stopLoopFrame();
+      } else if (isPlaying) {
+        sceneStartedAtMs = performance.now();
+        ensureLoopRunning();
       }
     });
 
-    document.getElementById("copySdkSnippetBtn")?.addEventListener("click", async () => {
-      const text = document.getElementById("sdkSnippetPre")?.textContent || "";
+    async function copySafe(text, toastMsg) {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        try {
+          await navigator.clipboard.writeText(text);
+          if (window.openrideToast) window.openrideToast(toastMsg, "success");
+          return;
+        } catch {
+          // fallback below
+        }
+      }
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.select();
       try {
-        await navigator.clipboard.writeText(text);
-        if (window.openrideToast) window.openrideToast("Snippet TypeScript/JS copiado!", "success");
+        if (document.execCommand("copy") && window.openrideToast) {
+          window.openrideToast(toastMsg, "success");
+        }
       } catch {
         // ignore
       }
+      document.body.removeChild(ta);
+    }
+
+    document.getElementById("labCopyCurlBtn")?.addEventListener("click", () => {
+      if (lastLabCurl) void copySafe(lastLabCurl, "Comando curl copiado!");
+    });
+
+    document.getElementById("copySdkSnippetBtn")?.addEventListener("click", () => {
+      const text = document.getElementById("sdkSnippetPre")?.textContent || "";
+      if (text) void copySafe(text, "Snippet TypeScript/JS copiado!");
     });
 
     // Auto-load real live /api/public/roles snapshot on page open!

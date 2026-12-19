@@ -2,7 +2,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
-import { assertSafeAgentUrl } from "@openride/protocol";
+import {
+  assertSafeAgentUrlWithDns,
+  createPinnedSafeFetch,
+} from "@openride/protocol";
 import {
   createEmailAlertNotifierFromEnv,
   formatBackupFailureAlertEmail,
@@ -184,7 +187,10 @@ export function decryptBackupBundle(
   decipher.setAuthTag(authTag);
 
   const compressed = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-  const jsonStr = zlib.gunzipSync(compressed).toString("utf-8");
+  // Cap gunzip expansion (256 MiB) to mitigate zip-bomb DoS on restore
+  const jsonStr = zlib
+    .gunzipSync(compressed, { maxOutputLength: 256 * 1024 * 1024 })
+    .toString("utf-8");
   const parsed = JSON.parse(jsonStr) as {
     format?: string;
     createdAtIso?: string;
@@ -195,12 +201,33 @@ export function decryptBackupBundle(
     throw new Error("Invalid OpenRide backup bundle: unexpected manifest schema.");
   }
 
+  const files: DecryptedBackupFile[] = [];
+  for (const f of parsed.files) {
+    const rel = String(f.relativePath ?? "").trim();
+    if (
+      !rel ||
+      rel.startsWith("/") ||
+      rel.startsWith("\\") ||
+      /^[A-Za-z]:/.test(rel) ||
+      rel.includes("\\") ||
+      rel.includes("\0") ||
+      /[\x00-\x1f\x7f]/.test(rel)
+    ) {
+      throw new Error(`Invalid backup entry path (unsafe/absolute): '${rel}'`);
+    }
+    const segments = rel.split("/");
+    if (segments.some((seg) => seg === "" || seg === "." || seg === "..")) {
+      throw new Error(`Invalid backup entry path (path traversal blocked): '${rel}'`);
+    }
+    files.push({
+      relativePath: rel,
+      content: Buffer.from(f.dataBase64, "base64"),
+    });
+  }
+
   return {
     createdAtIso: String(parsed.createdAtIso ?? ""),
-    files: parsed.files.map((f) => ({
-      relativePath: String(f.relativePath),
-      content: Buffer.from(f.dataBase64, "base64"),
-    })),
+    files,
   };
 }
 
@@ -215,7 +242,18 @@ function hmacSha256(key: Buffer | string, data: string): Buffer {
 function encodeS3Path(rawPath: string): string {
   return rawPath
     .split("/")
-    .map((seg) => encodeURIComponent(seg).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`))
+    .map((seg) => {
+      let decoded = seg;
+      try {
+        decoded = decodeURIComponent(seg);
+      } catch {
+        // Keep raw segment if not valid percent-encoding
+      }
+      return encodeURIComponent(decoded).replace(
+        /[!'()*]/g,
+        (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+      );
+    })
     .join("/");
 }
 
@@ -293,8 +331,9 @@ export async function uploadEncryptedSnapshotToS3(input: {
   fetchImpl?: typeof fetch;
 }): Promise<OffsiteUploadResult> {
   const now = input.now ?? new Date();
-  const baseEndpoint = assertSafeAgentUrl(input.config.endpoint, {
-    allowLoopback: input.config.allowLoopback ?? false,
+  const allowLoopback = input.config.allowLoopback ?? false;
+  const baseEndpoint = await assertSafeAgentUrlWithDns(input.config.endpoint, {
+    allowLoopback,
   });
   const bucket = input.config.bucket.trim().replace(/^\/+|\/+$/g, "");
   if (!bucket || !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) {
@@ -323,7 +362,13 @@ export async function uploadEncryptedSnapshotToS3(input: {
     now,
   });
 
-  const doFetch = input.fetchImpl ?? fetch;
+  const doFetch =
+    input.fetchImpl ??
+    createPinnedSafeFetch({
+      allowLoopback,
+      timeoutMs: 60_000,
+      requiredOrigin: targetUrl.origin,
+    });
   const res = await doFetch(targetUrl.toString(), {
     method: "PUT",
     headers,
@@ -437,10 +482,17 @@ export async function notifyBackupFailure(input: {
   if (rawWebhook) {
     result.webhookAttempted = true;
     try {
-      const safeWebhook = assertSafeAgentUrl(rawWebhook, {
-        allowLoopback: input.allowLoopbackWebhook ?? false,
+      const allowLoopbackWebhook = input.allowLoopbackWebhook ?? false;
+      const safeWebhook = await assertSafeAgentUrlWithDns(rawWebhook, {
+        allowLoopback: allowLoopbackWebhook,
       });
-      const doFetch = input.fetchImpl ?? fetch;
+      const doFetch =
+        input.fetchImpl ??
+        createPinnedSafeFetch({
+          allowLoopback: allowLoopbackWebhook,
+          timeoutMs: 8_000,
+          requiredOrigin: safeWebhook.origin,
+        });
       const whRes = await doFetch(safeWebhook.toString(), {
         method: "POST",
         headers: { "Content-Type": "application/json" },

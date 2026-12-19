@@ -8,6 +8,7 @@ import {
   type CarpoolWaypoint,
 } from "@openride/protocol";
 import { computeCorridorH3Cells, computePointH3Disk } from "@openride/directory";
+import { formatSaoPauloDateYmd } from "./gateway-helpers.js";
 
 export type CarpoolRouteStatus = "OPEN" | "FULL" | "CANCELLED" | "COMPLETED";
 
@@ -279,7 +280,8 @@ export class SqliteCarpoolStore {
     }
 
     const departureIso = new Date(input.departureAtIso).toISOString();
-    const departureDay = departureIso.slice(0, 10);
+    // Use Brazil civil timezone (America/Sao_Paulo) so the 2 routes/day legal cap cannot be bypassed after 21:00 BRT
+    const departureDay = formatSaoPauloDateYmd(departureIso);
     const corridorH3 = computeCorridorH3Cells(
       input.waypoints.map((w) => ({ lat: w.lat, lng: w.lng })),
     );
@@ -368,14 +370,26 @@ export class SqliteCarpoolStore {
   }
 
   cancelRoute(routeId: string, driverId: string, nowIso: string = new Date().toISOString()): boolean {
-    const res = this.db
-      .prepare(
-        `UPDATE carpool_routes
-         SET status = 'CANCELLED', updated_at_iso = ?
-         WHERE route_id = ? AND driver_id = ? AND status IN ('OPEN', 'FULL')`,
-      )
-      .run(nowIso, routeId, driverId);
-    return Number(res.changes ?? 0) > 0;
+    return this.withImmediateTx<boolean>(() => {
+      const res = this.db
+        .prepare(
+          `UPDATE carpool_routes
+           SET status = 'CANCELLED', updated_at_iso = ?
+           WHERE route_id = ? AND driver_id = ? AND status IN ('OPEN', 'FULL')`,
+        )
+        .run(nowIso, routeId, driverId);
+      const changed = Number(res.changes ?? 0) > 0;
+      if (changed) {
+        this.db
+          .prepare(
+            `UPDATE carpool_seat_bookings
+             SET status = 'CANCELLED'
+             WHERE route_id = ? AND driver_id = ? AND status = 'CONFIRMED'`,
+          )
+          .run(routeId, driverId);
+      }
+      return changed;
+    });
   }
 
   searchRoutes(filter: SearchCarpoolRoutesFilter = {}): CarpoolRouteRecord[] {
@@ -436,9 +450,20 @@ export class SqliteCarpoolStore {
 
     return this.withImmediateTx<ReserveCarpoolSeatsResult>(() => {
       const existing = this.db
-        .prepare(`SELECT * FROM carpool_seat_bookings WHERE route_id = ? AND idempotency_key = ?`)
+        .prepare(
+          `SELECT * FROM carpool_seat_bookings
+           WHERE route_id = ? AND idempotency_key = ?`,
+        )
         .get(input.routeId, input.idempotencyKey) as unknown as RawBookingRow | undefined;
       if (existing) {
+        // Prevent cross-account booking leakage when an attacker guesses another passenger's idempotencyKey
+        if (existing.passenger_id !== input.passengerId) {
+          return {
+            ok: false,
+            code: "INVALID_WAYPOINT",
+            reason: "Chave de idempotência já utilizada por outro passageiro. Gere uma nova chave.",
+          };
+        }
         const routeRow = this.db
           .prepare(`SELECT * FROM carpool_routes WHERE route_id = ?`)
           .get(input.routeId) as unknown as RawRouteRow;
@@ -466,6 +491,13 @@ export class SqliteCarpoolStore {
             route.status === "FULL"
               ? "Todas as vagas desta carona já foram preenchidas."
               : `Esta carona não está mais aberta (${route.status}).`,
+        };
+      }
+      if (Date.parse(route.departureAtIso) <= Date.parse(nowIso)) {
+        return {
+          ok: false,
+          code: "ROUTE_CLOSED",
+          reason: "Esta carona já atingiu o horário de saída e não aceita novas reservas.",
         };
       }
 
@@ -549,11 +581,63 @@ export class SqliteCarpoolStore {
     });
   }
 
-  /** LGPD Art. 18 cleanup: cancel active routes and purge driver personal carpool listings */
+  listByPassenger(passengerId: string): CarpoolSeatBookingRecord[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT * FROM carpool_seat_bookings WHERE passenger_id = ? ORDER BY created_at_iso DESC LIMIT 200`,
+        )
+        .all(passengerId) as unknown as RawBookingRow[]
+    ).map(rowToBooking);
+  }
+
+  /** LGPD Art. 18 cleanup: purge passenger's personal carpool seat bookings & restore open seats on future routes */
+  purgePassengerBookings(passengerId: string, nowIso: string = new Date().toISOString()): number {
+    return this.withImmediateTx<number>(() => {
+      const activeBookings = this.db
+        .prepare(
+          `SELECT b.route_id, b.seats_reserved, r.status, r.departure_at_iso, r.seats_total
+           FROM carpool_seat_bookings b
+           JOIN carpool_routes r ON r.route_id = b.route_id
+           WHERE b.passenger_id = ? AND b.status = 'CONFIRMED'`,
+        )
+        .all(passengerId) as Array<{
+        route_id: string;
+        seats_reserved: number;
+        status: string;
+        departure_at_iso: string;
+        seats_total: number;
+      }>;
+      for (const bk of activeBookings) {
+        if ((bk.status === "OPEN" || bk.status === "FULL") && Date.parse(bk.departure_at_iso) > Date.parse(nowIso)) {
+          this.db
+            .prepare(
+              `UPDATE carpool_routes
+               SET seats_available = MIN(seats_total, seats_available + ?),
+                   status = 'OPEN',
+                   updated_at_iso = ?
+               WHERE route_id = ?`,
+            )
+            .run(bk.seats_reserved, nowIso, bk.route_id);
+        }
+      }
+      const res = this.db
+        .prepare(`DELETE FROM carpool_seat_bookings WHERE passenger_id = ?`)
+        .run(passengerId);
+      return Number(res.changes ?? 0);
+    });
+  }
+
+  /** LGPD Art. 18 cleanup: cancel active routes and purge BOTH carpool_routes AND carpool_seat_bookings for the driver */
   purgeDriverRoutes(driverId: string): number {
-    const res = this.db
-      .prepare(`DELETE FROM carpool_routes WHERE driver_id = ?`)
-      .run(driverId);
-    return Number(res.changes ?? 0);
+    return this.withImmediateTx<number>(() => {
+      const bkRes = this.db
+        .prepare(`DELETE FROM carpool_seat_bookings WHERE driver_id = ?`)
+        .run(driverId);
+      const rtRes = this.db
+        .prepare(`DELETE FROM carpool_routes WHERE driver_id = ?`)
+        .run(driverId);
+      return Number(rtRes.changes ?? 0) + Number(bkRes.changes ?? 0);
+    });
   }
 }

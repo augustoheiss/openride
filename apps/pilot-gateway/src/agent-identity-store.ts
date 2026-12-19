@@ -12,10 +12,13 @@ import {
   type ServiceRole,
 } from "@openride/protocol";
 
-const KEY_ENC_PREFIX = "enc:v1:";
-const KEY_ENC_AAD = Buffer.from("openride:agent-identity:v1", "utf8");
+const KEY_ENC_PREFIX_V1 = "enc:v1:";
+const KEY_ENC_PREFIX_V2 = "enc:v2:";
+const KEY_ENC_AAD_V1 = Buffer.from("openride:agent-identity:v1", "utf8");
+const KEY_HKDF_SALT_V2 = Buffer.from("openride:agent-identity-hkdf-salt:v2", "utf8");
+const MAX_CACHED_AGENT_IDENTITIES = 500;
 
-function deriveIdentityAesKey(secret: string): Buffer {
+function deriveIdentityAesKeyV1(secret: string): Buffer {
   return Buffer.from(
     crypto.hkdfSync(
       "sha256",
@@ -27,34 +30,64 @@ function deriveIdentityAesKey(secret: string): Buffer {
   );
 }
 
-function encryptPrivateJwk(privateKeyJwk: JWK, key: Buffer): string {
+function deriveIdentityAesKeyV2(secret: string): Buffer {
+  return Buffer.from(
+    crypto.hkdfSync(
+      "sha256",
+      Buffer.from(secret, "utf8"),
+      KEY_HKDF_SALT_V2,
+      "openride:agent-identity-at-rest:v2",
+      32,
+    ),
+  );
+}
+
+function buildScopeAadV2(scopeId: string): Buffer {
+  return Buffer.from(`openride:agent-identity:v2:${scopeId}`, "utf8");
+}
+
+function encryptPrivateJwk(privateKeyJwk: JWK, keyV2: Buffer, scopeId: string): string {
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
-  cipher.setAAD(KEY_ENC_AAD);
+  const cipher = crypto.createCipheriv("aes-256-gcm", keyV2, iv);
+  cipher.setAAD(buildScopeAadV2(scopeId));
   const ciphertext = Buffer.concat([
     cipher.update(JSON.stringify(privateKeyJwk), "utf8"),
     cipher.final(),
   ]);
   const tag = cipher.getAuthTag();
-  return `${KEY_ENC_PREFIX}${iv.toString("hex")}:${tag.toString("hex")}:${ciphertext.toString("hex")}`;
+  return `${KEY_ENC_PREFIX_V2}${iv.toString("hex")}:${tag.toString("hex")}:${ciphertext.toString("hex")}`;
 }
 
-function decryptPrivateJwk(stored: string, key: Buffer): JWK {
-  if (!stored.startsWith(KEY_ENC_PREFIX)) {
-    return JSON.parse(stored) as JWK;
+function decryptPrivateJwk(stored: string, keyV2: Buffer, keyV1: Buffer, scopeId: string): JWK {
+  if (stored.startsWith(KEY_ENC_PREFIX_V2)) {
+    const parts = stored.slice(KEY_ENC_PREFIX_V2.length).split(":");
+    if (parts.length !== 3) {
+      throw new Error("Malformed encrypted Ed25519 private key (v2)");
+    }
+    const iv = Buffer.from(parts[0]!, "hex");
+    const tag = Buffer.from(parts[1]!, "hex");
+    const ciphertext = Buffer.from(parts[2]!, "hex");
+    const decipher = crypto.createDecipheriv("aes-256-gcm", keyV2, iv);
+    decipher.setAAD(buildScopeAadV2(scopeId));
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+    return JSON.parse(plain) as JWK;
   }
-  const parts = stored.slice(KEY_ENC_PREFIX.length).split(":");
-  if (parts.length !== 3) {
-    throw new Error("Malformed encrypted Ed25519 private key");
+  if (stored.startsWith(KEY_ENC_PREFIX_V1)) {
+    const parts = stored.slice(KEY_ENC_PREFIX_V1.length).split(":");
+    if (parts.length !== 3) {
+      throw new Error("Malformed encrypted Ed25519 private key");
+    }
+    const iv = Buffer.from(parts[0]!, "hex");
+    const tag = Buffer.from(parts[1]!, "hex");
+    const ciphertext = Buffer.from(parts[2]!, "hex");
+    const decipher = crypto.createDecipheriv("aes-256-gcm", keyV1, iv);
+    decipher.setAAD(KEY_ENC_AAD_V1);
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+    return JSON.parse(plain) as JWK;
   }
-  const iv = Buffer.from(parts[0]!, "hex");
-  const tag = Buffer.from(parts[1]!, "hex");
-  const ciphertext = Buffer.from(parts[2]!, "hex");
-  const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
-  decipher.setAAD(KEY_ENC_AAD);
-  decipher.setAuthTag(tag);
-  const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
-  return JSON.parse(plain) as JWK;
+  return JSON.parse(stored) as JWK;
 }
 
 export interface StoredIssuerIdentity {
@@ -100,10 +133,12 @@ export interface RevocationEntry {
  */
 export class AgentIdentityStore {
   private readonly db: DatabaseSync;
-  private readonly aesKey: Buffer;
+  private readonly aesKeyV1: Buffer;
+  private readonly aesKeyV2: Buffer;
   private readonly issuerDisplayName: string;
   private cachedIssuer: StoredIssuerIdentity | null = null;
   private readonly cachedAgentIdentities = new Map<string, AgentIdentityKeyPair>();
+  private readonly inFlightAgentIdentityCreates = new Map<string, Promise<AgentIdentityKeyPair>>();
 
   constructor(
     dbFilePath: string,
@@ -113,7 +148,8 @@ export class AgentIdentityStore {
     if (dbFilePath !== ":memory:") {
       fs.mkdirSync(path.dirname(dbFilePath), { recursive: true });
     }
-    this.aesKey = deriveIdentityAesKey(encryptionSecret);
+    this.aesKeyV1 = deriveIdentityAesKeyV1(encryptionSecret);
+    this.aesKeyV2 = deriveIdentityAesKeyV2(encryptionSecret);
     this.issuerDisplayName = issuerDisplayName.trim().slice(0, 80) || "OpenRide Pilot Verifier";
     this.db = new DatabaseSync(dbFilePath);
     if (dbFilePath !== ":memory:") {
@@ -192,7 +228,7 @@ export class AgentIdentityStore {
         displayName: this.issuerDisplayName,
         keyThumbprint: row.key_thumbprint,
         publicKeyJwk: JSON.parse(row.public_key_jwk_json) as Ed25519PublicKeyJwk,
-        privateKeyJwk: decryptPrivateJwk(row.private_key_jwk_enc, this.aesKey),
+        privateKeyJwk: decryptPrivateJwk(row.private_key_jwk_enc, this.aesKeyV2, this.aesKeyV1, "issuer:primary"),
         createdAtIso: row.created_at_iso,
       };
       this.cachedIssuer = identity;
@@ -201,7 +237,7 @@ export class AgentIdentityStore {
 
     const generated = await generateAgentIdentityKeyPair();
     const createdAtIso = new Date().toISOString();
-    const encPriv = encryptPrivateJwk(generated.privateKeyJwk, this.aesKey);
+    const encPriv = encryptPrivateJwk(generated.privateKeyJwk, this.aesKeyV2, "issuer:primary");
     this.db
       .prepare(
         `INSERT INTO gateway_issuer_keys (
@@ -245,51 +281,100 @@ export class AgentIdentityStore {
     };
   }
 
+  private cacheAgentIdentityLru(driverId: string, identity: AgentIdentityKeyPair): void {
+    this.cachedAgentIdentities.delete(driverId);
+    this.cachedAgentIdentities.set(driverId, identity);
+    while (this.cachedAgentIdentities.size > MAX_CACHED_AGENT_IDENTITIES) {
+      const oldestKey = this.cachedAgentIdentities.keys().next().value;
+      if (!oldestKey) break;
+      this.cachedAgentIdentities.delete(oldestKey);
+    }
+  }
+
   async getOrCreateAgentIdentity(driverId: string): Promise<AgentIdentityKeyPair> {
     const cached = this.cachedAgentIdentities.get(driverId);
-    if (cached) return cached;
-
-    const row = this.db
-      .prepare(`SELECT * FROM agent_identities WHERE driver_id = ?`)
-      .get(driverId) as
-      | {
-          agent_did: string;
-          key_thumbprint: string;
-          public_key_jwk_json: string;
-          private_key_jwk_enc: string;
-        }
-      | undefined;
-
-    if (row) {
-      const identity: AgentIdentityKeyPair = {
-        agentDid: row.agent_did,
-        keyThumbprint: row.key_thumbprint,
-        publicKeyJwk: JSON.parse(row.public_key_jwk_json) as Ed25519PublicKeyJwk,
-        privateKeyJwk: decryptPrivateJwk(row.private_key_jwk_enc, this.aesKey),
-      };
-      this.cachedAgentIdentities.set(driverId, identity);
-      return identity;
+    if (cached) {
+      this.cacheAgentIdentityLru(driverId, cached);
+      return cached;
     }
+    const pending = this.inFlightAgentIdentityCreates.get(driverId);
+    if (pending) return pending;
 
-    const generated = await generateAgentIdentityKeyPair();
-    const createdAtIso = new Date().toISOString();
-    const encPriv = encryptPrivateJwk(generated.privateKeyJwk, this.aesKey);
-    this.db
-      .prepare(
-        `INSERT INTO agent_identities (
-          driver_id, agent_did, key_thumbprint, public_key_jwk_json, private_key_jwk_enc, created_at_iso
-        ) VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        driverId,
-        generated.agentDid,
-        generated.keyThumbprint,
-        JSON.stringify(generated.publicKeyJwk),
-        encPriv,
-        createdAtIso,
-      );
-    this.cachedAgentIdentities.set(driverId, generated);
-    return generated;
+    const task = (async (): Promise<AgentIdentityKeyPair> => {
+      const row = this.db
+        .prepare(`SELECT * FROM agent_identities WHERE driver_id = ?`)
+        .get(driverId) as
+        | {
+            agent_did: string;
+            key_thumbprint: string;
+            public_key_jwk_json: string;
+            private_key_jwk_enc: string;
+          }
+        | undefined;
+
+      if (row) {
+        const identity: AgentIdentityKeyPair = {
+          agentDid: row.agent_did,
+          keyThumbprint: row.key_thumbprint,
+          publicKeyJwk: JSON.parse(row.public_key_jwk_json) as Ed25519PublicKeyJwk,
+          privateKeyJwk: decryptPrivateJwk(
+            row.private_key_jwk_enc,
+            this.aesKeyV2,
+            this.aesKeyV1,
+            `driver:${driverId}`,
+          ),
+        };
+        this.cacheAgentIdentityLru(driverId, identity);
+        return identity;
+      }
+
+      const generated = await generateAgentIdentityKeyPair();
+      const createdAtIso = new Date().toISOString();
+      const encPriv = encryptPrivateJwk(generated.privateKeyJwk, this.aesKeyV2, `driver:${driverId}`);
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO agent_identities (
+            driver_id, agent_did, key_thumbprint, public_key_jwk_json, private_key_jwk_enc, created_at_iso
+          ) VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          driverId,
+          generated.agentDid,
+          generated.keyThumbprint,
+          JSON.stringify(generated.publicKeyJwk),
+          encPriv,
+          createdAtIso,
+        );
+      // Re-read to ensure concurrent callers converge on the exact persisted keypair
+      const persisted = this.db
+        .prepare(`SELECT * FROM agent_identities WHERE driver_id = ?`)
+        .get(driverId) as {
+        agent_did: string;
+        key_thumbprint: string;
+        public_key_jwk_json: string;
+        private_key_jwk_enc: string;
+      };
+      const finalIdentity: AgentIdentityKeyPair = {
+        agentDid: persisted.agent_did,
+        keyThumbprint: persisted.key_thumbprint,
+        publicKeyJwk: JSON.parse(persisted.public_key_jwk_json) as Ed25519PublicKeyJwk,
+        privateKeyJwk: decryptPrivateJwk(
+          persisted.private_key_jwk_enc,
+          this.aesKeyV2,
+          this.aesKeyV1,
+          `driver:${driverId}`,
+        ),
+      };
+      this.cacheAgentIdentityLru(driverId, finalIdentity);
+      return finalIdentity;
+    })();
+
+    this.inFlightAgentIdentityCreates.set(driverId, task);
+    try {
+      return await task;
+    } finally {
+      this.inFlightAgentIdentityCreates.delete(driverId);
+    }
   }
 
   getPublicIdentity(driverId: string): StoredAgentPublicIdentity | null {
@@ -437,10 +522,50 @@ export class AgentIdentityStore {
     }));
   }
 
-  /** LGPD Art. 18 erasure: revokes active attestations and purges Ed25519 private key from disk */
+  listActiveAttestationsSummary(
+    driverId: string,
+    nowMs: number = Date.now(),
+  ): Array<{
+    attestationId: string;
+    serviceRole: string;
+    issuedAtIso: string;
+    expiresAtIso: string;
+  }> {
+    const nowIso = new Date(nowMs).toISOString();
+    const rows = this.db
+      .prepare(
+        `SELECT attestation_id, service_role, issued_at_iso, expires_at_iso
+         FROM agent_attestations
+         WHERE driver_id = ? AND revoked_at_iso IS NULL AND expires_at_iso > ?
+         ORDER BY issued_at_iso DESC`,
+      )
+      .all(driverId, nowIso) as Array<{
+      attestation_id: string;
+      service_role: string;
+      issued_at_iso: string;
+      expires_at_iso: string;
+    }>;
+    return rows.map((r) => ({
+      attestationId: r.attestation_id,
+      serviceRole: r.service_role,
+      issuedAtIso: r.issued_at_iso,
+      expiresAtIso: r.expires_at_iso,
+    }));
+  }
+
+  /** LGPD Art. 18 erasure: revokes active attestations, anonymizes driver/DID links on revocation rows, and purges Ed25519 private key from disk */
   deleteAgentIdentity(driverId: string, nowIso: string = new Date().toISOString()): number {
     this.cachedAgentIdentities.delete(driverId);
     const revoked = this.revokeDriverAttestations(driverId, "account_deleted_lgpd", nowIso);
+    const anonOwner = `deleted:${crypto.createHash("sha256").update(`erasure:${driverId}`).digest("hex").slice(0, 16)}`;
+    // Retain only zero-PII attestation_id + revoked_at_iso for the public revocation list; scrub driver_id, subject_did & jws
+    this.db
+      .prepare(
+        `UPDATE agent_attestations
+         SET driver_id = ?, subject_did = 'did:key:zDeleted', jws = ''
+         WHERE driver_id = ?`,
+      )
+      .run(anonOwner, driverId);
     this.db.prepare(`DELETE FROM agent_identities WHERE driver_id = ?`).run(driverId);
     return revoked;
   }

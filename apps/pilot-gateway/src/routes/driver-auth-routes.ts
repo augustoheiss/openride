@@ -16,9 +16,10 @@ import {
 import {
   DriverPolicySchema,
   TowTruckCapabilitiesSchema,
+  aggregateRoleCompliance,
   assertNoPiiInAgentCardMetadata,
   generatePixBrCode,
-  getRoleComplianceRule,
+  isRoleEnabled,
   resolveDefaultJobTitle,
 } from "@openride/protocol";
 import { sanitizeVehicleFeatures } from "../vehicle-catalog.js";
@@ -45,6 +46,7 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
     dataDir,
     dispatchPendingOpenRidesForDriver,
     emailAlertNotifier,
+    enabledRoles,
     forgotIpRateLimiter,
     forgotPasswordRateLimiter,
     getDriverSession,
@@ -95,8 +97,16 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
           input.serviceRoles && input.serviceRoles.length > 0
             ? Array.from(new Set([primaryRole, ...input.serviceRoles]))
             : [primaryRole];
+        const disabledRole = serviceRoles.find((r) => !isRoleEnabled(r, enabledRoles));
+        if (disabledRole) {
+          return res.status(403).json({
+            code: "ROLE_DISABLED_BY_ROLLOUT",
+            role: disabledRole,
+            error: `O serviço '${resolveDefaultJobTitle(disabledRole)}' ainda não está habilitado nesta instância (OPENRIDE_ENABLED_ROLES).`,
+          });
+        }
         const jobTitle = input.jobTitle?.trim() || resolveDefaultJobTitle(primaryRole);
-        const roleRule = getRoleComplianceRule(primaryRole);
+        const aggregatedCompliance = aggregateRoleCompliance(serviceRoles);
 
         if (input.termsAccepted !== true) {
           return res.status(400).json({
@@ -105,7 +115,7 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
               "É obrigatório ler e aceitar os Termos de Uso e a Política de Privacidade (LGPD) para criar sua conta.",
           });
         }
-        if (roleRule.earRequired && input.hasEarDeclaration !== true) {
+        if (aggregatedCompliance.earRequired && input.hasEarDeclaration !== true) {
           return res.status(400).json({
             code: "EAR_DECLARATION_REQUIRED",
             error:
@@ -209,7 +219,7 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
           trustedPeers: [],
           handoff: { enabled: true, maxHops: 2, timeoutMs: 3000, maxFanOut: 3 },
           compliance: {
-            hasEarDeclaration: roleRule.earRequired ? input.hasEarDeclaration : false,
+            hasEarDeclaration: aggregatedCompliance.earRequired ? input.hasEarDeclaration : false,
             hasAppInsuranceDeclaration: input.hasAppInsuranceDeclaration,
             verificationLevel: "self_declared",
           },

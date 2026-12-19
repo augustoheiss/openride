@@ -1,4 +1,4 @@
-const CACHE_NAME = "openride-shell-v0.15.0";
+const CACHE_NAME = "openride-shell-v0.18.0";
 const SHELL_URLS = [
   "/meu-painel",
   "/central",
