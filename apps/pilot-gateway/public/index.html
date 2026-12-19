@@ -3,23 +3,23 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>OpenRide — Protocolo Aberto A2A para Mobilidade &amp; Serviços Locais (0% Taxa)</title>
+    <title>OpenRide — Corridas, Guincho, Caronas, Entregas e Fretes (0% Taxa)</title>
     <meta
       name="description"
-      content="Protocolo aberto A2A v1.0 + MCP (RFC-0002) com identidade pública Ed25519 (did:key) e 0% de comissão. Corridas particulares, guincho 24h, carona solidária, entregas e fretes direto no Pix."
+      content="Contrate motoristas particulares, guinchos 24h, caronas solidárias, entregas e fretes direto com quem trabalha — preço combinado antes de sair, pagamento no Pix e 0% de comissão."
     />
     <meta property="og:type" content="website" />
     <meta property="og:locale" content="pt_BR" />
     <meta property="og:site_name" content="OpenRide" />
-    <meta property="og:title" content="OpenRide — Protocolo Aberto A2A para Mobilidade &amp; Serviços (0% Taxa)" />
-    <meta property="og:description" content="Identidade pública Ed25519 (did:key), jobTitle verificável, Pix direto e zero monopólio de banco de dados. Corridas, guinchos, caronas, entregas e fretes." />
+    <meta property="og:title" content="OpenRide — Chame direto quem presta o serviço (0% Taxa)" />
+    <meta property="og:description" content="Motoristas particulares, guinchos 24h, caronas solidárias, entregas e fretes com Pix direto e 0% de comissão." />
     <meta property="og:image" content="https://openride.network/assets/og-image.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:url" content="https://openride.network/" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="OpenRide — Protocolo Aberto A2A (0% de Taxa)" />
-    <meta name="twitter:description" content="Qualquer serviço, identidade pública did:key, zero comissão e interoperabilidade A2A v1.0 + MCP." />
+    <meta name="twitter:title" content="OpenRide — Direto com quem trabalha (0% de Taxa)" />
+    <meta name="twitter:description" content="Corridas particulares, guincho, caronas, entregas e fretes com 0% de taxa e pagamento direto no Pix." />
     <meta name="twitter:image" content="https://openride.network/assets/og-image.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#070b14" />
@@ -40,15 +40,24 @@
       <div class="or-header-inner">
         <a href="/" class="or-brand" aria-label="OpenRide Página Inicial">
           <svg class="or-brand-logo" viewBox="0 0 64 64" aria-hidden="true">
-            <rect width="64" height="64" rx="16" fill="#0e1525" stroke="rgba(148,163,184,0.28)" stroke-width="2" />
-            <path d="M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z" fill="#070b14" stroke="#10b981" stroke-width="3.2" />
-            <path d="M23 39C23 28 41 36 41 25" fill="none" stroke="#38bdf8" stroke-width="3.2" stroke-linecap="round" />
-            <circle cx="23" cy="39" r="3.8" fill="#10b981" />
-            <circle cx="41" cy="25" r="3.8" fill="#f59e0b" />
+            <defs>
+              <linearGradient id="orHexG" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#10b981" />
+                <stop offset="100%" stop-color="#38bdf8" />
+              </linearGradient>
+            </defs>
+            <rect width="64" height="64" rx="16" fill="#070b14" stroke="rgba(148,163,184,0.28)" stroke-width="2" />
+            <polygon points="32,9 52,20.5 52,43.5 32,55 12,43.5 12,20.5" fill="none" stroke="url(#orHexG)" stroke-width="3.6" stroke-linejoin="round" />
+            <line x1="32" y1="22" x2="22" y2="40" stroke="url(#orHexG)" stroke-width="3.2" stroke-linecap="round" />
+            <line x1="32" y1="22" x2="42" y2="40" stroke="url(#orHexG)" stroke-width="3.2" stroke-linecap="round" />
+            <line x1="22" y1="40" x2="42" y2="40" stroke="url(#orHexG)" stroke-width="3.2" stroke-linecap="round" />
+            <circle cx="32" cy="22" r="4.8" fill="#070b14" stroke="#10b981" stroke-width="3" />
+            <circle cx="22" cy="40" r="4.8" fill="#070b14" stroke="#14b8a6" stroke-width="3" />
+            <circle cx="42" cy="40" r="4.8" fill="#070b14" stroke="#38bdf8" stroke-width="3" />
           </svg>
           <span class="or-brand-text">
             <span class="or-brand-name">OpenRide</span>
-            <span class="or-brand-sub">Protocolo A2A · Taxa 0%</span>
+            <span class="or-brand-sub">Direto no Pix · Taxa 0%</span>
           </span>
         </a>
 
@@ -57,9 +66,9 @@
             <a href="/" class="active" id="navHomeLink">Início</a>
             <a href="/book">Pedir Serviço</a>
             <a href="/map">Mapa Vivo</a>
-            <a href="/protocolo">Protocolo A2A</a>
-            <a href="/cadastro" class="highlight">Criar Agente</a>
+            <a href="/cadastro" class="highlight">Sou Prestador</a>
             <a href="/meu-painel">Meu Painel</a>
+            <a href="/protocolo">Para Devs</a>
             <a href="/apoiar" id="navSupportLink" class="hidden support-nav">♥ Apoiar</a>
           </nav>
 
@@ -87,19 +96,18 @@
           <div>
             <div class="pill" id="heroModePill">
               <span class="live-dot" aria-hidden="true"></span>
-              <span id="heroModeText">Protocolo OpenRide A2A v1.0 · Carregando rede ao vivo...</span>
+              <span id="heroModeText">Rede aberta · Carregando prestadores...</span>
             </div>
 
             <h1 class="or-hero-title" id="heroMainTitle">
-              Um protocolo aberto para qualquer serviço.
+              Chame direto quem presta o serviço.
               <span class="em-green">Taxa zero.</span>
-              Sem dono do banco de dados.
+              100% no Pix do profissional.
             </h1>
 
             <p class="or-hero-sub" id="heroMainSub">
-              Motoristas particulares, guinchos 24h, caronas solidárias, entregas e fretes com
-              <strong>identidade pública Ed25519 (<code>did:key</code>)</strong>, <strong>Pix direto</strong> e
-              <strong>interoperabilidade A2A v1.0 + MCP</strong> — descobríveis por humanos ou por qualquer outro app sem invadir o banco de dados de ninguém.
+              Motoristas particulares, guinchos 24h, caronas solidárias, entregas e fretes
+              <strong>sem intermediário comendo 30% a 40%</strong>. Você combina o valor antes de confirmar e paga direto no <strong>Pix do profissional verificado</strong>.
             </p>
 
             <div class="or-hero-widget">
@@ -141,17 +149,17 @@
                 </div>
                 <div class="or-hero-actions">
                   <button type="submit" class="green" id="heroSubmitBtn">Solicitar Corrida (0% Taxa) →</button>
-                  <a href="/protocolo" class="btn secondary">Aula do Protocolo A2A →</a>
+                  <a href="/cadastro" class="btn secondary">Sou Motorista / Prestador</a>
                 </div>
                 <div class="muted" style="margin-top:10px;font-size:0.8rem;" id="heroTrustFootnote">
-                  ✓ Sem comissão (R$ 0,00) · ✓ Identidade pública did:key assinada · ✓ Zero venda de dados (LGPD)
+                  ✓ Sem comissão (R$ 0,00) · ✓ Pague direto no Pix ao embarcar · ✓ Documentação conferida
                 </div>
               </form>
 
               <!-- Aba Prestador / Motorista (Calculadora real de economia vs 30%) -->
               <div id="heroDriverPane" class="hidden">
                 <p class="muted" style="margin:0 0 12px;font-size:0.86rem;">
-                  Crie <strong>1 única identidade pública A2A (<code>did:key</code>)</strong> e trabalhe como motorista, guincho, entregador, frete ou carona solidária — com seu próprio link de agendamentos, <strong>Pix direto</strong> e <strong>0% de comissão</strong>.
+                  Crie <strong>1 conta gratuita</strong> para trabalhar como motorista particular, guincho, entregador, frete ou carona — com seu <strong>link próprio para mandar no WhatsApp</strong>, <strong>Pix direto</strong> e <strong>0% de comissão</strong>.
                 </p>
                 <div class="grid-2">
                   <div>
@@ -174,24 +182,24 @@
                   </div>
                 </div>
                 <div class="or-hero-actions">
-                  <a href="/cadastro" class="btn green">Criar meu Agente Público Grátis (30s) →</a>
-                  <a href="/meu-painel" class="btn secondary">Já tenho conta · Trocar Papéis</a>
+                  <a href="/cadastro" class="btn green">Criar minha Conta Grátis (30s) →</a>
+                  <a href="/meu-painel" class="btn secondary">Já tenho conta · Entrar</a>
                 </div>
               </div>
             </div>
           </div>
 
-          <!-- Cartão Lateral: Passaporte Público A2A Ao Vivo (dados reais do servidor) -->
-          <aside class="or-shield-card" aria-label="Passaporte público A2A ao vivo desta rede">
+          <!-- Cartão Lateral: Resumo Vivo da Rede -->
+          <aside class="or-shield-card" aria-label="Resumo ao vivo da rede OpenRide">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span class="pill">🪪 Passaporte Público A2A · RFC-0002</span>
+              <span class="pill">✓ Rede Direta Verificada</span>
               <span class="muted tabular" id="shieldTelemetryMeta" style="font-size:0.8rem;">Carregando rede ao vivo...</span>
             </div>
 
             <figure class="or-media-frame">
               <img
                 src="/assets/media/a2a-agent-passport.jpg"
-                alt="Ilustração do Passaporte Criptográfico Ed25519 de um agente OpenRide sobre malha hexagonal H3"
+                alt="Rede direta conectando passageiros e prestadores verificados sem intermediários"
                 width="1280"
                 height="720"
               />
@@ -200,20 +208,20 @@
             <div class="or-shield-route">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
                 <div>
-                  <div style="font-size:0.72rem;color:var(--muted);font-weight:700;">ISSUER VERIFICADOR (W3C did:web)</div>
-                  <div class="mono" id="passportIssuerDid" style="font-size:0.88rem;font-weight:700;color:var(--green);word-break:break-all;">did:web:openride.network</div>
+                  <div style="font-size:0.72rem;color:var(--muted);font-weight:700;">REDE ABERTA &amp; VERIFICADA</div>
+                  <div class="mono" id="passportIssuerDid" style="font-size:0.88rem;font-weight:700;color:var(--green);word-break:break-all;">openride.network</div>
                 </div>
-                <span class="or-code-pill" id="passportProtocolVersion">v0.2.0 · Ed25519</span>
+                <span class="or-code-pill" id="passportProtocolVersion">Taxa R$ 0,00</span>
               </div>
               <div class="muted" style="font-size:0.8rem;line-height:1.45;">
-                Cada prestador publica seu <strong><code>did:key</code> + <code>jobTitle</code> + <code>serviceRoles</code></strong> em JSON assinado. Qualquer app ou agente de IA consulta sem invadir banco de dados de ninguém — e sem expor CPF, placa ou telefone (LGPD).
+                Cada prestador tem seu link permanente para clientes particulares, confirmação de documentos obrigatórios (CNH/CRLV quando aplicável) e <strong>zero exposição de CPF, placa ou telefone</strong>.
               </div>
             </div>
 
             <div class="or-shield-meta">
               <div class="or-shield-stat">
                 <strong id="passportActiveAgents">0</strong>
-                <span>Agentes ativos agora</span>
+                <span>Prestadores ativos</span>
               </div>
               <div class="or-shield-stat">
                 <strong id="passportOpenCarpools">0</strong>
@@ -221,78 +229,78 @@
               </div>
               <div class="or-shield-stat">
                 <strong>R$ 0,00</strong>
-                <span>Taxa de protocolo</span>
+                <span>Taxa de plataforma</span>
               </div>
             </div>
 
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <a href="/protocolo" class="btn green small" style="flex:1;margin:0;">Ver Aula A2A + Fluxogramas →</a>
-              <a href="/.well-known/openride-issuer.json" target="_blank" rel="noopener" class="btn secondary small" style="margin:0;">Issuer JSON ↗</a>
+              <a href="/book" class="btn green small" style="flex:1;margin:0;">Pedir um Serviço Agora →</a>
+              <a href="/cadastro" class="btn secondary small" style="margin:0;">Quero Trabalhar</a>
             </div>
           </aside>
         </div>
       </section>
 
-      <!-- ATO EDITORIAL: SILOS FECHADOS VS MALHA ABERTA A2A -->
+      <!-- COMO FUNCIONA SEM INTERMEDIÁRIO -->
       <section class="card card--elevated">
         <div class="or-split-editorial">
           <div>
-            <div class="section-eyebrow">Por que um protocolo — e não mais um app intermediário</div>
-            <h2 class="section-title" style="margin-bottom:10px;">Os dados públicos pertencem ao prestador, não a um monopólio</h2>
+            <div class="section-eyebrow">Simples, direto e sem taxas abusivas</div>
+            <h2 class="section-title" style="margin-bottom:10px;">O cliente é seu, o preço é transparente e o dinheiro vai direto para você</h2>
             <p class="muted" style="margin:0 0 12px;line-height:1.6;">
-              Nos aplicativos tradicionais, cada empresa constrói um muro fechado: motorista, guincho, restaurante e entregador ficam reféns de bancos privados que cobram 30% a 40% por corrida ou pedido.
+              Nos aplicativos tradicionais, a plataforma fica no meio cobrando de 25% a 40% em cada corrida, entrega ou resgate — encarecendo para o cliente e espremendo quem trabalha.
             </p>
             <p class="muted" style="margin:0 0 14px;line-height:1.6;">
-              No <strong>OpenRide (A2A v1.0 + RFC-0002)</strong>, cada agente possui uma <strong>chave pública Ed25519 (<code>did:key</code>)</strong> e um cartão público assinado com seu papel (<code>serviceRoles</code>) e título (<code>jobTitle</code>). Outros sistemas consultam <code>/api/directory/discover?role=...</code> e falam direto com o agente — com <strong>0 tokens de LLM no fluxo padrão</strong> e <strong>Pix direto</strong>.
+              No <strong>OpenRide</strong>, você tem seu próprio link para mandar no WhatsApp dos seus clientes, agenda organizada (sem marcar dois clientes no mesmo horário) e <strong>100% do pagamento via Pix direto na sua conta</strong>.
             </p>
             <div style="display:flex;gap:10px;flex-wrap:wrap;">
-              <a href="/protocolo" class="btn green small" style="width:auto;margin:0;">Entender o Protocolo A2A em 3 min →</a>
-              <a href="/protocolo#lab" class="btn secondary small" style="width:auto;margin:0;">Testar API ao vivo</a>
+              <a href="/cadastro" class="btn green small" style="width:auto;margin:0;">Criar meu link grátis →</a>
+              <a href="/protocolo" class="btn secondary small" style="width:auto;margin:0;">Como funciona por dentro (Devs)</a>
             </div>
           </div>
           <figure class="or-media-frame">
             <img
               src="/assets/media/a2a-silos-vs-mesh.jpg"
-              alt="Comparativo visual: à esquerda um silo centralizado trancado; à direita uma malha aberta A2A conectando carro, guincho, moto entrega, frete, comércio e cliente"
+              alt="Comparativo visual: à esquerda um aplicativo intermediário fechado; à direita conexão direta entre clientes e profissionais"
               loading="lazy"
               width="1280"
               height="720"
             />
-            <figcaption>Esquerda: bancos de dados trancados por intermediários. Direita: malha aberta A2A onde cada serviço é descoberto por chave pública assinada.</figcaption>
+            <figcaption>Esquerda: aplicativos que cobram até 40% de comissão. Direita: conexão direta entre cliente e prestador, sem intermediário.</figcaption>
           </figure>
         </div>
       </section>
 
-      <!-- 4 GARANTIAS TÉCNICAS CONCRETAS (100% IMPLEMENTADAS NO CÓDIGO) -->
-      <section class="or-proof-grid" aria-label="Garantias técnicas reais do protocolo OpenRide">
-        <div class="or-proof-card">
-          <div class="or-proof-val">did:key</div>
-          <h3>Identidade pública soberana</h3>
-          <p class="muted" style="margin:0;">Todo agente recebe chave Ed25519 persistente e <code>AgentCard</code> assinado em Flattened JWS. Se alguém adulterar 1 byte da URL ou tarifa, a verificação falha na hora.</p>
-        </div>
+      <!-- 4 GARANTIAS PRÁTICAS -->
+      <section class="or-proof-grid" aria-label="Principais diferenciais do OpenRide">
         <div class="or-proof-card">
           <div class="or-proof-val">R$ 0,00</div>
-          <h3>Zero comissão, zero custódia</h3>
-          <p class="muted" style="margin:0;">100% do valor combinado vai direto para o Pix do prestador (BCB EMV BR Code), sem retenção semanal nem algoritmo oculto comendo margem.</p>
+          <h3>Zero comissão, zero retenção</h3>
+          <p class="muted" style="margin:0;">100% do valor combinado cai direto no Pix do profissional, na hora, sem taxa escondida nem repasse semanal.</p>
         </div>
         <div class="or-proof-card">
-          <div class="or-proof-val">0 Tokens IA</div>
-          <h3>PolicyGuard determinístico</h3>
-          <p class="muted" style="margin:0;">Cotações, pisos de lucro em centavos inteiros, teto legal de carona e compatibilidade de guincho rodam deterministicamente em milissegundos, sem alucinação de LLM.</p>
+          <div class="or-proof-val">1 Conta</div>
+          <h3>Link próprio no WhatsApp</h3>
+          <p class="muted" style="margin:0;">Use seu link permanente para clientes particulares agendarem com você — e se estiver ocupado, o pedido pode ir para um colega de confiança.</p>
         </div>
         <div class="or-proof-card">
-          <div class="or-proof-val">Zero PII</div>
-          <h3>Compliance LGPD verificável</h3>
-          <p class="muted" style="margin:0;">CNH Digital e CRLV-e são cifrados em AES-256-GCM e expurgados após conferência. Ao público vai apenas a atestação criptográfica <code>openride-attestation+jws</code>.</p>
+          <div class="or-proof-val">Preço Claro</div>
+          <h3>Combinado antes de sair</h3>
+          <p class="muted" style="margin:0;">O cliente vê a faixa ou valor antes de confirmar, e o motorista define suas próprias tarifas mínimas sem surpresas.</p>
+        </div>
+        <div class="or-proof-card">
+          <div class="or-proof-val">Privacidade</div>
+          <h3>Segurança e respeito à LGPD</h3>
+          <p class="muted" style="margin:0;">Documentos são conferidos e apagados logo após a aprovação. Seu telefone, CPF e placa nunca ficam expostos em listas públicas.</p>
         </div>
       </section>
 
-      <!-- VITRINE DOS 6 VERTICAIS REAIS IMPLEMENTADOS NO PROTOCOLO -->
+      <!-- SERVIÇOS DISPONÍVEIS -->
       <section>
         <div class="section-head">
           <div>
-            <div class="section-eyebrow">1 protocolo · múltiplos serviços físicos</div>
-            <h2 class="section-title">Serviços já implementados no motor OpenRide</h2>
+            <div class="section-eyebrow">Tudo em um só lugar · 0% de taxa</div>
+            <h2 class="section-title">Serviços disponíveis no OpenRide</h2>
           </div>
           <a href="/book" class="cta-link">Abrir Central de Pedidos →</a>
         </div>
@@ -302,11 +310,11 @@
             <div>
               <div class="or-vertical-head">
                 <span class="or-vertical-icon" aria-hidden="true">🚗</span>
-                <span class="or-code-pill" data-role-count="mobility.passenger.private">mobility.passenger.private</span>
+                <span class="or-code-pill" data-role-count="mobility.passenger.private">Corrida Particular</span>
               </div>
               <h3 style="margin:10px 0 6px;">Motorista Particular</h3>
               <p class="muted" style="margin:0;font-size:0.86rem;">
-                CNH com EAR + CRLV-e obrigatórios (Lei 13.640/2018), link particular permanente no WhatsApp, Handoff automático para colegas confiáveis e carteira de lucro real R$/h.
+                CNH com EAR e CRLV-e verificados, link permanente para seus clientes no WhatsApp, indicação entre colegas de confiança e controle de ganhos.
               </p>
             </div>
             <a href="/book?service=mobility.passenger.private" class="btn secondary small" style="margin:0;">Pedir Corrida →</a>
@@ -316,11 +324,11 @@
             <div>
               <div class="or-vertical-head">
                 <span class="or-vertical-icon" aria-hidden="true">🚛</span>
-                <span class="or-code-pill" data-role-count="roadside.tow_truck">roadside.tow_truck</span>
+                <span class="or-code-pill" data-role-count="roadside.tow_truck">Guincho 24h</span>
               </div>
               <h3 style="margin:10px 0 6px;">Guincho Plataforma 24h</h3>
               <p class="muted" style="margin:0;font-size:0.86rem;">
-                Validação determinística de peso do veículo (kg), altura de garagem (cm), patins para roda travada e cabo/guincho antes de aceitar o resgate — sem perder tempo no WhatsApp.
+                Informe peso do carro, altura da garagem, roda travada (patins) e cabo antes de confirmar — sem perda de tempo trocando dezenas de mensagens.
               </p>
             </div>
             <a href="/book?service=roadside.tow_truck" class="btn secondary small" style="margin:0;">Acionar Guincho →</a>
@@ -330,11 +338,11 @@
             <div>
               <div class="or-vertical-head">
                 <span class="or-vertical-icon" aria-hidden="true">🛣️</span>
-                <span class="or-code-pill" data-role-count="mobility.carpool.cost_share">mobility.carpool.cost_share</span>
+                <span class="or-code-pill" data-role-count="mobility.carpool.cost_share">Carona Solidária</span>
               </div>
               <h3 style="margin:10px 0 6px;">Carona Solidária (Rateio)</h3>
               <p class="muted" style="margin:0;font-size:0.86rem;">
-                Modelo sem fins lucrativos (não exige EAR): motorista fixa os pontos de embarque, o motor bloqueia valores acima do teto de rateio, indexa o corredor em H3 e trava assentos atomicamente.
+                Divisão justa de combustível e pedágio sem fins lucrativos: o motorista define pontos fixos de encontro e cada passageiro reserva seu assento com Pix direto.
               </p>
             </div>
             <a href="/book?service=mobility.carpool.cost_share" class="btn secondary small" style="margin:0;">Buscar Caronas →</a>
@@ -344,11 +352,11 @@
             <div>
               <div class="or-vertical-head">
                 <span class="or-vertical-icon" aria-hidden="true">📦</span>
-                <span class="or-code-pill" data-role-count="logistics.delivery">logistics.delivery.*</span>
+                <span class="or-code-pill" data-role-count="logistics.delivery">Entregas Rápidas</span>
               </div>
               <h3 style="margin:10px 0 6px;">Entregas (Moto, Bike &amp; Carro)</h3>
               <p class="muted" style="margin:0;font-size:0.86rem;">
-                Regras por modal (CNH A para moto, sem CNH para bike, peso/baú térmico) e eventos de rastreio <code>openride.fulfillment_event</code> assinados em Ed25519 com código de retirada.
+                Envie documentos, encomendas ou pedidos com entregadores autônomos (moto, bike ou carro), opção de bag térmica e 100% do valor direto ao entregador.
               </p>
             </div>
             <a href="/book?service=logistics.delivery.moto" class="btn secondary small" style="margin:0;">Pedir Entrega →</a>
@@ -358,11 +366,11 @@
             <div>
               <div class="or-vertical-head">
                 <span class="or-vertical-icon" aria-hidden="true">🚚</span>
-                <span class="or-code-pill" data-role-count="logistics.freight">logistics.freight / moving</span>
+                <span class="or-code-pill" data-role-count="logistics.freight">Frete &amp; Mudanças</span>
               </div>
               <h3 style="margin:10px 0 6px;">Frete &amp; Mudanças</h3>
               <p class="muted" style="margin:0;font-size:0.86rem;">
-                Cartucho próprio para carreto leve e caminhão baú, considerando peso, volume, necessidade de ajudante e escadas — calculado em centavos inteiros sem taxa de plataforma.
+                Carreto leve ou caminhão baú com opção de ajudante e escadas — combine direto com o freteiro e pague sem taxa de plataforma.
               </p>
             </div>
             <a href="/book?service=logistics.freight.light" class="btn secondary small" style="margin:0;">Solicitar Frete →</a>
@@ -371,30 +379,30 @@
           <article class="or-vertical-card">
             <div>
               <div class="or-vertical-head">
-                <span class="or-vertical-icon" aria-hidden="true">🍽️</span>
-                <span class="or-code-pill">Multi-Agente · Saga</span>
+                <span class="or-vertical-icon" aria-hidden="true">🧩</span>
+                <span class="or-code-pill">Código Aberto</span>
               </div>
-              <h3 style="margin:10px 0 6px;">Comércio → Entregador (A2A)</h3>
+              <h3 style="margin:10px 0 6px;">Para Desenvolvedores &amp; IAs</h3>
               <p class="muted" style="margin:0;font-size:0.86rem;">
-                Orquestração direta entre Agente Restaurante e Agente Entregador com código de retirada de 6 dígitos e <strong>Saga Rollback automático</strong> (<code>cancelTokenHash</code>) se a entrega falhar.
+                Por baixo da tela simples, o OpenRide roda em padrão aberto para assistentes de IA e outros aplicativos conversarem direto com cada prestador.
               </p>
             </div>
-            <a href="/protocolo#composicao" class="btn secondary small" style="margin:0;">Ver Fluxo Multi-Agente →</a>
+            <a href="/protocolo" class="btn secondary small" style="margin:0;">Ver Documentação Técnica →</a>
           </article>
         </div>
       </section>
 
-      <!-- DIRETÓRIO PÚBLICO DE AGENTES AO VIVO COM FILTROS & INSPETOR AGENTCARD -->
+      <!-- PRESTADORES VERIFICADOS NA REDE -->
       <section id="diretorio">
         <div class="section-head">
           <div>
-            <div class="section-eyebrow">Descoberta pública ao vivo · GET /api/directory/discover</div>
-            <h2 class="section-title">Agentes públicos verificados na rede agora</h2>
+            <div class="section-eyebrow">Prestadores disponíveis agora</div>
+            <h2 class="section-title">Profissionais verificados na rede</h2>
           </div>
           <a href="/map" class="cta-link" style="background:var(--accent-strong);border-color:var(--accent);">Abrir Mapa Vivo →</a>
         </div>
 
-        <div class="or-service-bar" id="directoryFilterBar" role="tablist" aria-label="Filtrar agentes públicos por categoria de serviço">
+        <div class="or-service-bar" id="directoryFilterBar" role="tablist" aria-label="Filtrar profissionais por categoria de serviço">
           <button type="button" class="or-service-chip active" data-role-filter="" role="tab" aria-selected="true">
             Todos <span class="chip-count" id="countRoleAll">0</span>
           </button>
@@ -419,61 +427,61 @@
         </div>
 
         <div id="homeDriversGrid" class="or-drivers-grid" aria-live="polite">
-          <div class="card muted">Consultando diretório público de agentes A2A...</div>
+          <div class="card muted">Carregando profissionais verificados...</div>
         </div>
       </section>
 
-      <!-- BANNER AULA INTERATIVA A2A -->
+      <!-- BANNER TECNOLOGIA ABERTA (DISCRETO PARA DEVS/CURIOSOS) -->
       <section class="card card--trust" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:16px;">
         <div style="max-width:660px;">
-          <span class="pill" style="margin-bottom:8px;">🎓 Escola Aberta do Protocolo</span>
-          <h2 style="margin:4px 0 6px;">Quer ver como o Protocolo A2A funciona por baixo do capô?</h2>
+          <span class="pill" style="margin-bottom:8px;">🎓 Para Desenvolvedores &amp; Curiosos</span>
+          <h2 style="margin:4px 0 6px;">Quer ver como o OpenRide funciona por dentro?</h2>
           <p class="muted" style="margin:0;">
-            Preparamos uma aula interativa com ilustrações, fluxogramas passo a passo (Handoff, Carona H3 e Restaurante → Entregador com Rollback) e um laboratório ao vivo para testar a API agora.
+            Se você é desenvolvedor ou tem curiosidade sobre nossa arquitetura aberta (A2A v1.0, assinatura digital e API pública), preparamos uma página interativa separada com fluxogramas e testes ao vivo.
           </p>
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;">
-          <a href="/protocolo" class="btn green" style="width:auto;margin-top:0;">Abrir Aula do Protocolo A2A →</a>
-          <a href="/cadastro" class="btn secondary" style="width:auto;margin-top:0;">Criar meu Agente Grátis</a>
+          <a href="/protocolo" class="btn secondary" style="width:auto;margin-top:0;">Ver Página Técnica →</a>
+          <a href="/cadastro" class="btn green" style="width:auto;margin-top:0;">Cadastrar como Prestador</a>
         </div>
       </section>
     </main>
 
-    <!-- MODAL NATIVO: INSPETOR DE AGENTCARD A2A (JSON REAL ASSINADO) -->
+    <!-- MODAL NATIVO: FICHA PÚBLICA VERIFICADA -->
     <dialog id="agentCardInspectorDialog" class="or-dialog" aria-labelledby="inspectorTitle">
       <div class="or-dialog-head">
         <div>
-          <span class="pill" style="margin-bottom:4px;">🪪 AgentCard Público · A2A v1.0 + RFC-0002</span>
-          <h2 id="inspectorTitle" style="margin:0;font-size:1.05rem;">Inspecionando Agente...</h2>
+          <span class="pill" style="margin-bottom:4px;">🪪 Ficha Pública Verificada (JSON)</span>
+          <h2 id="inspectorTitle" style="margin:0;font-size:1.05rem;">Carregando ficha...</h2>
         </div>
-        <button type="button" class="or-dialog-close" id="closeInspectorBtn" aria-label="Fechar Inspetor">✕</button>
+        <button type="button" class="or-dialog-close" id="closeInspectorBtn" aria-label="Fechar">✕</button>
       </div>
       <div class="muted" id="inspectorMeta" style="font-size:0.82rem;margin-bottom:10px;"></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-        <button type="button" class="green small" id="copyInspectorDidBtn" style="width:auto;margin:0;">📋 Copiar did:key</button>
-        <button type="button" class="secondary small" id="copyInspectorUrlBtn" style="width:auto;margin:0;">🔗 Copiar URL AgentCard</button>
+        <button type="button" class="green small" id="copyInspectorDidBtn" style="width:auto;margin:0;">📋 Copiar ID Público</button>
+        <button type="button" class="secondary small" id="copyInspectorUrlBtn" style="width:auto;margin:0;">🔗 Copiar Link da Ficha</button>
         <button type="button" class="secondary small" id="copyInspectorCurlBtn" style="width:auto;margin:0;">⌨️ Copiar curl</button>
         <a id="openInspectorRawLink" href="#" target="_blank" rel="noopener" class="btn secondary small" style="width:auto;margin:0;">Abrir JSON ↗</a>
       </div>
       <div id="inspectorCopyMsg" class="muted" style="font-size:0.8rem;min-height:18px;margin-bottom:6px;"></div>
-      <pre id="inspectorJsonPre" class="or-json-viewer">Carregando AgentCard assinado...</pre>
+      <pre id="inspectorJsonPre" class="or-json-viewer">Carregando dados públicos...</pre>
     </dialog>
 
     <footer class="or-footer">
       <div class="or-footer-inner">
         <div style="max-width:520px;">
-          <strong style="color:var(--text);">OpenRide</strong> · Protocolo Aberto A2A v1.0 + MCP (Apache-2.0)
+          <strong style="color:var(--text);">OpenRide</strong> · Software Aberto e Gratuito (Apache-2.0)
           <p style="margin:6px 0 0;">
-            Infraestrutura aberta e gratuita de descoberta e contratação direta entre clientes e agentes verificados (taxa de plataforma R$ 0,00). Identidade pública Ed25519 (<code>did:key</code>), privacidade Zero-PII (LGPD) e pagamento Pix direto.
+            Conexão direta entre clientes e profissionais verificados (taxa de plataforma R$ 0,00), com respeito à LGPD e pagamento direto no Pix do prestador.
           </p>
         </div>
         <div class="or-footer-links">
           <a href="/book">Pedir Serviço</a>
           <a href="/map">Mapa Vivo</a>
-          <a href="/protocolo">Protocolo A2A (Aula &amp; API)</a>
-          <a href="/cadastro">Criar Agente</a>
+          <a href="/cadastro">Sou Prestador</a>
           <a href="/meu-painel">Meu Painel</a>
-          <a href="/motoristas">Para Prestadores</a>
+          <a href="/motoristas">Para Motoristas</a>
+          <a href="/protocolo">Para Devs (Protocolo A2A)</a>
           <a href="/termos">Termos de Uso</a>
           <a href="/privacidade">Privacidade &amp; LGPD</a>
           <a href="/apoiar" id="footerSupportLink" class="hidden">♥ Apoiar Projeto</a>

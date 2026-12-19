@@ -2,16 +2,22 @@ import express from "express";
 import {
   CURRENT_TERMS_VERSION,
   DriverRegisterInputSchema,
+  GOOGLE_SIGNUP_COOKIE_NAME,
+  GOOGLE_SIGNUP_TTL_SECONDS,
   OAUTH_STATE_COOKIE_NAME,
+  buildClearGoogleSignupCookieHeader,
   buildClearOAuthStateCookieHeader,
   buildClearSessionCookieHeader,
   buildClearTrustedDeviceCookieHeader,
+  buildGoogleSignupCookieHeader,
   buildOAuthStateCookieHeader,
   buildPassengerSessionCookieHeader,
   buildSessionCookieHeader,
   buildTrustedDeviceCookieHeader,
   normalizeBrazilLicensePlate,
   parseCookieHeader,
+  signGoogleSignupToken,
+  verifyGoogleSignupToken,
 } from "../driver-auth.js";
 import {
   DriverPolicySchema,
@@ -248,17 +254,39 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
           }
         }
 
+        let googleLinked = false;
+        const cookies = parseCookieHeader(req.headers.cookie);
+        const rawGoogleSignup = cookies[GOOGLE_SIGNUP_COOKIE_NAME];
+        if (rawGoogleSignup) {
+          const verifiedGoogleSignup = verifyGoogleSignupToken(
+            rawGoogleSignup,
+            networkSecret,
+            nowFn().getTime(),
+          );
+          if (
+            verifiedGoogleSignup &&
+            verifiedGoogleSignup.email === account.email.toLowerCase()
+          ) {
+            const linkRes = auth.linkDriverGoogleSub(account.driverId, verifiedGoogleSignup.sub);
+            googleLinked = linkRes.ok;
+          }
+        }
+
         const session = auth.createSession(account.driverId, input.rememberMe);
         const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+        const sessionCookie = buildSessionCookieHeader(session.rawToken, session.maxAgeSeconds, isHttps);
         res.setHeader(
           "Set-Cookie",
-          buildSessionCookieHeader(session.rawToken, session.maxAgeSeconds, isHttps),
+          rawGoogleSignup
+            ? [sessionCookie, buildClearGoogleSignupCookieHeader()]
+            : sessionCookie,
         );
 
         return res.status(201).json({
           ok: true,
           agentActive: Boolean(runningSrv),
           verificationStatus: verification.status,
+          googleLinked,
           driver: {
             driverId: account.driverId,
             agentDid: agentIdentity.agentDid,
@@ -601,10 +629,20 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
         if (parsedState.role === "driver") {
           const driver = auth.findDriverByGoogleSub(identity.sub);
           if (!driver) {
-            res.setHeader("Set-Cookie", buildClearOAuthStateCookieHeader());
             if (auth.driverEmailExists(identity.email)) {
+              res.setHeader("Set-Cookie", buildClearOAuthStateCookieHeader());
               return res.redirect(302, `/meu-painel?googleLinkRequired=1`);
             }
+            const googleSignupToken = signGoogleSignupToken(
+              { sub: identity.sub, email: identity.email, name: identity.name },
+              networkSecret,
+              nowMs,
+              GOOGLE_SIGNUP_TTL_SECONDS,
+            );
+            res.setHeader("Set-Cookie", [
+              buildClearOAuthStateCookieHeader(),
+              buildGoogleSignupCookieHeader(googleSignupToken, GOOGLE_SIGNUP_TTL_SECONDS, isHttps),
+            ]);
             const qs = new URLSearchParams({
               googleEmail: identity.email,
               googleName: identity.name,

@@ -30,6 +30,8 @@ export const REVIEWER_SESSION_COOKIE_NAME = "openride_reviewer_session" as const
 export const TRUSTED_DEVICE_COOKIE_NAME = "openride_trusted_device" as const;
 export const PASSENGER_SESSION_COOKIE_NAME = "openride_pax_session" as const;
 export const OAUTH_STATE_COOKIE_NAME = "openride_oauth_state" as const;
+export const GOOGLE_SIGNUP_COOKIE_NAME = "openride_google_signup" as const;
+export const GOOGLE_SIGNUP_TTL_SECONDS = 900 as const;
 export const CURRENT_TERMS_VERSION = "2026-12-19-v3" as const;
 
 export const DriverRegisterInputSchema = z.object({
@@ -431,6 +433,104 @@ export function buildOAuthStateCookieHeader(
 
 export function buildClearOAuthStateCookieHeader(): string {
   return `${OAUTH_STATE_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+}
+
+export interface VerifiedGoogleSignupToken {
+  sub: string;
+  email: string;
+  name: string;
+  exp: number;
+}
+
+export function signGoogleSignupToken(
+  payload: { sub: string; email: string; name: string },
+  secret: string,
+  nowMs = Date.now(),
+  ttlSeconds = GOOGLE_SIGNUP_TTL_SECONDS,
+): string {
+  const normalized = {
+    v: 1,
+    sub: payload.sub.trim(),
+    email: payload.email.trim().toLowerCase(),
+    name: payload.name.trim().slice(0, 80),
+    exp: nowMs + ttlSeconds * 1000,
+  };
+  const encoded = Buffer.from(JSON.stringify(normalized), "utf-8").toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", secret)
+    .update(`google-signup-v1:${encoded}`)
+    .digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+export function verifyGoogleSignupToken(
+  rawToken: string | undefined,
+  secret: string,
+  nowMs = Date.now(),
+): VerifiedGoogleSignupToken | null {
+  if (!rawToken || !secret) return null;
+  const parts = rawToken.split(".");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  const expectedSig = crypto
+    .createHmac("sha256", secret)
+    .update(`google-signup-v1:${parts[0]}`)
+    .digest("base64url");
+  const actualBuf = Buffer.from(parts[1], "utf-8");
+  const expectedBuf = Buffer.from(expectedSig, "utf-8");
+  if (actualBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(actualBuf, expectedBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf-8")) as {
+      v?: unknown;
+      sub?: unknown;
+      email?: unknown;
+      name?: unknown;
+      exp?: unknown;
+    };
+    if (
+      parsed.v !== 1 ||
+      typeof parsed.sub !== "string" ||
+      parsed.sub.trim().length < 3 ||
+      parsed.sub.trim().length > 255 ||
+      typeof parsed.email !== "string" ||
+      !parsed.email.includes("@") ||
+      typeof parsed.name !== "string" ||
+      typeof parsed.exp !== "number" ||
+      parsed.exp <= nowMs ||
+      parsed.exp > nowMs + 86_400_000
+    ) {
+      return null;
+    }
+    return {
+      sub: parsed.sub.trim(),
+      email: parsed.email.trim().toLowerCase(),
+      name: parsed.name.trim().slice(0, 80),
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function buildGoogleSignupCookieHeader(
+  signedToken: string,
+  maxAgeSeconds: number,
+  secure: boolean,
+): string {
+  const parts = [
+    `${GOOGLE_SIGNUP_COOKIE_NAME}=${encodeURIComponent(signedToken)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (secure) parts.push("Secure");
+  return parts.join("; ");
+}
+
+export function buildClearGoogleSignupCookieHeader(): string {
+  return `${GOOGLE_SIGNUP_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
 }
 
 export interface VerificationQueueItem {

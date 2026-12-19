@@ -262,7 +262,7 @@
     if (destinationCity) qs.set("destinationCity", destinationCity);
     if (minSeats > 1) qs.set("minSeats", String(minSeats));
 
-    listEl.innerHTML = `<div class="muted">Buscando rotas de carona solidária no corredor H3...</div>`;
+    listEl.innerHTML = `<div class="muted">Buscando caronas disponíveis...</div>`;
 
     try {
       const res = await fetch(`/api/public/carpool/routes?${qs.toString()}`, { signal: carpoolAbort.signal });
@@ -340,7 +340,7 @@
                 <button type="button" class="green small" style="width:auto;margin:0;" data-cp-reserve="${routeIdEsc}">
                   Reservar Carona Solidária (Pix Direto · 0% Taxa) →
                 </button>
-                <a href="${esc(rt.a2aCardPublicUrl || "#")}" target="_blank" rel="noopener" class="btn secondary small" style="width:auto;margin:0;">Ver AgentCard ↗</a>
+                <a href="${esc(rt.a2aCardPublicUrl || "#")}" target="_blank" rel="noopener" class="btn secondary small" style="width:auto;margin:0;">Ver ficha verificada ↗</a>
               </div>
               <div class="muted" data-cp-msg="${routeIdEsc}" style="font-size:0.84rem;"></div>
             </article>`;
@@ -374,7 +374,7 @@
     }
 
     if (btn) btn.disabled = true;
-    if (msgEl) msgEl.textContent = "Travando vaga atomicamente no ledger SQLite...";
+    if (msgEl) msgEl.textContent = "Confirmando sua vaga...";
     try {
       const res = await fetch(`/api/public/carpool/routes/${encodeURIComponent(routeId)}/reserve`, {
         method: "POST",

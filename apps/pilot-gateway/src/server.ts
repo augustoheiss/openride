@@ -1976,7 +1976,7 @@ export async function startPilotGateway(
     res.setHeader("Content-Type", "image/svg+xml");
     res.setHeader("Cache-Control", "public, max-age=86400");
     res.send(
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#070b14"/><path d="M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z" fill="#0e1525" stroke="#10b981" stroke-width="3.5"/><path d="M23 39C23 28 41 36 41 25" fill="none" stroke="#38bdf8" stroke-width="3.5" stroke-linecap="round"/><circle cx="23" cy="39" r="4" fill="#10b981"/><circle cx="41" cy="25" r="4" fill="#f59e0b"/></svg>`,
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#10b981"/><stop offset="100%" stop-color="#38bdf8"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="#070b14"/><polygon points="32,8 53,20 53,44 32,56 11,44 11,20" fill="none" stroke="url(#g)" stroke-width="4" stroke-linejoin="round"/><line x1="32" y1="22" x2="21.5" y2="40" stroke="url(#g)" stroke-width="3.5" stroke-linecap="round"/><line x1="32" y1="22" x2="42.5" y2="40" stroke="url(#g)" stroke-width="3.5" stroke-linecap="round"/><line x1="21.5" y1="40" x2="42.5" y2="40" stroke="url(#g)" stroke-width="3.5" stroke-linecap="round"/><circle cx="32" cy="22" r="5" fill="#070b14" stroke="#10b981" stroke-width="3.2"/><circle cx="21.5" cy="40" r="5" fill="#070b14" stroke="#14b8a6" stroke-width="3.2"/><circle cx="42.5" cy="40" r="5" fill="#070b14" stroke="#38bdf8" stroke-width="3.2"/></svg>`,
     );
   });
   app.get("/admin/verificacao", (_req, res) => {

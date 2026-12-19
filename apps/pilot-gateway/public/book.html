@@ -33,7 +33,7 @@
     <link
       rel="icon"
       type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23070b14'/%3E%3Cpath d='M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z' fill='%230e1525' stroke='%2310b981' stroke-width='3.5'/%3E%3Cpath d='M23 39C23 28 41 36 41 25' fill='none' stroke='%2338bdf8' stroke-width='3.5' stroke-linecap='round'/%3E%3Ccircle cx='23' cy='39' r='4' fill='%2310b981'/%3E%3Ccircle cx='41' cy='25' r='4' fill='%23f59e0b'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%2310b981'/%3E%3Cstop offset='100%25' stop-color='%2338bdf8'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%23070b14'/%3E%3Cpolygon points='32,8 53,20 53,44 32,56 11,44 11,20' fill='none' stroke='url(%23g)' stroke-width='4' stroke-linejoin='round'/%3E%3Cline x1='32' y1='22' x2='21.5' y2='40' stroke='url(%23g)' stroke-width='3.5' stroke-linecap='round'/%3E%3Cline x1='32' y1='22' x2='42.5' y2='40' stroke='url(%23g)' stroke-width='3.5' stroke-linecap='round'/%3E%3Cline x1='21.5' y1='40' x2='42.5' y2='40' stroke='url(%23g)' stroke-width='3.5' stroke-linecap='round'/%3E%3Ccircle cx='32' cy='22' r='5' fill='%23070b14' stroke='%2310b981' stroke-width='3.2'/%3E%3Ccircle cx='21.5' cy='40' r='5' fill='%23070b14' stroke='%2314b8a6' stroke-width='3.2'/%3E%3Ccircle cx='42.5' cy='40' r='5' fill='%23070b14' stroke='%2338bdf8' stroke-width='3.2'/%3E%3C/svg%3E"
     />
     <script src="/assets/theme-init.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -215,11 +215,20 @@
       <div class="or-header-inner">
         <a href="/" class="or-brand" aria-label="OpenRide Página Inicial">
           <svg class="or-brand-logo" viewBox="0 0 64 64" aria-hidden="true">
-            <rect width="64" height="64" rx="16" fill="#0e1525" stroke="rgba(148,163,184,0.28)" stroke-width="2" />
-            <path d="M32 10L50 17V31C50 43 42 51 32 55C22 51 14 43 14 31V17L32 10Z" fill="#070b14" stroke="#10b981" stroke-width="3.2" />
-            <path d="M23 39C23 28 41 36 41 25" fill="none" stroke="#38bdf8" stroke-width="3.2" stroke-linecap="round" />
-            <circle cx="23" cy="39" r="3.8" fill="#10b981" />
-            <circle cx="41" cy="25" r="3.8" fill="#f59e0b" />
+            <defs>
+              <linearGradient id="orHexG" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#10b981" />
+                <stop offset="100%" stop-color="#38bdf8" />
+              </linearGradient>
+            </defs>
+            <rect width="64" height="64" rx="16" fill="#070b14" stroke="rgba(148,163,184,0.28)" stroke-width="2" />
+            <polygon points="32,9 52,20.5 52,43.5 32,55 12,43.5 12,20.5" fill="none" stroke="url(#orHexG)" stroke-width="3.6" stroke-linejoin="round" />
+            <line x1="32" y1="22" x2="22" y2="40" stroke="url(#orHexG)" stroke-width="3.2" stroke-linecap="round" />
+            <line x1="32" y1="22" x2="42" y2="40" stroke="url(#orHexG)" stroke-width="3.2" stroke-linecap="round" />
+            <line x1="22" y1="40" x2="42" y2="40" stroke="url(#orHexG)" stroke-width="3.2" stroke-linecap="round" />
+            <circle cx="32" cy="22" r="4.8" fill="#070b14" stroke="#10b981" stroke-width="3" />
+            <circle cx="22" cy="40" r="4.8" fill="#070b14" stroke="#14b8a6" stroke-width="3" />
+            <circle cx="42" cy="40" r="4.8" fill="#070b14" stroke="#38bdf8" stroke-width="3" />
           </svg>
           <span class="or-brand-text">
             <span class="or-brand-name">OpenRide</span>
@@ -232,9 +241,9 @@
             <a href="/">Início</a>
             <a href="/book" class="active">Pedir Serviço</a>
             <a href="/map">Mapa Vivo</a>
-            <a href="/protocolo">Protocolo A2A</a>
-            <a href="/cadastro" class="highlight">Criar Agente</a>
+            <a href="/cadastro" class="highlight">Sou Prestador</a>
             <a href="/meu-painel">Meu Painel</a>
+            <a href="/protocolo">Para Devs</a>
             <a href="/apoiar" id="navSupportLink" class="hidden support-nav">♥ Apoiar</a>
           </nav>
 
@@ -275,8 +284,14 @@
           </summary>
           <div style="margin-top:10px;">
             <div id="paxGoogleWrap" class="hidden" style="margin-bottom:10px;">
-              <a id="paxGoogleBtn" class="btn secondary" href="/api/auth/google/start?role=passenger&amp;next=/book" style="display:inline-flex;align-items:center;justify-content:center;gap:8px;width:100%;">
-                🔑 Entrar com conta Google
+              <a id="paxGoogleBtn" class="btn secondary" href="/api/auth/google/start?role=passenger&amp;next=/book" style="display:inline-flex;align-items:center;justify-content:center;gap:10px;width:100%;font-weight:700;">
+                <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                  <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47a5.54 5.54 0 0 1-2.4 3.63v3h3.88c2.27-2.09 3.54-5.17 3.54-8.87z"/>
+                  <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.09A12 12 0 0 0 12 24z"/>
+                  <path fill="#FBBC05" d="M5.28 14.29A7.18 7.18 0 0 1 4.9 12c0-.8.14-1.57.38-2.29V6.62H1.29A12 12 0 0 0 0 12c0 1.94.46 3.77 1.29 5.38l3.99-3.09z"/>
+                  <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.62l3.99 3.09c.95-2.85 3.6-4.96 6.72-4.96z"/>
+                </svg>
+                <span>Continuar com Google</span>
               </a>
             </div>
             <div style="display:flex;gap:8px;margin-bottom:10px;">
@@ -350,8 +365,8 @@
 
       <section class="card" id="serviceSelectorCard" style="padding:14px 16px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
-          <strong style="font-size:0.94rem;">O que você precisa agora? (Protocolo OpenRide RFC-0002 · 0% Taxa)</strong>
-          <a href="/protocolo" style="font-size:0.8rem;text-decoration:none;font-weight:700;">Como funciona o A2A →</a>
+          <strong style="font-size:0.94rem;">O que você precisa agora? (Direto com o profissional · 0% Taxa)</strong>
+          <a href="/protocolo" style="font-size:0.8rem;text-decoration:none;font-weight:700;">Documentação técnica →</a>
         </div>
         <div class="or-service-bar" id="bookServiceTabs" role="tablist" aria-label="Escolha o tipo de serviço" style="margin-bottom:0;">
           <button type="button" class="or-service-chip active" data-book-service="mobility.passenger.private" role="tab" aria-selected="true">
@@ -406,7 +421,7 @@
           <button type="submit" class="green small" style="width:auto;justify-self:start;margin:0;">🔍 Buscar Rotas de Carona</button>
         </form>
         <div id="carpoolRoutesList" style="display:grid;gap:12px;" aria-live="polite">
-          <div class="muted">Clique em buscar para consultar as rotas ativas no corredor H3.</div>
+          <div class="muted">Clique em buscar para consultar as rotas de carona disponíveis.</div>
         </div>
       </section>
 
@@ -564,7 +579,7 @@
         </div>
 
         <div id="towRequestFields" class="hidden" style="margin-top:12px;padding:12px 14px;border:1px solid var(--border-accent);border-radius:12px;background:var(--bg-subtle);">
-          <strong style="font-size:0.9rem;">🚛 Detalhes Técnicos para o Guincho (PolicyGuard Determinístico)</strong>
+          <strong style="font-size:0.9rem;">🚛 Detalhes do Veículo para o Guincho</strong>
           <div class="grid-3" style="margin-top:8px;">
             <div>
               <label for="towReqWeightKg">Peso aprox. do veículo (kg)</label>
