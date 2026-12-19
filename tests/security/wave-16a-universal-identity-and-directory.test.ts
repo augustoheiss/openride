@@ -163,6 +163,46 @@ describe("Wave 16A — Sovereign Ed25519 Identity, Signed AgentCards, LGPD Attes
         nowMs: Date.parse("2028-01-01T00:00:00.000Z"),
       }),
     ).rejects.toThrow(/expired/i);
+
+    // W3C did:web with percent-encoded custom port (%3A4101) MUST succeed for self-hosted/staging nodes
+    const portAttJws = await signComplianceAttestation(
+      {
+        attestationId: "att_test_port_002",
+        issuerDid: "did:web:127.0.0.1%3A4101",
+        issuerDisplayName: "OpenRide Staging Node",
+        subjectDid: agent.agentDid,
+        serviceRole: "roadside.tow_truck",
+        verificationLevel: "kyc_verified",
+        claims: { identityVerified: true, earConfirmed: false, crlvConfirmed: true, appInsuranceConfirmed: false },
+        issuedAtIso: "2026-12-19T12:00:00.000Z",
+        expiresAtIso: "2027-12-19T12:00:00.000Z",
+      },
+      issuer.privateKeyJwk,
+    );
+    const okPortAtt = await verifyComplianceAttestation(portAttJws, issuer.publicKeyJwk, {
+      expectedIssuerDid: "did:web:127.0.0.1%3A4101",
+      expectedSubjectDid: agent.agentDid,
+      nowMs: Date.parse("2026-12-20T00:00:00.000Z"),
+    });
+    expect(okPortAtt.verified).toBe(true);
+
+    // Malformed percent-encoding in did:web host (e.g., %2F path traversal) MUST fail
+    await expect(
+      signComplianceAttestation(
+        {
+          attestationId: "att_test_bad_did",
+          issuerDid: "did:web:example.com%2Fevil",
+          issuerDisplayName: "Bad Issuer",
+          subjectDid: agent.agentDid,
+          serviceRole: "roadside.tow_truck",
+          verificationLevel: "kyc_verified",
+          claims: { identityVerified: true, earConfirmed: false, crlvConfirmed: false, appInsuranceConfirmed: false },
+          issuedAtIso: "2026-12-19T12:00:00.000Z",
+          expiresAtIso: "2027-12-19T12:00:00.000Z",
+        },
+        issuer.privateKeyJwk,
+      ),
+    ).rejects.toThrow(/did:web/i);
   });
 
   it("provisions persistent did:key, publishes issuer/revocations, signs live AgentCards, verifies KYC attestations and revokes on LGPD delete", async () => {

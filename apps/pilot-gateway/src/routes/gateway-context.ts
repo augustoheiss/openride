@@ -43,6 +43,7 @@ import type { EmailAlertNotifierPort } from "../email-alerts.js";
 import type { SupportPixConfig } from "../support-pix.js";
 import type { DriverAgentMultiplexer } from "../driver-multiplexer.js";
 import type { AgentIdentityStore } from "../agent-identity-store.js";
+import type { SqliteCarpoolStore } from "../carpool-store.js";
 
 export interface RecentOfferEntry {
   offer: RideQuoteOffer;
@@ -133,6 +134,7 @@ export interface GatewayRouteContext {
   // Core stores & services
   auth: DriverAuthService;
   agentIdentities: AgentIdentityStore;
+  carpoolStore: SqliteCarpoolStore;
   kycVault: EncryptedKycVault;
   avatarStore: DriverAvatarStore;
   rideChat: RideChatService;

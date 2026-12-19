@@ -6,3 +6,4 @@ export * from "./driver/handoff-coordinator.js";
 export * from "./driver/driver-executor.js";
 export * from "./driver/driver-server.js";
 export * from "./passenger/passenger-client.js";
+export * from "./composition/multi-agent-orchestrator.js";
