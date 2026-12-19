@@ -1241,6 +1241,10 @@ async function submitOpenRequest(overrideOpts) {
     const referenceDriverId = overrideOpts?.referenceDriverId ?? targetDriverId;
     const priorityWindowSeconds = overrideOpts?.priorityWindowSeconds;
 
+    const svcApi = window.openrideBookServices;
+    const effectiveServiceRole = svcApi ? svcApi.getEffectiveServiceRole() : undefined;
+    const effectiveRolePayload = svcApi ? svcApi.getRolePayload() : undefined;
+
     const res = await fetch("/api/public/open-requests", {
       method: "POST",
       credentials: "same-origin",
@@ -1267,6 +1271,8 @@ async function submitOpenRequest(overrideOpts) {
         targetDriverId,
         referenceDriverId,
         priorityWindowSeconds,
+        serviceRole: effectiveServiceRole,
+        rolePayload: effectiveRolePayload,
         ...vehPrefs,
       }),
     });
@@ -2262,36 +2268,66 @@ async function init() {
     : null;
   const requestedDriverId = matchedDirect ? matchedDirect.driverId : rawBookSegment;
 
-  if (availableDrivers.length > 0) {
+  const svcApi = window.openrideBookServices;
+  if (matchedDirect && svcApi && !params.get("service")) {
+    svcApi.setService(matchedDirect.primaryRole || "mobility.passenger.private", { silentCallback: true });
+  }
+
+  function repopulateDriverSelectForService(serviceKey, preferDirectDriver) {
     const sel = document.getElementById("driverSelect");
-    sel.innerHTML = "";
-    sel.add(new Option("🌐 Qualquer motorista verificado (Pedido Aberto com faixa de preço)", "__open__"));
-    for (const d of availableDrivers) {
-      sel.add(new Option(`${d.displayName} (${d.serviceArea.city}/${d.serviceArea.state} · ${d.vehicleClass})`, d.driverId));
-    }
-    document.getElementById("driverSelectorWrap").classList.remove("hidden");
-    if (matchedDirect) {
-      sel.value = matchedDirect.driverId;
-      renderDirectModeHeader(matchedDirect);
+    const filtered = svcApi
+      ? availableDrivers.filter((d) => svcApi.driverMatchesService(d, serviceKey))
+      : availableDrivers;
+    const svcMeta = svcApi ? svcApi.getServiceMeta(serviceKey) : null;
+    if (filtered.length > 0) {
+      sel.innerHTML = "";
+      sel.add(
+        new Option(
+          svcMeta?.openOptionLabel || "🌐 Qualquer prestador verificado (Pedido Aberto com faixa de preço)",
+          "__open__",
+        ),
+      );
+      for (const d of filtered) {
+        const titleTag = d.jobTitle ? ` · ${d.jobTitle}` : ` · ${d.vehicleClass}`;
+        sel.add(new Option(`${d.displayName} (${d.serviceArea.city}/${d.serviceArea.state}${titleTag})`, d.driverId));
+      }
+      document.getElementById("driverSelectorWrap").classList.remove("hidden");
+      if (preferDirectDriver && filtered.some((d) => d.driverId === preferDirectDriver.driverId)) {
+        sel.value = preferDirectDriver.driverId;
+        renderDirectModeHeader(preferDirectDriver);
+      } else {
+        sel.value = "__open__";
+        renderOpenModeHeader();
+      }
     } else {
-      sel.value = "__open__";
+      sel.innerHTML = "";
+      document.getElementById("driverSelectorWrap").classList.add("hidden");
       renderOpenModeHeader();
     }
-    sel.addEventListener("change", () => {
-      if (sel.value === "__open__") {
-        renderOpenModeHeader();
-      } else {
-        const picked = availableDrivers.find((d) => d.driverId === sel.value);
-        if (picked) renderDirectModeHeader(picked);
-      }
-    });
-  } else {
-    document.getElementById("driverSelectorWrap").classList.add("hidden");
-    renderOpenModeHeader();
-    if (!requestedDriverId) {
-      document.getElementById("statusMsg").textContent =
-        "Nenhum motorista verificado disponível agora — você pode publicar seu Pedido Aberto mesmo assim e motoristas recém-aprovados serão avisados.";
+  }
+
+  const initialServiceKey = svcApi ? svcApi.getActiveServiceKey() : "mobility.passenger.private";
+  repopulateDriverSelectForService(initialServiceKey, matchedDirect);
+
+  const selEl = document.getElementById("driverSelect");
+  selEl.addEventListener("change", () => {
+    if (selEl.value === "__open__") {
+      renderOpenModeHeader();
+    } else {
+      const picked = availableDrivers.find((d) => d.driverId === selEl.value);
+      if (picked) renderDirectModeHeader(picked);
     }
+  });
+
+  if (svcApi) {
+    svcApi.onServiceChange((nextKey) => {
+      repopulateDriverSelectForService(nextKey, null);
+    });
+  }
+
+  if (availableDrivers.length === 0 && !requestedDriverId) {
+    document.getElementById("statusMsg").textContent =
+      "Nenhum prestador verificado disponível agora — você pode publicar seu Pedido Aberto mesmo assim e agentes recém-aprovados serão avisados.";
   }
 
   // Wave 9.2 + Wave 14: Permanent /book/:driverId status & Progressive Onboarding preview (?preview=1)

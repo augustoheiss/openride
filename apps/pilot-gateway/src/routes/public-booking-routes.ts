@@ -1,6 +1,9 @@
 import express from "express";
 import {
+  CANONICAL_SERVICE_ROLES,
   OPENRIDE_APP_VERSION,
+  OPENRIDE_DISPATCH_PROTOCOL_VERSION,
+  ROLE_COMPLIANCE_MATRIX,
   RideConfirmCommandSchema,
   RideQuoteOfferSchema,
   RideQuoteRequestSchema,
@@ -41,6 +44,7 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
     buildBookingTrackingSnapshot,
     buildDriverAvatarUrl,
     cancelTokensByIdempotency,
+    carpoolStore,
     chatRateLimiter,
     directory,
     drivers,
@@ -116,6 +120,46 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
       return res.json({
         models: BRAZIL_VEHICLE_CATALOG,
         features: VEHICLE_FEATURE_OPTIONS,
+      });
+    });
+
+  router.get("/api/public/roles", async (_req, res) => {
+      await enforceAllApprovedCnhValidity();
+      const nowIso = nowFn().toISOString();
+      const activeDrivers = [...drivers.values()];
+      const countByRole = new Map<string, number>();
+      for (const srv of activeDrivers) {
+        const roles =
+          srv.policy.serviceRoles && srv.policy.serviceRoles.length > 0
+            ? srv.policy.serviceRoles
+            : [srv.policy.primaryRole ?? "mobility.passenger.private"];
+        for (const r of new Set(roles)) {
+          countByRole.set(r, (countByRole.get(r) ?? 0) + 1);
+        }
+      }
+      const openCarpoolRoutes = carpoolStore.searchRoutes({ nowIso });
+      const roles = CANONICAL_SERVICE_ROLES.map((role) => {
+        const rule = ROLE_COMPLIANCE_MATRIX[role];
+        const category = role.split(".")[0] ?? "mobility";
+        return {
+          role,
+          category,
+          defaultJobTitle: resolveDefaultJobTitle(role),
+          complianceLabel: rule.labelPtBr,
+          earRequired: rule.earRequired,
+          cnhRequired: rule.cnhRequired,
+          crlvRequired: rule.crlvRequired,
+          allowedCnhCategories: rule.allowedCnhCategories,
+          pricingMode: rule.pricingMode,
+          activeAgentsCount: countByRole.get(role) ?? 0,
+        };
+      });
+      return res.json({
+        protocolVersion: OPENRIDE_DISPATCH_PROTOCOL_VERSION,
+        mode,
+        totalActiveAgents: activeDrivers.length,
+        totalOpenCarpoolRoutes: openCarpoolRoutes.length,
+        roles,
       });
     });
 

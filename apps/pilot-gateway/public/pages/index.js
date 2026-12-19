@@ -3,38 +3,145 @@ if ("serviceWorker" in navigator) {
 }
 
 function escapeHtml(str) {
-  return String(str)
+  return String(str ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 }
 
-function switchHeroTab(tab) {
-  const isPax = tab === "passenger";
-  document.getElementById("tabPassengerBtn").classList.toggle("active", isPax);
-  document.getElementById("tabDriverBtn").classList.toggle("active", !isPax);
-  document.getElementById("tabPassengerBtn").setAttribute("aria-selected", isPax ? "true" : "false");
-  document.getElementById("tabDriverBtn").setAttribute("aria-selected", !isPax ? "true" : "false");
-  document.getElementById("heroQuickForm").classList.toggle("hidden", !isPax);
-  document.getElementById("heroDriverPane").classList.toggle("hidden", isPax);
+const HERO_SERVICE_CONFIG = {
+  "mobility.passenger.private": {
+    hint: "Corrida particular direta com motoristas verificados (CNH + EAR e CRLV-e) — preço fechado antes de sair e Pix direto.",
+    pickupLabel: "De onde você sai?",
+    pickupPlaceholder: "Ex.: Av. Paulista, 1578, São Paulo",
+    dropoffLabel: "Para onde você vai?",
+    dropoffPlaceholder: "Ex.: Aeroporto de Congonhas",
+    cta: "Solicitar Corrida (0% Taxa) →",
+    footnote: "✓ Sem comissão (R$ 0,00) · ✓ Pagar no embarque via Pix · ✓ Identidade pública did:key assinada",
+  },
+  "roadside.tow_truck": {
+    hint: "Guincho plataforma 24h com validação determinística de peso do carro, altura de garagem, patins e cabo antes do resgate.",
+    pickupLabel: "Onde está o veículo parado?",
+    pickupPlaceholder: "Ex.: BR-277 km 98 ou Rua XV de Novembro, Curitiba",
+    dropoffLabel: "Para qual oficina ou endereço levar?",
+    dropoffPlaceholder: "Ex.: Oficina Centro ou residência",
+    cta: "Acionar Guincho 24h →",
+    footnote: "✓ CNH + CRLV-e verificados · ✓ Sem intermediário comendo 35% · ✓ Pix direto ao guincheiro",
+  },
+  "mobility.carpool.cost_share": {
+    hint: "Carona solidária sem fins lucrativos (estilo BlaBlaCar): pontos fixos escolhidos pelo motorista e rateio travado abaixo do teto legal.",
+    pickupLabel: "Cidade ou ponto de partida",
+    pickupPlaceholder: "Ex.: Curitiba",
+    dropoffLabel: "Cidade de destino",
+    dropoffPlaceholder: "Ex.: Joinville",
+    cta: "Buscar Rotas de Carona →",
+    footnote: "✓ Teto legal sem lucro garantido pelo protocolo · ✓ Corredor H3 · ✓ Reserva atômica de assento",
+  },
+  "logistics.delivery.moto": {
+    hint: "Entrega rápida com entregadores autônomos (moto, bike ou carro), código de retirada e 0% de comissão de app.",
+    pickupLabel: "Endereço de retirada",
+    pickupPlaceholder: "Ex.: Rua da Loja, 120, Centro",
+    dropoffLabel: "Endereço de entrega",
+    dropoffPlaceholder: "Ex.: Av. Batel, 1500, Apto 42",
+    cta: "Solicitar Entrega Rápida →",
+    footnote: "✓ Escolha moto, bike ou carro · ✓ Código de conferência · ✓ 100% do frete no Pix do entregador",
+  },
+  "logistics.freight.light": {
+    hint: "Carreto leve ou mudança com caminhão baú — informe porte, ajudante e escadas sem intermediários.",
+    pickupLabel: "Local de carga",
+    pickupPlaceholder: "Ex.: Água Verde, Curitiba - PR",
+    dropoffLabel: "Local de descarga",
+    dropoffPlaceholder: "Ex.: São José dos Pinhais - PR",
+    cta: "Solicitar Frete / Mudança →",
+    footnote: "✓ Carreto leve ou mudança pesada · ✓ Negociação transparente · ✓ Zero comissão de plataforma",
+  },
+};
+
+const ROLE_LABELS_PT = {
+  "mobility.passenger.private": "🚗 Motorista",
+  "mobility.carpool.cost_share": "🛣️ Carona",
+  "mobility.pet": "🐾 Pet",
+  "mobility.accessible": "♿ Acessível",
+  "mobility.charter_van": "🚐 Van",
+  "roadside.tow_truck": "🚛 Guincho",
+  "roadside.assistance": "🔧 Socorro",
+  "logistics.delivery.moto": "🏍️ Motoboy",
+  "logistics.delivery.bicycle": "🚲 Bike",
+  "logistics.delivery.car": "📦 Entrega Carro",
+  "logistics.freight.light": "🚚 Frete Leve",
+  "logistics.moving.heavy": "🚛 Mudança",
+  "logistics.rural": "🚜 Rural",
+  "commerce.merchant.restaurant": "🍽️ Restaurante",
+  "commerce.merchant.pharmacy": "💊 Farmácia",
+  "commerce.merchant.retail": "🏪 Comércio",
+};
+
+let activeHeroMode = "mobility.passenger.private";
+let activeDirectoryFilter = "";
+let directoryAbortController = null;
+let directorySeq = 0;
+let currentInspectorData = null;
+
+function switchHeroMode(mode) {
+  activeHeroMode = mode;
+  const isProvider = mode === "provider";
+  document.querySelectorAll("[data-hero-mode]").forEach((btn) => {
+    const selected = btn.getAttribute("data-hero-mode") === mode;
+    btn.classList.toggle("active", selected);
+    btn.setAttribute("aria-selected", selected ? "true" : "false");
+  });
+
+  document.getElementById("heroQuickForm")?.classList.toggle("hidden", isProvider);
+  document.getElementById("heroDriverPane")?.classList.toggle("hidden", !isProvider);
+
   const titleEl = document.getElementById("heroMainTitle");
   const subEl = document.getElementById("heroMainSub");
-  if (!isPax) {
-    titleEl.innerHTML = 'Atenda seus clientes no WhatsApp com <span class="em-green">0% de taxa.</span>';
-    subEl.innerHTML =
-      'Tenha seu <strong>próprio link de agendamentos</strong>, tabela de preços, <strong>Pix direto na sua conta</strong> e carteira de lucro real (R$/h) — sem comissão de aplicativo.';
-  } else {
-    titleEl.innerHTML = 'Viaje com motorista de confiança. <span class="em-green">Taxa zero.</span> Segurança em tempo real.';
-    subEl.innerHTML =
-      'Agendamento direto com motoristas verificados (<strong>CNH + EAR</strong> e <strong>CRLV-e</strong>), preço combinado antes de sair, <strong>Pix direto no embarque</strong> e acompanhamento da rota em tempo real — sem intermediários ficando com 30% a 40% da corrida.';
+  if (isProvider) {
+    if (titleEl) {
+      titleEl.innerHTML =
+        'Sua identidade pública A2A. <span class="em-green">0% de taxa.</span> Todos os seus serviços numa conta.';
+    }
+    if (subEl) {
+      subEl.innerHTML =
+        'Receba sua chave pública <strong>Ed25519 (<code>did:key</code>)</strong>, link permanente de agendamento, <strong>Pix direto</strong> e ative múltiplos papéis (motorista, guincho, entregas, frete ou carona) no mesmo painel.';
+    }
+    return;
   }
+
+  if (titleEl) {
+    titleEl.innerHTML =
+      'Um protocolo aberto para qualquer serviço. <span class="em-green">Taxa zero.</span> Sem dono do banco de dados.';
+  }
+  if (subEl) {
+    subEl.innerHTML =
+      'Motoristas particulares, guinchos 24h, caronas solidárias, entregas e fretes com <strong>identidade pública Ed25519 (<code>did:key</code>)</strong>, <strong>Pix direto</strong> e <strong>interoperabilidade A2A v1.0 + MCP</strong> — descobríveis por humanos ou por qualquer outro app sem invadir o banco de dados de ninguém.';
+  }
+
+  const cfg = HERO_SERVICE_CONFIG[mode] || HERO_SERVICE_CONFIG["mobility.passenger.private"];
+  const hintEl = document.getElementById("heroServiceHint");
+  const pLabel = document.getElementById("heroPickupLabel");
+  const pInput = document.getElementById("heroPickup");
+  const dLabel = document.getElementById("heroDropoffLabel");
+  const dInput = document.getElementById("heroDropoff");
+  const ctaBtn = document.getElementById("heroSubmitBtn");
+  const footEl = document.getElementById("heroTrustFootnote");
+  if (hintEl) hintEl.textContent = cfg.hint;
+  if (pLabel) pLabel.textContent = cfg.pickupLabel;
+  if (pInput) pInput.placeholder = cfg.pickupPlaceholder;
+  if (dLabel) dLabel.textContent = cfg.dropoffLabel;
+  if (dInput) dInput.placeholder = cfg.dropoffPlaceholder;
+  if (ctaBtn) ctaBtn.textContent = cfg.cta;
+  if (footEl) footEl.textContent = cfg.footnote;
 }
 
-document.getElementById("tabPassengerBtn")?.addEventListener("click", () => switchHeroTab("passenger"));
-document.getElementById("tabDriverBtn")?.addEventListener("click", () => switchHeroTab("driver"));
+document.querySelectorAll("[data-hero-mode]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const m = btn.getAttribute("data-hero-mode");
+    if (m) switchHeroMode(m);
+  });
+});
 
-// Auto-select Driver landing experience on /motoristas or ?perfil=motorista
 (function initProfileLanding() {
   const params = new URLSearchParams(window.location.search);
   const isDriverLanding =
@@ -42,142 +149,322 @@ document.getElementById("tabDriverBtn")?.addEventListener("click", () => switchH
     params.get("perfil") === "motorista" ||
     params.get("profile") === "driver";
   if (isDriverLanding) {
-    switchHeroTab("driver");
-    const navHome = document.getElementById("navHomeLink");
-    const navDrv = document.getElementById("navDriversLandingLink");
-    if (navHome) navHome.classList.remove("active");
-    if (navDrv) navDrv.classList.add("active");
+    switchHeroMode("provider");
   }
 })();
 
-function submitQuickRide(e) {
+function submitQuickService(e) {
   e.preventDefault();
-  const pickup = document.getElementById("heroPickup").value.trim();
-  const dropoff = document.getElementById("heroDropoff").value.trim();
+  const pickup = (document.getElementById("heroPickup")?.value || "").trim();
+  const dropoff = (document.getElementById("heroDropoff")?.value || "").trim();
   const qs = new URLSearchParams();
+  if (activeHeroMode && activeHeroMode !== "provider") {
+    qs.set("service", activeHeroMode);
+  }
   if (pickup) qs.set("pickup", pickup);
   if (dropoff) qs.set("dropoff", dropoff);
   const query = qs.toString();
   window.location.href = query ? `/book?${query}` : "/book";
 }
 
-document.getElementById("heroQuickForm")?.addEventListener("submit", submitQuickRide);
+document.getElementById("heroQuickForm")?.addEventListener("submit", submitQuickService);
 
 function formatIntBrl(num) {
   return Math.round(num).toLocaleString("pt-BR");
 }
 
 function updateEarningsCalc() {
-  const rides = Number(document.getElementById("calcRidesPerDay").value || 8);
-  const avgFare = Number(document.getElementById("calcAvgFare").value || 35);
-  document.getElementById("calcRidesOut").textContent = String(rides);
-  document.getElementById("calcFareOut").textContent = `R$ ${avgFare}`;
-  // 26 working days/month, comparing 30% platform take vs 0% OpenRide
+  const rides = Number(document.getElementById("calcRidesPerDay")?.value || 8);
+  const avgFare = Number(document.getElementById("calcAvgFare")?.value || 35);
+  const ridesOut = document.getElementById("calcRidesOut");
+  const fareOut = document.getElementById("calcFareOut");
+  if (ridesOut) ridesOut.textContent = String(rides);
+  if (fareOut) fareOut.textContent = `R$ ${avgFare}`;
   const monthlyExtra = rides * avgFare * 26 * 0.3;
   const yearlyExtra = monthlyExtra * 12;
-  document.getElementById("calcMonthlyExtra").textContent = `+ R$ ${formatIntBrl(monthlyExtra)}`;
-  document.getElementById("calcYearlyExtra").textContent = `+ R$ ${formatIntBrl(yearlyExtra)}`;
+  const mEl = document.getElementById("calcMonthlyExtra");
+  const yEl = document.getElementById("calcYearlyExtra");
+  if (mEl) mEl.textContent = `+ R$ ${formatIntBrl(monthlyExtra)}`;
+  if (yEl) yEl.textContent = `+ R$ ${formatIntBrl(yearlyExtra)}`;
 }
 
 document.getElementById("calcRidesPerDay")?.addEventListener("input", updateEarningsCalc);
 document.getElementById("calcAvgFare")?.addEventListener("input", updateEarningsCalc);
 
-async function loadHomeLive() {
+function renderAgentCard(d) {
+  const verified = d.compliance?.verificationLevel === "kyc_verified";
+  const primary = d.primaryRole || "mobility.passenger.private";
+  const roles = Array.isArray(d.serviceRoles) && d.serviceRoles.length > 0 ? d.serviceRoles : [primary];
+  const isTow = primary === "roadside.tow_truck";
+  const isCarpool = primary === "mobility.carpool.cost_share";
+  const isDelivery = primary.startsWith("logistics.delivery");
+  const isFreight = primary.startsWith("logistics.freight") || primary.startsWith("logistics.moving");
+
+  const badgeHtml = verified
+    ? `<span class="pill">${
+        isTow
+          ? "✓ Guincho Verificado"
+          : isCarpool
+            ? "✓ Carona Solidária"
+            : isDelivery
+              ? "✓ Entregador Verificado"
+              : isFreight
+                ? "✓ Frete Verificado"
+                : "✓ CNH + EAR Verificada"
+      }</span>`
+    : `<span class="pill demo">${isTow ? "Guincho · Rede" : isCarpool ? "Carona · Rede" : "Rede Verificada"}</span>`;
+
+  const roleLabel = d.jobTitle || ROLE_LABELS_PT[primary] || "Agente OpenRide";
+  const rolePills = roles
+    .slice(0, 4)
+    .map((r) => `<span class="or-role-tag">${escapeHtml(ROLE_LABELS_PT[r] || r)}</span>`)
+    .join("");
+
+  const didBadge = d.agentDidShort
+    ? `<div class="muted" style="font-size:0.75rem;font-family:var(--font-mono);margin-top:8px;" title="Identidade Pública Ed25519 (RFC-0002)">🔑 ${escapeHtml(d.agentDidShort)}${d.cardSignatureVerified ? " · Assinado Ed25519" : ""}</div>`
+    : "";
+
+  const ctaPrefix = isTow ? "Acionar" : isCarpool ? "Ver Carona de" : isDelivery ? "Pedir Entrega ·" : isFreight ? "Cotar Frete ·" : "Agendar com";
+  const cardUrl = d.agentCardUrl || `/a2a/${encodeURIComponent(d.driverId)}/.well-known/agent-card.json`;
+
+  return `
+    <article class="or-driver-card">
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:6px;">
+          <div>
+            <strong style="font-size:1.02rem;display:block;">${escapeHtml(d.displayName)}</strong>
+            <span class="muted" style="font-size:0.78rem;">${escapeHtml(roleLabel)}</span>
+          </div>
+          ${badgeHtml}
+        </div>
+        <div class="muted" style="font-size:0.84rem;">
+          ${escapeHtml(d.serviceArea?.city || "-")}/${escapeHtml(d.serviceArea?.state || "-")}
+        </div>
+        <div class="or-role-tags">${rolePills}</div>
+        ${didBadge}
+      </div>
+      <div style="display:grid;gap:6px;margin-top:6px;">
+        <a href="/book/${encodeURIComponent(d.driverId)}?service=${encodeURIComponent(primary)}" class="btn green small" style="margin:0;">${ctaPrefix} ${escapeHtml(d.displayName)} →</a>
+        <button type="button" class="secondary small" style="margin:0;" data-inspect-driver="${escapeHtml(d.driverId)}" data-inspect-name="${escapeHtml(d.displayName)}" data-inspect-did="${escapeHtml(d.agentDid || "")}" data-inspect-url="${escapeHtml(cardUrl)}">
+          🪪 Inspecionar AgentCard (A2A JSON)
+        </button>
+      </div>
+    </article>`;
+}
+
+// Explicit FSM + AbortController for Live Directory Role Filter
+async function loadDirectoryAgents(roleFilter) {
+  activeDirectoryFilter = roleFilter;
+  document.querySelectorAll("[data-role-filter]").forEach((btn) => {
+    const selected = (btn.getAttribute("data-role-filter") || "") === roleFilter;
+    btn.classList.toggle("active", selected);
+    btn.setAttribute("aria-selected", selected ? "true" : "false");
+  });
+
+  const grid = document.getElementById("homeDriversGrid");
+  if (!grid) return;
+
+  if (directoryAbortController) directoryAbortController.abort();
+  directoryAbortController = new AbortController();
+  const reqId = ++directorySeq;
+
+  grid.innerHTML = `<div class="card muted" style="grid-column:1 / -1;">Consultando agentes públicos A2A...</div>`;
+
   try {
-    const [cfgRes, snapRes, drvRes] = await Promise.all([
-      fetch("/api/public/config"),
-      fetch("/api/telemetry/snapshot"),
-      fetch("/api/public/drivers"),
-    ]);
-    const cfg = await cfgRes.json();
-    const snap = await snapRes.json();
-    const drvData = await drvRes.json();
+    const qs = roleFilter ? `?role=${encodeURIComponent(roleFilter)}` : "";
+    const res = await fetch(`/api/public/drivers${qs}`, { signal: directoryAbortController.signal });
+    if (reqId !== directorySeq) return;
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const drivers = Array.isArray(data.drivers) ? data.drivers : [];
 
-    if (cfg.supportPixEnabled) {
-      document.getElementById("footerSupportLink").classList.remove("hidden");
-    }
-
-    const pill = document.getElementById("heroModePill");
-    const pillText = document.getElementById("heroModeText");
-    if (cfg.mode === "real") {
-      pill.className = "pill";
-      pillText.textContent = "MODO REAL ATIVO · CNH + EAR Obrigatória · Taxa R$ 0,00";
-    } else {
-      pill.className = "pill demo";
-      pillText.textContent = "AMBIENTE DEMO INTERATIVO · Taxa Plataforma R$ 0,00";
-    }
-
-    const active = snap?.totals?.activeVehicles ?? 0;
-    const avail = snap?.totals?.availableVehicles ?? 0;
-    const metaEl = document.getElementById("shieldTelemetryMeta");
-    if (active > 0) {
-      metaEl.textContent = `${active} ativo(s) agora · ${avail} livre(s)`;
-    } else {
-      metaEl.textContent = "Link particular grátis · Pix direto · 0% taxa";
-    }
-
-    const grid = document.getElementById("homeDriversGrid");
-    const drivers = drvData.drivers || [];
     if (drivers.length === 0) {
+      const roleHint = roleFilter ? ROLE_LABELS_PT[roleFilter] || roleFilter : "esta categoria";
       grid.innerHTML = `
         <div class="card card--trust" style="grid-column:1 / -1;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;">
           <div>
-            <h3 style="margin:0 0 4px;">Peça sua corrida com sua faixa de preço</h3>
-            <p class="muted" style="margin:0;">Informe origem, destino e quanto quer pagar (mínimo e máximo). O primeiro motorista verificado (CNH + EAR) que aceitar fecha na hora com taxa zero.</p>
+            <h3 style="margin:0 0 4px;">Nenhum agente ativo em ${escapeHtml(roleHint)} nesta rede ainda</h3>
+            <p class="muted" style="margin:0;">
+              Em Modo Real não exibimos perfis falsos. Você pode publicar um pedido aberto com sua faixa de preço ou cadastrar o primeiro agente desta categoria com 0% de comissão.
+            </p>
           </div>
-          <a href="/book" class="cta-link" style="min-height:42px;padding:8px 16px;">Fazer Pedido Aberto →</a>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <a href="/book${roleFilter ? `?service=${encodeURIComponent(roleFilter)}` : ""}" class="btn green small" style="width:auto;margin:0;">Fazer Pedido Aberto →</a>
+            <a href="/cadastro" class="btn secondary small" style="width:auto;margin:0;">Cadastrar Primeiro Agente</a>
+          </div>
         </div>`;
       return;
     }
 
-    grid.innerHTML = drivers
-      .map((d) => {
-        const verified = d.compliance?.verificationLevel === "kyc_verified";
-        const isTow = d.primaryRole === "roadside.tow_truck";
-        const isCarpool = d.primaryRole === "mobility.carpool.cost_share";
-        const badgeHtml = verified
-          ? `<span class="pill">${isTow ? "✓ Guincho Verificado" : isCarpool ? "✓ Carona Solidária · Rateio" : "✓ CNH + EAR Verificada"}</span>`
-          : `<span class="pill demo">${isTow ? "Guincho · Em validação" : isCarpool ? "Carona · Em validação" : d.compliance?.hasEarDeclaration ? "EAR Declarado" : "Em validação"}</span>`;
-        const roleLabel =
-          d.jobTitle ||
-          (isTow
-            ? "Guincho Plataforma & Resgate"
-            : isCarpool
-              ? "Carona Solidária (Rateio de Custos)"
-              : "Motorista Particular");
-        const didBadge = d.agentDidShort
-          ? `<div class="muted" style="font-size:0.75rem;font-family:var(--font-mono);margin-top:6px;" title="Identidade Pública Ed25519 (RFC-0002)">🔑 ${escapeHtml(d.agentDidShort)}${d.cardSignatureVerified ? " · Assinado" : ""}</div>`
-          : "";
-        const handoffRow = isCarpool
-          ? `Modalidade: <strong>Rateio sem fins lucrativos · Pontos fixos</strong>`
-          : `Indicação entre colegas: <strong>${d.supportsHandoff ? "Ativa (rede confiável)" : "Atendimento direto"}</strong>`;
-        const ctaPrefix = isTow ? "Acionar" : isCarpool ? "Ver Carona de" : "Agendar com";
-        return `
-          <article class="or-driver-card">
-            <div>
-              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:6px;">
-                <div>
-                  <strong style="font-size:1.02rem;display:block;">${escapeHtml(d.displayName)}</strong>
-                  <span class="muted" style="font-size:0.78rem;">${escapeHtml(roleLabel)}</span>
-                </div>
-                ${badgeHtml}
-              </div>
-              <div class="muted" style="font-size:0.85rem;">
-                ${escapeHtml(d.serviceArea?.city || "-")}/${escapeHtml(d.serviceArea?.state || "-")}${isTow || isCarpool ? "" : ` · Classe ${escapeHtml(d.vehicleClass)}`}
-              </div>
-              <div class="muted" style="font-size:0.82rem;margin-top:4px;">
-                ${handoffRow}
-              </div>
-              ${didBadge}
-            </div>
-            <a href="/book/${encodeURIComponent(d.driverId)}" class="btn green" style="margin-top:4px;">${ctaPrefix} ${escapeHtml(d.displayName)} →</a>
-          </article>`;
-      })
-      .join("");
+    grid.innerHTML = drivers.map(renderAgentCard).join("");
+  } catch (err) {
+    if (err && err.name === "AbortError") return;
+    if (reqId !== directorySeq) return;
+    grid.innerHTML = `<div class="card muted" style="grid-column:1 / -1;">Não foi possível carregar o diretório agora. Tente atualizar a página.</div>`;
+  }
+}
+
+document.getElementById("directoryFilterBar")?.addEventListener("click", (ev) => {
+  const btn = ev.target instanceof Element ? ev.target.closest("[data-role-filter]") : null;
+  if (!btn) return;
+  const role = btn.getAttribute("data-role-filter") || "";
+  void loadDirectoryAgents(role);
+});
+
+// Native <dialog> AgentCard Inspector
+async function openAgentCardInspector(driverId, name, did, url) {
+  const dialog = document.getElementById("agentCardInspectorDialog");
+  const titleEl = document.getElementById("inspectorTitle");
+  const metaEl = document.getElementById("inspectorMeta");
+  const preEl = document.getElementById("inspectorJsonPre");
+  const rawLink = document.getElementById("openInspectorRawLink");
+  const copyMsg = document.getElementById("inspectorCopyMsg");
+  if (!dialog) return;
+
+  const fullUrl = url.startsWith("http") ? url : `${window.location.origin}${url}`;
+  currentInspectorData = { driverId, name, did, url: fullUrl };
+  if (titleEl) titleEl.textContent = `${name} — AgentCard Assinado`;
+  if (metaEl) metaEl.textContent = did ? `Identidade Pública: ${did}` : `Endpoint: ${fullUrl}`;
+  if (rawLink) rawLink.href = fullUrl;
+  if (copyMsg) copyMsg.textContent = "";
+  if (preEl) preEl.textContent = "Carregando JSON assinado em Ed25519...";
+
+  if (typeof dialog.showModal === "function") dialog.showModal();
+  else dialog.setAttribute("open", "");
+
+  try {
+    const res = await fetch(`/a2a/${encodeURIComponent(driverId)}/.well-known/agent-card.json`);
+    const json = await res.json();
+    if (preEl) preEl.textContent = JSON.stringify(json, null, 2);
+  } catch {
+    if (preEl) preEl.textContent = "Erro ao buscar AgentCard do agente.";
+  }
+}
+
+document.getElementById("homeDriversGrid")?.addEventListener("click", (ev) => {
+  const btn = ev.target instanceof Element ? ev.target.closest("[data-inspect-driver]") : null;
+  if (!btn) return;
+  void openAgentCardInspector(
+    btn.getAttribute("data-inspect-driver") || "",
+    btn.getAttribute("data-inspect-name") || "Agente",
+    btn.getAttribute("data-inspect-did") || "",
+    btn.getAttribute("data-inspect-url") || "",
+  );
+});
+
+document.getElementById("closeInspectorBtn")?.addEventListener("click", () => {
+  const dialog = document.getElementById("agentCardInspectorDialog");
+  if (dialog && typeof dialog.close === "function") dialog.close();
+});
+
+async function copyInspectorText(text, label) {
+  const copyMsg = document.getElementById("inspectorCopyMsg");
+  try {
+    await navigator.clipboard.writeText(text);
+    if (copyMsg) copyMsg.innerHTML = `<span class="ok">✓ ${escapeHtml(label)} copiado!</span>`;
+  } catch {
+    if (copyMsg) copyMsg.textContent = text;
+  }
+}
+
+document.getElementById("copyInspectorDidBtn")?.addEventListener("click", () => {
+  if (currentInspectorData?.did) void copyInspectorText(currentInspectorData.did, "did:key");
+});
+document.getElementById("copyInspectorUrlBtn")?.addEventListener("click", () => {
+  if (currentInspectorData?.url) void copyInspectorText(currentInspectorData.url, "URL do AgentCard");
+});
+document.getElementById("copyInspectorCurlBtn")?.addEventListener("click", () => {
+  if (currentInspectorData?.url) {
+    void copyInspectorText(`curl -s "${currentInspectorData.url}" | jq .`, "Comando curl");
+  }
+});
+
+async function loadHomeLive() {
+  try {
+    const [cfgRes, snapRes, rolesRes, issuerRes] = await Promise.all([
+      fetch("/api/public/config"),
+      fetch("/api/telemetry/snapshot"),
+      fetch("/api/public/roles"),
+      fetch("/.well-known/openride-issuer.json"),
+    ]);
+    const cfg = await cfgRes.json();
+    const snap = await snapRes.json();
+    const rolesData = rolesRes.ok ? await rolesRes.json() : null;
+    const issuer = issuerRes.ok ? await issuerRes.json() : null;
+
+    if (cfg.supportPixEnabled) {
+      document.getElementById("footerSupportLink")?.classList.remove("hidden");
+    }
+
+    const totalAgents = rolesData?.totalActiveAgents ?? 0;
+    const totalCarpools = rolesData?.totalOpenCarpoolRoutes ?? 0;
+
+    const pill = document.getElementById("heroModePill");
+    const pillText = document.getElementById("heroModeText");
+    if (pill && pillText) {
+      if (cfg.mode === "real") {
+        pill.className = "pill";
+        pillText.textContent = `MODO REAL · A2A v1.0 / RFC-0002 · ${totalAgents} agente(s) · Taxa R$ 0,00`;
+      } else {
+        pill.className = "pill demo";
+        pillText.textContent = `AMBIENTE PREVIEW DEMO · A2A v1.0 / RFC-0002 · ${totalAgents} agentes sintéticos`;
+      }
+    }
+
+    const activeVeh = snap?.totals?.activeVehicles ?? 0;
+    const metaEl = document.getElementById("shieldTelemetryMeta");
+    if (metaEl) {
+      metaEl.textContent =
+        activeVeh > 0
+          ? `${activeVeh} ativo(s) no mapa · 0% taxa`
+          : `${totalAgents} agente(s) · ${totalCarpools} carona(s)`;
+    }
+
+    if (issuer?.issuerDid) {
+      const didEl = document.getElementById("passportIssuerDid");
+      if (didEl) didEl.textContent = issuer.issuerDid;
+    }
+    if (issuer?.protocolVersion) {
+      const verEl = document.getElementById("passportProtocolVersion");
+      if (verEl) verEl.textContent = `v${issuer.protocolVersion} · Ed25519`;
+    }
+    const agCountEl = document.getElementById("passportActiveAgents");
+    const cpCountEl = document.getElementById("passportOpenCarpools");
+    if (agCountEl) agCountEl.textContent = String(totalAgents);
+    if (cpCountEl) cpCountEl.textContent = String(totalCarpools);
+
+    if (rolesData && Array.isArray(rolesData.roles)) {
+      const byRole = new Map(rolesData.roles.map((r) => [r.role, r.activeAgentsCount || 0]));
+      const sumPrefix = (prefix) =>
+        rolesData.roles
+          .filter((r) => r.role === prefix || r.role.startsWith(`${prefix}.`))
+          .reduce((acc, r) => acc + (r.activeAgentsCount || 0), 0);
+
+      const setCount = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = String(val);
+      };
+      setCount("countRoleAll", totalAgents);
+      setCount("countRolePassenger", byRole.get("mobility.passenger.private") || 0);
+      setCount("countRoleTow", byRole.get("roadside.tow_truck") || 0);
+      setCount("countRoleCarpool", byRole.get("mobility.carpool.cost_share") || 0);
+      setCount("countRoleDelivery", sumPrefix("logistics.delivery"));
+      setCount("countRoleFreight", sumPrefix("logistics.freight") + sumPrefix("logistics.moving"));
+      setCount("countRoleMerchant", sumPrefix("commerce.merchant"));
+
+      document.querySelectorAll("[data-role-count]").forEach((el) => {
+        const key = el.getAttribute("data-role-count") || "";
+        const n = key.includes(".") ? sumPrefix(key) : 0;
+        if (n > 0) {
+          el.textContent = `${key} · ${n} ativo(s)`;
+        }
+      });
+    }
   } catch {
     // Graceful fallback if offline
   }
 }
 
 updateEarningsCalc();
-loadHomeLive();
+void loadHomeLive();
+void loadDirectoryAgents("");

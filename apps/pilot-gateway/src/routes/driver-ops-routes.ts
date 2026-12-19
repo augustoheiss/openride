@@ -8,14 +8,22 @@ import {
 } from "../driver-auth.js";
 import path from "node:path";
 import fs from "node:fs";
+import { z } from "zod";
 import { loadDriverPolicyFromFile, saveDriverPolicyAtomic } from "@openride/agents";
 import {
+  CANONICAL_SERVICE_ROLES,
   DriverPolicySchema,
   OPENRIDE_APP_VERSION,
+  ROLE_COMPLIANCE_MATRIX,
+  ServiceRoleSchema,
+  TowTruckCapabilitiesSchema,
+  assertNoPiiInAgentCardMetadata,
   formatShortDid,
   generatePixBrCode,
+  getRoleComplianceRule,
   resolveDefaultJobTitle,
   type KycDocumentKind,
+  type ServiceRole,
 } from "@openride/protocol";
 import { buildRideNavigationLinks } from "../dispatch-matcher.js";
 import { normalizeBrazilWhatsAppE164 } from "../whatsapp-alerts.js";
@@ -132,6 +140,37 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           ? policy.serviceRoles
           : [primaryRole];
       const jobTitle = policy.jobTitle?.trim() || resolveDefaultJobTitle(primaryRole);
+      const isApprovedKyc = verification.status === "APPROVED";
+      const hasVerifiedEar = Boolean(verification.earConfirmed);
+      const verifiedCnhCat = verification.cnhCategory;
+      const roleEligibility = CANONICAL_SERVICE_ROLES.map((role) => {
+        const rule = ROLE_COMPLIANCE_MATRIX[role];
+        let allowedNow = true;
+        let reasonPtBr: string | undefined;
+        if (requireKyc && isApprovedKyc) {
+          if (rule.earRequired && !hasVerifiedEar) {
+            allowedNow = false;
+            reasonPtBr = "Requer CNH com EAR aprovada (Lei 13.640/2018).";
+          } else if (
+            rule.cnhRequired &&
+            verifiedCnhCat &&
+            rule.allowedCnhCategories.length > 0 &&
+            !rule.allowedCnhCategories.includes(verifiedCnhCat)
+          ) {
+            allowedNow = false;
+            reasonPtBr = `Requer CNH categoria ${rule.allowedCnhCategories.join("/")} (sua CNH verificada: ${verifiedCnhCat}).`;
+          }
+        }
+        return {
+          role,
+          defaultJobTitle: resolveDefaultJobTitle(role),
+          complianceLabel: rule.labelPtBr,
+          earRequired: rule.earRequired,
+          pricingMode: rule.pricingMode,
+          allowedNow,
+          reasonPtBr,
+        };
+      });
       return res.json({
         mode,
         appVersion: OPENRIDE_APP_VERSION,
@@ -147,6 +186,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         primaryRole,
         serviceRoles,
         jobTitle,
+        roleEligibility,
         attestationsCount: activeAttestations.length,
         financeStorageMode: financeCloudSyncEnabled ? "cloud_opt_in" : "local_first",
         financeCloudSyncEnabled,
@@ -677,12 +717,188 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
             url: srv.url,
             baseLocation: srv.policy.baseLocation,
             ttlSeconds: 600,
+            allowLoopbackOverride: true,
           }).catch(() => {});
         }
         return res.json({ ok: true, policy: updated });
       } catch (err) {
         return res.status(422).json({ error: err instanceof Error ? err.message : String(err) });
       }
+    });
+
+  const AgentProfileUpdateSchema = z.object({
+    primaryRole: ServiceRoleSchema,
+    serviceRoles: z.array(ServiceRoleSchema).min(1).max(6).optional(),
+    jobTitle: z.string().trim().min(2).max(80).optional(),
+    towTruckCapabilities: TowTruckCapabilitiesSchema.partial().optional(),
+    capabilities: z.record(z.string(), z.unknown()).optional(),
+  });
+
+  /**
+   * Wave 17A — Multi-Role Agent Identity & Job Function Switcher on the SAME account / did:key.
+   * Allows a verified agent (e.g. CNH+EAR+CRLV-e driver) to activate additional compliant roles
+   * (Delivery, Freight, Carpool, Pet, Tow) without creating another account, while strictly
+   * enforcing ROLE_COMPLIANCE_MATRIX so non-EAR accounts can NEVER self-escalate to EAR roles.
+   */
+  router.put("/api/me/agent-profile", requireOwnDriverSession, async (req, res) => {
+      const session = getDriverSession(req);
+      await enforceAllApprovedCnhValidity();
+      const parsedBody = AgentProfileUpdateSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        return res.status(422).json({
+          error: "Dados inválidos para perfil do agente A2A.",
+          details: parsedBody.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`),
+        });
+      }
+      const { primaryRole, jobTitle, towTruckCapabilities, capabilities } = parsedBody.data;
+      const requestedRoles: ServiceRole[] = [
+        primaryRole,
+        ...(parsedBody.data.serviceRoles ?? []).filter((r) => r !== primaryRole),
+      ].slice(0, 6);
+
+      const srv = drivers.get(session.driverId);
+      const policyFile = path.join(dataDir, "policies", `${session.driverId}.json`);
+      const currentPolicy =
+        srv?.policy ?? (fs.existsSync(policyFile) ? loadDriverPolicyFromFile(policyFile) : null);
+      if (!currentPolicy) {
+        return res.status(404).json({ error: "Perfil do agente não encontrado." });
+      }
+
+      const verification = auth.ensureVerificationRecord(
+        session.driverId,
+        requireKyc ? "PENDING_DOCUMENTS" : "APPROVED",
+      );
+      const isApprovedKyc = verification.status === "APPROVED";
+
+      if (requireKyc && isApprovedKyc) {
+        const hasVerifiedEar = Boolean(verification.earConfirmed);
+        const verifiedCnhCat = verification.cnhCategory;
+        for (const role of requestedRoles) {
+          const rule = getRoleComplianceRule(role);
+          if (rule.earRequired && !hasVerifiedEar) {
+            return res.status(403).json({
+              code: "ROLE_COMPLIANCE_UPGRADE_REQUIRED",
+              role,
+              error: `O papel '${resolveDefaultJobTitle(role)}' exige CNH com EAR verificada (Lei 13.640/2018). Envie sua CNH Digital com EAR para habilitar transporte remunerado de passageiros.`,
+            });
+          }
+          if (
+            rule.cnhRequired &&
+            verifiedCnhCat &&
+            rule.allowedCnhCategories.length > 0 &&
+            !rule.allowedCnhCategories.includes(verifiedCnhCat)
+          ) {
+            return res.status(403).json({
+              code: "ROLE_COMPLIANCE_CNH_CATEGORY_MISMATCH",
+              role,
+              error: `O papel '${resolveDefaultJobTitle(role)}' exige CNH categoria ${rule.allowedCnhCategories.join("/")} (sua CNH verificada é categoria ${verifiedCnhCat}).`,
+            });
+          }
+        }
+      }
+
+      const effectiveJobTitle = jobTitle?.trim() || resolveDefaultJobTitle(primaryRole);
+      const mergedCapabilities: Record<string, unknown> = {
+        ...(currentPolicy.capabilities ?? {}),
+        ...(capabilities ?? {}),
+      };
+      if (requestedRoles.includes("roadside.tow_truck") && towTruckCapabilities) {
+        mergedCapabilities["roadside.tow_truck"] = TowTruckCapabilitiesSchema.parse({
+          ...((mergedCapabilities["roadside.tow_truck"] as Record<string, unknown> | undefined) ?? {}),
+          ...towTruckCapabilities,
+        });
+      }
+
+      try {
+        assertNoPiiInAgentCardMetadata({
+          displayName: currentPolicy.displayName,
+          jobTitle: effectiveJobTitle,
+          capabilities: mergedCapabilities,
+        });
+      } catch (err) {
+        return res.status(422).json({
+          code: "LGPD_PII_IN_PUBLIC_METADATA",
+          error:
+            err instanceof Error
+              ? `LGPD Zero-PII: remova telefone, CPF ou placa do título público (${err.message}).`
+              : "LGPD Zero-PII: dados pessoais não são permitidos no título público.",
+        });
+      }
+
+      const nextPolicy = DriverPolicySchema.parse({
+        ...currentPolicy,
+        driverId: session.driverId,
+        primaryRole,
+        serviceRoles: requestedRoles,
+        jobTitle: effectiveJobTitle,
+        capabilities: mergedCapabilities,
+        compliance: currentPolicy.compliance,
+        trustedPeers: currentPolicy.trustedPeers,
+      });
+
+      const nowMs = nowFn().getTime();
+      const agentIdRecord = await agentIdentities.getOrCreateAgentIdentity(session.driverId);
+
+      // Issue compliant attestations for newly added roles when account is already active/approved
+      if (srv && (!requireKyc || isApprovedKyc)) {
+        const attestedRoles = agentIdentities.listActiveAttestedRoles(session.driverId, nowMs);
+        const expiresAtIso =
+          verification.cnhExpiresAtIso && Date.parse(verification.cnhExpiresAtIso) > nowMs
+            ? verification.cnhExpiresAtIso
+            : new Date(nowMs + 365 * 86_400_000).toISOString();
+        for (const role of requestedRoles) {
+          if (attestedRoles.has(role)) continue;
+          const rule = getRoleComplianceRule(role);
+          await agentIdentities.issueComplianceAttestation({
+            driverId: session.driverId,
+            serviceRole: role,
+            verificationLevel: isApprovedKyc ? "kyc_verified" : "network_vouched",
+            claims: {
+              identityVerified: true,
+              cnhValid: rule.cnhRequired ? true : undefined,
+              cnhCategory: verification.cnhCategory,
+              earConfirmed: Boolean(verification.earConfirmed),
+              crlvConfirmed: rule.crlvRequired ? true : false,
+              appInsuranceConfirmed: Boolean(currentPolicy.compliance.hasAppInsuranceDeclaration),
+            },
+            expiresAtIso,
+          });
+        }
+      }
+
+      const activeAttestations = agentIdentities.listActiveAttestationJws(session.driverId, nowMs);
+      const updated = srv
+        ? multiplexer.registerDriver(nextPolicy, {
+            identity: agentIdRecord,
+            attestations: activeAttestations,
+          }).policy
+        : nextPolicy;
+      saveDriverPolicyAtomic(policyFile, updated);
+
+      if (srv) {
+        await directory
+          .registerAgent({
+            url: srv.url,
+            baseLocation: updated.baseLocation,
+            ttlSeconds: 600,
+            allowLoopbackOverride: true,
+          })
+          .catch(() => {});
+      }
+
+      const pubBase = getPublicBaseUrl(req);
+      return res.json({
+        ok: true,
+        primaryRole: updated.primaryRole,
+        serviceRoles: updated.serviceRoles,
+        jobTitle: updated.jobTitle,
+        capabilities: updated.capabilities,
+        agentDid: agentIdRecord.agentDid,
+        agentDidShort: formatShortDid(agentIdRecord.agentDid),
+        a2aCardPublicUrl: `${pubBase}/a2a/${encodeURIComponent(session.driverId)}/.well-known/agent-card.json`,
+        attestationsCount: activeAttestations.length,
+        policy: updated,
+      });
     });
 
   router.get("/api/me/verification", requireOwnDriverSession, async (req, res) => {
@@ -2018,6 +2234,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           url: srv.url,
           baseLocation: srv.policy.baseLocation,
           ttlSeconds: 600,
+          allowLoopbackOverride: true,
         }).catch(() => {});
         return res.json({ ok: true, policy: updated });
       } catch (err) {

@@ -1,0 +1,427 @@
+/**
+ * Wave 17C — Multi-Service Dynamic Controller for /book
+ * Handles:
+ *   - Service selector tabs synced with ?service=<role>
+ *   - Dynamic rolePayload fields (Tow Truck, Delivery Moto/Bike/Car, Freight/Moving)
+ *   - Live Carpool Solidária route search (GET /api/public/carpool/routes) & atomic seat reservation
+ *   - Driver dropdown filtering by matching serviceRole
+ */
+(function initBookServices() {
+  const SERVICE_META = {
+    "mobility.passenger.private": {
+      tabKey: "passenger",
+      label: "Corrida Particular",
+      openOptionLabel: "🌐 Qualquer motorista verificado (Pedido Aberto com faixa de preço)",
+      pickupLabel: "Origem (endereço, CEP, lat/lng ou link do Google Maps)",
+      dropoffLabel: "Destino (endereço, CEP, lat/lng ou link do Google Maps)",
+      priceHint: "O primeiro motorista com CNH + EAR e CRLV-e verificados que aceitar um valor dentro desta faixa confirma na hora.",
+      showVehiclePrefs: true,
+    },
+    "roadside.tow_truck": {
+      tabKey: "tow",
+      label: "Guincho & Resgate 24h",
+      openOptionLabel: "🚛 Qualquer guincho verificado na região (Pedido Aberto 24h)",
+      pickupLabel: "Onde o veículo está parado? (endereço, rodovia/km ou GPS)",
+      dropoffLabel: "Para onde levar o veículo? (oficina, residência ou pátio)",
+      priceHint: "O primeiro guincho compatível com peso, altura de garagem e equipamentos que aceitar confirma o resgate.",
+      showVehiclePrefs: false,
+    },
+    "mobility.carpool.cost_share": {
+      tabKey: "carpool",
+      label: "Carona Solidária (Rateio)",
+      openOptionLabel: "🛣️ Buscar rotas de carona solidária",
+      pickupLabel: "Cidade de partida",
+      dropoffLabel: "Cidade de destino",
+      priceHint: "Na Carona Solidária o motorista define pontos fixos e o valor é travado no teto legal de rateio.",
+      showVehiclePrefs: false,
+    },
+    "logistics.delivery": {
+      tabKey: "delivery",
+      label: "Entregas Rápidas",
+      openOptionLabel: "📦 Qualquer entregador verificado (Moto / Bike / Carro)",
+      pickupLabel: "Local de retirada da encomenda",
+      dropoffLabel: "Local de entrega",
+      priceHint: "O primeiro entregador habilitado para o modal selecionado fecha a entrega com 0% de comissão.",
+      showVehiclePrefs: false,
+    },
+    "logistics.freight": {
+      tabKey: "freight",
+      label: "Frete & Mudança",
+      openOptionLabel: "🚚 Qualquer motorista de frete / mudança verificado",
+      pickupLabel: "Endereço de carga",
+      dropoffLabel: "Endereço de descarga",
+      priceHint: "O primeiro freteiro compatível com o porte selecionado aceita dentro da sua faixa.",
+      showVehiclePrefs: false,
+    },
+  };
+
+  let activeServiceKey = "mobility.passenger.private";
+  let carpoolAbort = null;
+  let carpoolSeq = 0;
+  let onServiceChangeCallback = null;
+
+  function esc(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function normalizeServiceKey(rawRole) {
+    const r = String(rawRole || "").trim();
+    if (!r) return "mobility.passenger.private";
+    if (r === "roadside.tow_truck" || r.startsWith("roadside.")) return "roadside.tow_truck";
+    if (r === "mobility.carpool.cost_share") return "mobility.carpool.cost_share";
+    if (r.startsWith("logistics.delivery")) return "logistics.delivery";
+    if (r.startsWith("logistics.freight") || r.startsWith("logistics.moving") || r === "logistics.rural") {
+      return "logistics.freight";
+    }
+    return "mobility.passenger.private";
+  }
+
+  function resolveEffectiveServiceRole() {
+    if (activeServiceKey === "logistics.delivery") {
+      const sub = document.getElementById("deliveryModalSelect")?.value;
+      if (sub === "logistics.delivery.bicycle" || sub === "logistics.delivery.car") return sub;
+      return "logistics.delivery.moto";
+    }
+    if (activeServiceKey === "logistics.freight") {
+      const sub = document.getElementById("freightSizeSelect")?.value;
+      if (sub === "logistics.moving.heavy") return sub;
+      return "logistics.freight.light";
+    }
+    return activeServiceKey;
+  }
+
+  function driverMatchesService(driver, serviceKey) {
+    const roles =
+      Array.isArray(driver.serviceRoles) && driver.serviceRoles.length > 0
+        ? driver.serviceRoles
+        : [driver.primaryRole || "mobility.passenger.private"];
+    if (serviceKey === "logistics.delivery") {
+      return roles.some((r) => r.startsWith("logistics.delivery"));
+    }
+    if (serviceKey === "logistics.freight") {
+      return roles.some((r) => r.startsWith("logistics.freight") || r.startsWith("logistics.moving") || r === "logistics.rural");
+    }
+    if (serviceKey === "roadside.tow_truck") {
+      return roles.some((r) => r.startsWith("roadside."));
+    }
+    return roles.includes(serviceKey);
+  }
+
+  function buildRolePayload() {
+    if (activeServiceKey === "roadside.tow_truck") {
+      const weightKg = Number(document.getElementById("towReqWeightKg")?.value || 1500);
+      const garageCm = Number(document.getElementById("towReqGarageHeightCm")?.value || 0);
+      const condition = document.getElementById("towReqCondition")?.value || "not_running";
+      return {
+        vehicleWeightKg: Number.isFinite(weightKg) && weightKg > 0 ? weightKg : 1500,
+        garageHeightCm: Number.isFinite(garageCm) && garageCm >= 150 ? garageCm : undefined,
+        vehicleCondition: condition,
+        requiresWheelSkates: Boolean(document.getElementById("towReqSkates")?.checked),
+        requiresWinch: Boolean(document.getElementById("towReqWinch")?.checked),
+      };
+    }
+    if (activeServiceKey === "logistics.delivery") {
+      const weightKg = Number(document.getElementById("deliveryWeightKg")?.value || 2);
+      return {
+        packageWeightKg: Number.isFinite(weightKg) && weightKg > 0 ? weightKg : 2,
+        requiresThermalBox: Boolean(document.getElementById("deliveryThermalCheck")?.checked),
+        fragile: Boolean(document.getElementById("deliveryFragileCheck")?.checked),
+        itemSummary: (document.getElementById("deliverySummaryInput")?.value || "").trim().slice(0, 120) || undefined,
+      };
+    }
+    if (activeServiceKey === "logistics.freight") {
+      return {
+        needsHelper: Boolean(document.getElementById("freightHelperCheck")?.checked),
+        hasStairs: Boolean(document.getElementById("freightStairsCheck")?.checked),
+        cargoSummary: (document.getElementById("freightSummaryInput")?.value || "").trim().slice(0, 160) || undefined,
+      };
+    }
+    return undefined;
+  }
+
+  function applyServiceUi(rawRole, opts = {}) {
+    const key = normalizeServiceKey(rawRole);
+    activeServiceKey = key;
+
+    // Preserve exact sub-modal when arriving with ?service=logistics.delivery.car or logistics.moving.heavy
+    if (rawRole === "logistics.delivery.bicycle" || rawRole === "logistics.delivery.car" || rawRole === "logistics.delivery.moto") {
+      const sel = document.getElementById("deliveryModalSelect");
+      if (sel) sel.value = rawRole;
+    }
+    if (rawRole === "logistics.moving.heavy" || rawRole === "logistics.freight.light") {
+      const sel = document.getElementById("freightSizeSelect");
+      if (sel) sel.value = rawRole;
+    }
+
+    document.querySelectorAll("[data-book-service]").forEach((btn) => {
+      const selected = btn.getAttribute("data-book-service") === key;
+      btn.classList.toggle("active", selected);
+      btn.setAttribute("aria-selected", selected ? "true" : "false");
+    });
+
+    const isCarpool = key === "mobility.carpool.cost_share";
+    document.getElementById("carpoolBrowserSection")?.classList.toggle("hidden", !isCarpool);
+    document.getElementById("intentCard")?.classList.toggle("hidden", isCarpool);
+    document.getElementById("bookingCard")?.classList.toggle("hidden", isCarpool);
+
+    document.getElementById("towRequestFields")?.classList.toggle("hidden", key !== "roadside.tow_truck");
+    document.getElementById("deliveryRequestFields")?.classList.toggle("hidden", key !== "logistics.delivery");
+    document.getElementById("freightRequestFields")?.classList.toggle("hidden", key !== "logistics.freight");
+
+    const meta = SERVICE_META[key] || SERVICE_META["mobility.passenger.private"];
+    document.getElementById("vehiclePrefsDetails")?.classList.toggle("hidden", !meta.showVehiclePrefs);
+
+    const pLbl = document.querySelector("label[for='pickupInput']");
+    const dLbl = document.querySelector("label[for='dropoffInput']");
+    const hintEl = document.getElementById("priceHintMsg");
+    if (pLbl) pLbl.textContent = meta.pickupLabel;
+    if (dLbl) dLbl.textContent = meta.dropoffLabel;
+    if (hintEl) hintEl.textContent = meta.priceHint;
+
+    // Adjust sensible default price suggestion for tow truck / freight when user hasn't edited price
+    const minEl = document.getElementById("minPriceBrl");
+    const maxEl = document.getElementById("maxPriceBrl");
+    if (minEl && maxEl && !opts.keepPrices) {
+      if (key === "roadside.tow_truck") {
+        minEl.value = "180";
+        maxEl.value = "280";
+      } else if (key === "logistics.freight") {
+        minEl.value = "120";
+        maxEl.value = "220";
+      } else if (key === "logistics.delivery") {
+        minEl.value = "15";
+        maxEl.value = "30";
+      } else {
+        minEl.value = "25";
+        maxEl.value = "40";
+      }
+    }
+
+    if (isCarpool) {
+      void searchCarpoolRoutes();
+    }
+    if (typeof onServiceChangeCallback === "function" && !opts.silentCallback) {
+      onServiceChangeCallback(key);
+    }
+  }
+
+  async function searchCarpoolRoutes() {
+    const listEl = document.getElementById("carpoolRoutesList");
+    if (!listEl) return;
+
+    if (carpoolAbort) carpoolAbort.abort();
+    carpoolAbort = new AbortController();
+    const seq = ++carpoolSeq;
+
+    const originCity = (document.getElementById("carpoolOriginInput")?.value || "").trim();
+    const destinationCity = (document.getElementById("carpoolDestInput")?.value || "").trim();
+    const minSeats = Number(document.getElementById("carpoolSeatsFilter")?.value || 1);
+
+    const qs = new URLSearchParams();
+    if (originCity) qs.set("originCity", originCity);
+    if (destinationCity) qs.set("destinationCity", destinationCity);
+    if (minSeats > 1) qs.set("minSeats", String(minSeats));
+
+    listEl.innerHTML = `<div class="muted">Buscando rotas de carona solidária no corredor H3...</div>`;
+
+    try {
+      const res = await fetch(`/api/public/carpool/routes?${qs.toString()}`, { signal: carpoolAbort.signal });
+      if (seq !== carpoolSeq) return;
+      const data = await res.json();
+      const routes = Array.isArray(data.routes) ? data.routes : [];
+
+      if (routes.length === 0) {
+        listEl.innerHTML = `
+          <div class="notice-box">
+            <strong>Nenhuma rota de carona solidária encontrada para este filtro agora.</strong>
+            <div class="muted" style="margin-top:4px;font-size:0.84rem;">
+              Tente limpar os filtros de cidade para ver todas as caronas abertas ou <a href="/cadastro">crie sua conta de Carona Solidária</a> para publicar a primeira rota sem fins lucrativos (0% taxa).
+            </div>
+          </div>`;
+        return;
+      }
+
+      listEl.innerHTML = routes
+        .map((rt) => {
+          const depStr = new Date(rt.departureAtIso).toLocaleString("pt-BR", {
+            dateStyle: "short",
+            timeStyle: "short",
+          });
+          const seatBrl = (rt.costSharePerSeatCents / 100).toFixed(2).replace(".", ",");
+          const wps = Array.isArray(rt.waypoints) ? rt.waypoints : [];
+          const pickupOpts = wps
+            .filter((w) => w.kind === "pickup" || w.kind === "both")
+            .map((w) => `<option value="${esc(w.pointId)}">${esc(w.label)}</option>`)
+            .join("");
+          const dropoffOpts = wps
+            .filter((w) => w.kind === "dropoff" || w.kind === "both")
+            .map((w) => `<option value="${esc(w.pointId)}">${esc(w.label)}</option>`)
+            .join("");
+          const routeIdEsc = esc(rt.routeId);
+          return `
+            <article class="or-carpool-card" data-carpool-card="${routeIdEsc}">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
+                <div>
+                  <strong style="font-size:1.05rem;">${esc(rt.originCity)}/${esc(rt.originState)} → ${esc(rt.destinationCity)}/${esc(rt.destinationState)}</strong>
+                  <div class="muted" style="font-size:0.82rem;">Motorista: <strong>${esc(rt.driverDisplayName)}</strong> · Saída: ${esc(depStr)} · ~${esc(rt.estimatedDistanceKm)} km</div>
+                </div>
+                <div style="text-align:right;">
+                  <span class="pill">R$ ${seatBrl} / assento</span>
+                  <div class="muted" style="font-size:0.76rem;margin-top:4px;">${esc(rt.seatsAvailable)} de ${esc(rt.seatsTotal)} vaga(s) livre(s)</div>
+                </div>
+              </div>
+              <div class="muted" style="font-size:0.78rem;">
+                ✓ Rateio sem lucro garantido pelo protocolo · ${rt.agentDidShort ? `🔑 ${esc(rt.agentDidShort)}` : "Agente verificado"}
+                ${rt.notes ? ` · ${esc(rt.notes)}` : ""}
+              </div>
+              <div class="grid-2">
+                <div>
+                  <label style="margin-top:2px;">Ponto fixo de embarque</label>
+                  <select data-cp-pickup="${routeIdEsc}">${pickupOpts}</select>
+                </div>
+                <div>
+                  <label style="margin-top:2px;">Ponto fixo de desembarque</label>
+                  <select data-cp-dropoff="${routeIdEsc}">${dropoffOpts}</select>
+                </div>
+              </div>
+              <div class="grid-2">
+                <div>
+                  <label style="margin-top:2px;">Seu nome</label>
+                  <input data-cp-name="${routeIdEsc}" placeholder="Ex.: Maria Silva" maxlength="80" />
+                </div>
+                <div>
+                  <label style="margin-top:2px;">Quantidade de vagas</label>
+                  <select data-cp-seats="${routeIdEsc}">
+                    ${Array.from({ length: Math.max(1, Math.min(4, rt.seatsAvailable)) }, (_, i) => `<option value="${i + 1}">${i + 1} assento(s)</option>`).join("")}
+                  </select>
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <button type="button" class="green small" style="width:auto;margin:0;" data-cp-reserve="${routeIdEsc}">
+                  Reservar Carona Solidária (Pix Direto · 0% Taxa) →
+                </button>
+                <a href="${esc(rt.a2aCardPublicUrl || "#")}" target="_blank" rel="noopener" class="btn secondary small" style="width:auto;margin:0;">Ver AgentCard ↗</a>
+              </div>
+              <div class="muted" data-cp-msg="${routeIdEsc}" style="font-size:0.84rem;"></div>
+            </article>`;
+        })
+        .join("");
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      if (seq !== carpoolSeq) return;
+      listEl.innerHTML = `<div class="error">Erro ao buscar rotas de carona. Tente novamente.</div>`;
+    }
+  }
+
+  async function reserveCarpoolRoute(routeId, btn) {
+    const msgEl = document.querySelector(`[data-cp-msg="${routeId}"]`);
+    const pickupPointId = document.querySelector(`[data-cp-pickup="${routeId}"]`)?.value || "";
+    const dropoffPointId = document.querySelector(`[data-cp-dropoff="${routeId}"]`)?.value || "";
+    const seatsRequested = Number(document.querySelector(`[data-cp-seats="${routeId}"]`)?.value || 1);
+    const passengerName =
+      (document.querySelector(`[data-cp-name="${routeId}"]`)?.value || "").trim() ||
+      (document.getElementById("passengerName")?.value || "").trim();
+
+    if (passengerName.length < 2) {
+      if (msgEl) msgEl.innerHTML = `<span class="error">Informe seu nome para reservar o assento.</span>`;
+      return;
+    }
+    if (!pickupPointId || !dropoffPointId) {
+      if (msgEl) msgEl.innerHTML = `<span class="error">Escolha pontos fixos válidos de embarque e desembarque.</span>`;
+      return;
+    }
+
+    if (btn) btn.disabled = true;
+    if (msgEl) msgEl.textContent = "Travando vaga atomicamente no ledger SQLite...";
+    try {
+      const res = await fetch(`/api/public/carpool/routes/${encodeURIComponent(routeId)}/reserve`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          passengerName,
+          seatsRequested,
+          pickupPointId,
+          dropoffPointId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        if (msgEl) msgEl.innerHTML = `<span class="error">${esc(data.error || "Não foi possível reservar.")}</span>`;
+        return;
+      }
+      const b = data.booking;
+      const totalBrl = (b.totalCostShareCents / 100).toFixed(2).replace(".", ",");
+      const pixHtml = b.pixPayload
+        ? `<div style="margin-top:6px;"><strong>Pix Direto (Copia e Cola):</strong><pre class="or-json-viewer" style="max-height:90px;margin-top:4px;">${esc(b.pixPayload)}</pre></div>`
+        : `<div class="muted" style="margin-top:4px;">Acerte o rateio diretamente com o motorista no embarque (0% taxa de plataforma).</div>`;
+      if (msgEl) {
+        msgEl.innerHTML = `
+          <div class="notice-box" style="margin-top:6px;border-color:var(--green);">
+            <strong style="color:var(--green);">✓ Vaga reservada!</strong> Reserva <code>${esc(b.bookingId)}</code> · ${esc(b.seatsReserved)} assento(s) · Total rateio: <strong>R$ ${totalBrl}</strong> (Taxa R$ 0,00).
+            ${pixHtml}
+          </div>`;
+      }
+      if (window.openrideToast) window.openrideToast("Carona solidária reservada com sucesso!", "success");
+    } catch {
+      if (msgEl) msgEl.innerHTML = `<span class="error">Erro de rede ao reservar carona.</span>`;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    document.getElementById("bookServiceTabs")?.addEventListener("click", (ev) => {
+      const btn = ev.target instanceof Element ? ev.target.closest("[data-book-service]") : null;
+      if (!btn) return;
+      const svc = btn.getAttribute("data-book-service");
+      if (svc) applyServiceUi(svc);
+    });
+
+    document.getElementById("carpoolSearchForm")?.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      void searchCarpoolRoutes();
+    });
+
+    document.getElementById("carpoolRoutesList")?.addEventListener("click", (ev) => {
+      const btn = ev.target instanceof Element ? ev.target.closest("[data-cp-reserve]") : null;
+      if (!btn) return;
+      const routeId = btn.getAttribute("data-cp-reserve");
+      if (routeId) void reserveCarpoolRoute(routeId, btn);
+    });
+
+    // Hydrate initial ?service= and ?pickup=/?dropoff= into Carpool search fields too
+    const params = new URLSearchParams(window.location.search);
+    const qService = params.get("service");
+    const qPickup = params.get("pickup");
+    const qDropoff = params.get("dropoff");
+    if (qPickup) {
+      const el = document.getElementById("carpoolOriginInput");
+      if (el) el.value = qPickup;
+    }
+    if (qDropoff) {
+      const el = document.getElementById("carpoolDestInput");
+      if (el) el.value = qDropoff;
+    }
+    if (qService) {
+      applyServiceUi(qService, { silentCallback: true });
+    }
+  });
+
+  window.openrideBookServices = {
+    getActiveServiceKey: () => activeServiceKey,
+    getEffectiveServiceRole: resolveEffectiveServiceRole,
+    getServiceMeta: (key) => SERVICE_META[key || activeServiceKey] || SERVICE_META["mobility.passenger.private"],
+    getRolePayload: buildRolePayload,
+    driverMatchesService,
+    setService: (role, opts) => applyServiceUi(role, opts),
+    onServiceChange: (cb) => {
+      onServiceChangeCallback = cb;
+    },
+    searchCarpoolRoutes,
+  };
+})();

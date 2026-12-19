@@ -17,12 +17,19 @@ document.getElementById("pricePerKm").addEventListener("input", updateMarginPrev
 document.getElementById("operatingCost").addEventListener("input", updateMarginPreview);
 updateMarginPreview();
 
+const EAR_REQUIRED_ROLES = new Set([
+  "mobility.passenger.private",
+  "mobility.accessible",
+  "mobility.charter_van",
+]);
+
 function syncRoleFields() {
   const roleEl = document.getElementById("primaryRole");
   if (!roleEl) return;
-  const isTow = roleEl.value === "roadside.tow_truck";
-  const isCarpool = roleEl.value === "mobility.carpool.cost_share";
-  const needsEar = !isTow && !isCarpool;
+  const role = roleEl.value;
+  const isTow = role === "roadside.tow_truck";
+  const isCarpool = role === "mobility.carpool.cost_share";
+  const needsEar = EAR_REQUIRED_ROLES.has(role);
   document.getElementById("towTruckCapsBox")?.classList.toggle("hidden", !isTow);
   document.getElementById("hasEarRow")?.classList.toggle("hidden", !needsEar);
   document.getElementById("towComplianceHint")?.classList.toggle("hidden", !isTow);

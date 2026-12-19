@@ -395,6 +395,17 @@ export class AgentIdentityStore {
     return rows.map((r) => r.jws);
   }
 
+  listActiveAttestedRoles(driverId: string, nowMs: number = Date.now()): Set<string> {
+    const nowIso = new Date(nowMs).toISOString();
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT service_role FROM agent_attestations
+         WHERE driver_id = ? AND revoked_at_iso IS NULL AND expires_at_iso > ?`,
+      )
+      .all(driverId, nowIso) as Array<{ service_role: string }>;
+    return new Set(rows.map((r) => r.service_role));
+  }
+
   revokeDriverAttestations(
     driverId: string,
     reason: string,

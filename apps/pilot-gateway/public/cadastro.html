@@ -106,10 +106,10 @@
         <div class="or-header-right">
           <nav class="or-nav" id="orMainNav" aria-label="Navegação principal">
             <a href="/">Início</a>
-            <a href="/book">Agendar Corrida</a>
-            <a href="/map">Mapa ao Vivo</a>
-            <a href="/motoristas">Para Motoristas</a>
-            <a href="/cadastro" class="highlight active">Cadastrar</a>
+            <a href="/book">Pedir Serviço</a>
+            <a href="/map">Mapa Vivo</a>
+            <a href="/protocolo">Protocolo A2A</a>
+            <a href="/cadastro" class="highlight active">Criar Agente</a>
             <a href="/meu-painel">Meu Painel</a>
             <a href="/apoiar" id="navSupportLink" class="hidden support-nav">♥ Apoiar</a>
           </nav>
@@ -133,10 +133,10 @@
 
     <main class="or-main or-main--narrow">
       <section class="card card--trust">
-        <span class="pill">0% de Comissão · 100% Direto no Seu Pix</span>
-        <h2 style="margin-top:10px;font-size:1.3rem;">Crie sua conta de motorista em 30 segundos</h2>
+        <span class="pill">0% de Comissão · Identidade Ed25519 did:key · 100% no Seu Pix</span>
+        <h2 style="margin-top:10px;font-size:1.3rem;">Crie seu Agente Público A2A em 30 segundos</h2>
         <p class="muted" style="margin:0;">
-          Você escolhe o preço por km, recebe 100% da corrida direto no seu Pix e já ganha acesso imediato à sua carteira de lucro real por hora.
+          Atue como motorista particular, guincho 24h, carona solidária, entregador, frete ou comércio local — e <strong>adicione ou troque papéis depois no Meu Painel usando a mesma conta e o mesmo <code>did:key</code></strong>.
         </p>
 
         <div class="signup-steps" aria-label="Etapas do cadastro">
@@ -186,8 +186,15 @@
             <label for="primaryRole">Categoria do seu Agente (RFC-0002)</label>
             <select id="primaryRole">
               <option value="mobility.passenger.private">🚗 Motorista Particular (Passageiros · CNH+EAR)</option>
-              <option value="roadside.tow_truck">🚚 Guincho Plataforma &amp; Resgate 24h</option>
-              <option value="mobility.carpool.cost_share">🤝 Carona Solidária (BlaBlaCar · Rateio sem EAR)</option>
+              <option value="roadside.tow_truck">🚛 Guincho Plataforma &amp; Resgate 24h</option>
+              <option value="mobility.carpool.cost_share">🛣️ Carona Solidária (Rateio sem EAR)</option>
+              <option value="logistics.delivery.moto">🏍️ Entregador Moto / Motoboy (CNH A)</option>
+              <option value="logistics.delivery.bicycle">🚲 Entregador Bike (Sem CNH)</option>
+              <option value="logistics.delivery.car">📦 Entregador Carro Utilitário</option>
+              <option value="logistics.freight.light">🚚 Frete &amp; Carreto Leve</option>
+              <option value="logistics.moving.heavy">🚛 Mudanças &amp; Caminhão Baú (CNH C/D/E)</option>
+              <option value="mobility.pet">🐾 Transporte Pet (Táxi Dog)</option>
+              <option value="commerce.merchant.restaurant">🍽️ Restaurante / Comércio Local</option>
             </select>
           </div>
           <div>
