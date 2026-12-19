@@ -4,6 +4,7 @@ import { addTrustedPeer, beginTotp2faSetup, cancelTwoFaLogin, changeDriverPasswo
 import { connectLiveAlerts, disableDriverWebPush, enableBrowserNotifications, enableDriverWebPush, initDriverGpsMap, initGpsPushListeners, openLiveCentralWindow, renderDriverPushButtonState, restorePersistedOnlineState, sendBasePositionOnline, sendDriverBookingNudge, toggleDriverLiveGps } from "./gps-push.js";
 import { renderKycCard, uploadKycDocument } from "./kyc.js";
 import { acceptOpenRequest, advanceOnRoute, blockWindow, cancelDriverBooking, closeDriverChat, completeBooking, declineDirectRequest, initRidesChatListeners, loadOpenRequests, openDriverChat, retryRefund, sendRealGps, submitDriverPassengerRecommendation, unblockWindow, updateRideStatus } from "./rides-chat.js";
+import { copyAgentCardUrl, copyAgentDid, initAgentIdentityListeners, publishCarpoolRoute, renderAgentIdentitySection, saveAgentIdentityProfile } from "./agent-identity.js";
 
 export function switchCockpitTab(tabName) {
   const valid = ["operacao", "carteira", "rede", "conta"];
@@ -151,6 +152,7 @@ export function showLoggedIn(data) {
     document.getElementById("privacyRightsCard").classList.remove("hidden");
     loadDriverVehicleCatalogOnce(data.vehicle?.features || []);
     renderAvatarAndPrivacy(data);
+    renderAgentIdentitySection(data);
     renderTwoFactorSection(data.twoFactor, data.trustedDevices || []);
     renderDriverPushButtonState(data.pushSubscriptionsCount || 0);
     renderGoogleLinkStatus(Boolean(data.hasGoogleLinked));
@@ -604,6 +606,10 @@ const DRIVER_CLICK_ACTIONS = {
   deleteMyDriverAccount: () => deleteMyDriverAccount(),
   closeDriverChat: () => closeDriverChat(),
   sendDriverBookingNudge: () => sendDriverBookingNudge(),
+  copyAgentDid: () => copyAgentDid(),
+  copyAgentCardUrl: () => copyAgentCardUrl(),
+  saveAgentIdentityProfile: () => saveAgentIdentityProfile(),
+  publishCarpoolRoute: () => publishCarpoolRoute(),
 };
 
 document.getElementById("publicSlugInput")?.addEventListener("input", () => updatePublicSlugPreview());
@@ -681,4 +687,5 @@ document.addEventListener("click", (ev) => {
 initGpsPushListeners();
 initRidesChatListeners();
 initAccountListeners();
+initAgentIdentityListeners();
 bootstrap();

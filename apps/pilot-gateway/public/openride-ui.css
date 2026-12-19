@@ -2137,6 +2137,434 @@ dialog.or-dialog::backdrop {
   to { opacity: 1; transform: translateY(0); }
 }
 
+/* ============================================================================
+ * WAVE 17 — UNIVERSAL A2A PROTOCOL SHOWCASE, MULTI-SERVICE UI & A2A ACADEMY
+ * ============================================================================ */
+.or-service-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 14px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  margin-bottom: 14px;
+}
+
+.or-service-chip {
+  width: auto;
+  min-height: 40px;
+  margin: 0;
+  padding: 8px 13px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, transform 150ms ease;
+}
+
+.or-service-chip:hover {
+  color: var(--text);
+  background: var(--panel);
+}
+
+.or-service-chip.active,
+.or-service-chip[aria-selected="true"] {
+  background: var(--panel);
+  color: var(--text);
+  border-color: var(--border-accent);
+  box-shadow: var(--shadow-sm);
+}
+
+.or-service-chip .chip-count {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.or-media-frame {
+  margin: 0;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: #070b14;
+  position: relative;
+}
+
+.or-media-frame img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+}
+
+.or-media-frame figcaption {
+  padding: 10px 14px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  background: var(--bg-subtle);
+  border-top: 1px solid var(--border);
+}
+
+.or-verticals-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 960px) {
+  .or-verticals-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .or-verticals-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.or-vertical-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  transition: border-color 180ms ease, transform 180ms ease;
+}
+
+.or-vertical-card:hover {
+  border-color: var(--border-accent);
+  transform: translateY(-2px);
+}
+
+.or-vertical-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.or-vertical-icon {
+  font-size: 1.45rem;
+  line-height: 1;
+}
+
+.or-code-pill {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--accent);
+}
+
+.or-role-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.or-role-tag {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-soft);
+}
+
+.or-split-editorial {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: center;
+}
+
+@media (max-width: 880px) {
+  .or-split-editorial {
+    grid-template-columns: 1fr;
+  }
+}
+
+.or-json-viewer {
+  margin: 0;
+  padding: 14px;
+  border-radius: 12px;
+  background: #070b14;
+  color: #dbeafe;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Interactive A2A Flowchart Player (/protocolo) */
+.or-player-shell {
+  background: var(--panel);
+  border: 1px solid var(--border-accent);
+  border-radius: var(--radius-xl);
+  padding: 20px;
+  display: grid;
+  gap: 14px;
+}
+
+.or-player-stage {
+  background: #070b14;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  border-radius: 14px;
+  padding: 18px;
+  display: grid;
+  gap: 14px;
+}
+
+.or-flow-nodes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 10px;
+  align-items: stretch;
+}
+
+.or-flow-node {
+  padding: 12px 10px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  color: #cbd5e1;
+  text-align: center;
+  transition: border-color 220ms ease, box-shadow 220ms ease, transform 220ms ease, background-color 220ms ease;
+}
+
+.or-flow-node .node-icon {
+  font-size: 1.35rem;
+  display: block;
+  margin-bottom: 4px;
+}
+
+.or-flow-node .node-title {
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.or-flow-node .node-sub {
+  font-size: 0.7rem;
+  font-family: var(--font-mono);
+  color: #94a3b8;
+  margin-top: 2px;
+}
+
+.or-flow-node.is-active {
+  border-color: #10b981;
+  background: rgba(16, 185, 129, 0.16);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22);
+  transform: translateY(-2px);
+}
+
+.or-flow-node.is-warn {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.16);
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.22);
+}
+
+.or-flow-node.is-done {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.1);
+}
+
+.or-player-caption {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.92);
+  border-left: 4px solid #10b981;
+  color: #e2e8f0;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.or-player-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.or-player-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 180px;
+}
+
+button.or-player-dot {
+  flex: 1;
+  width: auto;
+  min-height: 10px;
+  height: 10px;
+  margin: 0;
+  padding: 0;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  overflow: hidden;
+  position: relative;
+  cursor: pointer;
+}
+
+button.or-player-dot:hover {
+  transform: none;
+  border-color: rgba(56, 189, 248, 0.65);
+}
+
+button.or-player-dot.done {
+  background: rgba(56, 189, 248, 0.72);
+  border-color: #38bdf8;
+}
+
+button.or-player-dot.active {
+  background: rgba(16, 185, 129, 0.25);
+  border-color: #10b981;
+}
+
+.or-player-dot-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0%;
+  background: linear-gradient(90deg, #10b981, #38bdf8);
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+.or-flow-svg-wrap {
+  width: 100%;
+  border-radius: 12px;
+  background: radial-gradient(circle at 50% 0%, rgba(16, 185, 129, 0.08), rgba(7, 11, 20, 0.96) 72%);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  overflow: hidden;
+}
+
+.or-flow-svg-wrap svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+@keyframes or-beam-dash {
+  from { stroke-dashoffset: 36; }
+  to { stroke-dashoffset: 0; }
+}
+
+.or-flow-beam {
+  stroke-dasharray: 10 8;
+  animation: or-beam-dash 0.9s linear infinite;
+}
+
+@keyframes or-ring-pulse {
+  0% { opacity: 0.75; transform: scale(1); }
+  70% { opacity: 0.12; transform: scale(1.16); }
+  100% { opacity: 0; transform: scale(1.22); }
+}
+
+.or-node-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: or-ring-pulse 1.6s ease-out infinite;
+}
+
+/* Interactive Passport Anatomy Blocks (/protocolo) */
+.or-anatomy-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 16px;
+}
+
+@media (max-width: 820px) {
+  .or-anatomy-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.or-anatomy-btn {
+  width: 100%;
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  margin: 0;
+}
+
+.or-anatomy-btn.active {
+  border-color: var(--green);
+  background: var(--green-soft);
+}
+
+/* Multi-Role Matrix & Carpool Route Cards (/meu-painel & /book) */
+.or-role-matrix {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.or-role-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  cursor: pointer;
+}
+
+.or-role-option.is-locked {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.or-role-option input {
+  width: auto;
+  margin: 3px 0 0;
+}
+
+.or-carpool-card {
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  display: grid;
+  gap: 8px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

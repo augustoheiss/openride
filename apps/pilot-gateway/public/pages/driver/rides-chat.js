@@ -373,17 +373,48 @@ export async function loadOpenRequests() {
         const declineBtn = isDirect
           ? `<button type="button" class="danger small" data-openreq-action="decline" data-req-id="${reqIdEsc}">Recusar Proposta</button>`
           : "";
+        const roleBadgeMap = {
+          "mobility.passenger.private": "🚗 Corrida Particular",
+          "roadside.tow_truck": "🚛 Guincho 24h",
+          "logistics.delivery.moto": "🏍️ Entrega Moto",
+          "logistics.delivery.bicycle": "🚲 Entrega Bike",
+          "logistics.delivery.car": "📦 Entrega Carro",
+          "logistics.freight.light": "🚚 Frete Leve",
+          "logistics.moving.heavy": "🚛 Mudança Baú",
+        };
+        const reqRole = r.serviceRole || "mobility.passenger.private";
+        const servicePill = `<span class="or-code-pill">${escapeHtml(roleBadgeMap[reqRole] || reqRole)}</span>`;
+        const rp = r.rolePayload && typeof r.rolePayload === "object" ? r.rolePayload : null;
+        const roleDetailsParts = [];
+        if (rp) {
+          if (rp.vehicleWeightKg) roleDetailsParts.push(`Peso: ${rp.vehicleWeightKg} kg`);
+          if (rp.garageHeightCm) roleDetailsParts.push(`Garagem: ${rp.garageHeightCm} cm`);
+          if (rp.requiresWheelSkates) roleDetailsParts.push("Precisa patins");
+          if (rp.requiresWinch) roleDetailsParts.push("Precisa cabo/rampa");
+          if (rp.packageWeightKg) roleDetailsParts.push(`Pacote: ${rp.packageWeightKg} kg`);
+          if (rp.requiresThermalBox) roleDetailsParts.push("Baú térmico");
+          if (rp.fragile) roleDetailsParts.push("Frágil");
+          if (rp.needsHelper) roleDetailsParts.push("Com ajudante");
+          if (rp.hasStairs) roleDetailsParts.push("Com escadas");
+          if (rp.itemSummary) roleDetailsParts.push(String(rp.itemSummary));
+          if (rp.cargoSummary) roleDetailsParts.push(String(rp.cargoSummary));
+        }
+        const rolePayloadBadge =
+          roleDetailsParts.length > 0
+            ? `<div class="muted" style="font-size:0.8rem;margin-top:3px;color:var(--accent);">📋 Detalhes do serviço: ${escapeHtml(roleDetailsParts.join(" · "))}</div>`
+            : "";
         return `
           <div class="slot" id="openReq-${reqIdEsc}" style="flex-direction:column;align-items:stretch;gap:8px;${highlightStyle}">
             <div>
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                <strong>${escapeHtml(r.pickup.zoneLabel)} → ${escapeHtml(r.dropoff.zoneLabel)}</strong>
+                <strong>${servicePill} ${escapeHtml(r.pickup.zoneLabel)} → ${escapeHtml(r.dropoff.zoneLabel)}</strong>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
                   ${directPill}
                   ${radiusPill}
                   <span class="pill">R$ ${escapeHtml(minBrl.replace(".", ","))} – R$ ${escapeHtml(maxBrl.replace(".", ","))}</span>
                 </div>
               </div>
+              ${rolePayloadBadge}
               <div class="muted" style="font-size:0.82rem;margin-top:3px;">
                 Passageiro: <strong>${escapeHtml(r.passengerName)}</strong>${escapeHtml(paxCountTxt)} · ${r.estimatedDistanceKm.toFixed(2).replace(".", ",")} km · ~${r.estimatedDurationMin} min · ${escapeHtml(formatLocalPtBr(r.scheduledAtIso))}
               </div>

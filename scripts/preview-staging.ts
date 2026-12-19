@@ -184,6 +184,105 @@ async function main(): Promise<void> {
     });
   }
 
+  // Seed 3 additional synthetic multi-service agents (Wave 16D / 17 showcase: Delivery, Freight, Merchant)
+  const extraAgents = [
+    {
+      driverId: "preview-motoboy-expresso",
+      displayName: "Rafael Moto Expresso",
+      vehicleClass: "sedan" as const,
+      primaryRole: "logistics.delivery.moto" as const,
+      serviceRoles: ["logistics.delivery.moto", "logistics.delivery.car"] as const,
+      jobTitle: "Entregador Moto Rápido (Baú Térmico)",
+      baseFareCents: 800,
+      pricePerKmCents: 180,
+      minFareCents: 1200,
+      cnhCategory: "A" as const,
+      lat: -25.441,
+      lng: -49.279,
+    },
+    {
+      driverId: "preview-frete-fiorino",
+      displayName: "Frete & Carreto Batel",
+      vehicleClass: "van" as const,
+      primaryRole: "logistics.freight.light" as const,
+      serviceRoles: ["logistics.freight.light", "logistics.moving.heavy"] as const,
+      jobTitle: "Frete Leve & Carretos (Utilitário)",
+      baseFareCents: 6000,
+      pricePerKmCents: 450,
+      minFareCents: 9000,
+      cnhCategory: "B" as const,
+      lat: -25.448,
+      lng: -49.288,
+    },
+    {
+      driverId: "preview-bistro-centro",
+      displayName: "Bistrô Aberto Centro",
+      vehicleClass: "sedan" as const,
+      primaryRole: "commerce.merchant.restaurant" as const,
+      serviceRoles: ["commerce.merchant.restaurant"] as const,
+      jobTitle: "Restaurante Local · Composição A2A",
+      baseFareCents: 0,
+      pricePerKmCents: 1,
+      minFareCents: 2000,
+      cnhCategory: undefined,
+      lat: -25.429,
+      lng: -49.268,
+    },
+  ];
+
+  for (const item of extraAgents) {
+    const pol = DriverPolicySchema.parse({
+      driverId: item.driverId,
+      displayName: item.displayName,
+      vehicleClass: item.vehicleClass,
+      serviceArea: { city: "Curitiba", state: "PR", coverageZones: ["Centro", "Batel", "Água Verde"] },
+      baseLocation: { lat: item.lat, lng: item.lng },
+      baseFareCents: item.baseFareCents,
+      pricePerKmCents: item.pricePerKmCents,
+      pricePerMinCents: 0,
+      minFareCents: item.minFareCents,
+      operatingCostPerKmCents: 60,
+      minNetPerKmCents: 1,
+      maxDeadheadKm: 15,
+      handoff: { enabled: true, maxHops: 2, timeoutMs: 2500, maxFanOut: 2 },
+      compliance: {
+        hasEarDeclaration: false,
+        hasAppInsuranceDeclaration: false,
+        verificationLevel: "kyc_verified",
+      },
+      primaryRole: item.primaryRole,
+      serviceRoles: [...item.serviceRoles],
+      jobTitle: item.jobTitle,
+      capabilities: {},
+    });
+    const agId = await gw.agentIdentities.getOrCreateAgentIdentity(pol.driverId);
+    if (gw.agentIdentities.listActiveAttestationJws(pol.driverId).length === 0) {
+      await gw.agentIdentities.issueComplianceAttestation({
+        driverId: pol.driverId,
+        serviceRole: item.primaryRole,
+        verificationLevel: "kyc_verified",
+        claims: {
+          identityVerified: true,
+          cnhValid: Boolean(item.cnhCategory),
+          cnhCategory: item.cnhCategory,
+          earConfirmed: false,
+          crlvConfirmed: Boolean(item.cnhCategory),
+          appInsuranceConfirmed: false,
+          commercialRegistryVerified: item.primaryRole === "commerce.merchant.restaurant" ? true : undefined,
+        },
+        expiresAtIso: "2028-12-31T23:59:59.000Z",
+      });
+    }
+    const atts = gw.agentIdentities.listActiveAttestationJws(pol.driverId);
+    const srv = gw.multiplexer.registerDriver(pol, { identity: agId, attestations: atts });
+    await gw.directory.registerAgent({
+      url: srv.url,
+      baseLocation: pol.baseLocation,
+      ttlSeconds: 3600,
+      allowLoopbackOverride: true,
+    });
+  }
+
   console.log(`\n====================================================================`);
   console.log(`  OpenRide STAGING PREVIEW (Wave 16A/B/C/D) rodando em ${gw.url}`);
   console.log(`====================================================================`);

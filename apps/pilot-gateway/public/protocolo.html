@@ -1,28 +1,29 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="pt-BR" data-theme="dark" data-resolved-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Protocolo Aberto OpenRide — Especificação Técnica (A2A v1.0 + MCP)</title>
+    <title>Aula do Protocolo A2A OpenRide — Como Funciona a Rede Aberta de Agentes (RFC-0002)</title>
     <meta
       name="description"
-      content="Documentação técnica do protocolo aberto OpenRide para desenvolvedores: A2A v1.0, MCP, mandatos Ed25519 AP2, PolicyGuard soberano, H3 e Handoff federado."
+      content="Entenda visualmente o protocolo aberto A2A v1.0 + MCP (RFC-0002) do OpenRide: identidade Ed25519 did:key, jobTitle público sem PII (LGPD), fluxogramas interativos e laboratório de API ao vivo."
     />
     <meta name="theme-color" content="#070b14" />
     <meta property="og:type" content="website" />
     <meta property="og:locale" content="pt_BR" />
     <meta property="og:site_name" content="OpenRide" />
-    <meta property="og:title" content="Protocolo Aberto OpenRide — Especificação Técnica (A2A + MCP)" />
-    <meta property="og:description" content="Interoperabilidade aberta para mobilidade sem taxa de plataforma: A2A v1.0, MCP, Ed25519 AP2, H3 e SQLite WAL." />
+    <meta property="og:title" content="Aula do Protocolo A2A OpenRide — Rede Aberta de Agentes (RFC-0002)" />
+    <meta property="og:description" content="Fluxogramas interativos, ilustrações e laboratório ao vivo explicando A2A v1.0, Ed25519 did:key, Carona H3 e Composição Multi-Agente Restaurante -> Entregador." />
     <meta property="og:image" content="https://openride.network/assets/og-image.png" />
     <meta property="og:url" content="https://openride.network/protocolo" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Protocolo Aberto OpenRide — A2A v1.0 + MCP" />
-    <meta name="twitter:description" content="Especificação técnica para desenvolvedores e integradores de agentes de mobilidade." />
+    <meta name="twitter:title" content="Aula do Protocolo A2A OpenRide (RFC-0002)" />
+    <meta name="twitter:description" content="Como descobrir e contratar agentes reais via A2A sem invadir o banco de dados de ninguém." />
     <meta name="twitter:image" content="https://openride.network/assets/og-image.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/icon-180.png" />
+    <script src="/assets/theme-init.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -45,69 +46,278 @@
           </svg>
           <span class="or-brand-text">
             <span class="or-brand-name">OpenRide</span>
-            <span class="or-brand-sub">Protocolo Aberto (Devs)</span>
+            <span class="or-brand-sub">Aula do Protocolo A2A</span>
           </span>
         </a>
         <div class="or-header-right">
+          <nav class="or-nav" id="orMainNav" aria-label="Navegação principal">
+            <a href="/">Início</a>
+            <a href="/book">Pedir Serviço</a>
+            <a href="/map">Mapa Vivo</a>
+            <a href="/protocolo" class="active">Protocolo A2A</a>
+            <a href="/cadastro" class="highlight">Criar Agente</a>
+            <a href="/meu-painel">Meu Painel</a>
+          </nav>
           <div class="theme-toggle" role="radiogroup" aria-label="Escolher tema">
-            <button type="button" class="theme-toggle-option" data-theme="light" role="radio" aria-checked="false">☀️ <span class="theme-label">Claro</span></button>
-            <button type="button" class="theme-toggle-option" data-theme="dark" role="radio" aria-checked="true">🌙 <span class="theme-label">Escuro</span></button>
-            <button type="button" class="theme-toggle-option" data-theme="system" role="radio" aria-checked="false">💻 <span class="theme-label">Auto</span></button>
+            <button type="button" class="theme-toggle-option" data-theme="light" role="radio" aria-checked="false">☀ <span class="theme-label">Claro</span></button>
+            <button type="button" class="theme-toggle-option active" data-theme="dark" role="radio" aria-checked="true">🌙 <span class="theme-label">Escuro</span></button>
+            <button type="button" class="theme-toggle-option" data-theme="system" role="radio" aria-checked="false">Auto</button>
           </div>
           <button type="button" class="or-menu-btn" aria-label="Abrir menu" aria-expanded="false" aria-controls="orMainNav">☰</button>
         </div>
-        <nav class="or-nav" id="orMainNav" aria-label="Navegação principal">
-          <a href="/">Início</a>
-          <a href="/motoristas">Para Motoristas</a>
-          <a href="/book">Agendar Corrida</a>
-          <a href="/map">Mapa ao Vivo</a>
-          <a href="/meu-painel">Meu Painel</a>
-          <a href="/cadastro" class="highlight">Sou Motorista</a>
-        </nav>
       </div>
     </header>
 
     <main class="or-main">
-      <section class="card">
-        <div class="or-eyebrow"><span class="or-eyebrow-dot"></span> Arquitetura Aberta · Licença Apache-2.0</div>
-        <h1 style="margin:10px 0 8px;">Protocolo OpenRide — Para Desenvolvedores &amp; Integradores</h1>
-        <p class="muted" style="max-width:72ch;line-height:1.6;">
-          O OpenRide é um protocolo aberto nativo em <strong>A2A v1.0</strong> e <strong>MCP</strong> projetado para redes federadas de motoristas particulares, com taxa de plataforma <strong>R$ 0,00</strong>, soberania de preços e privacidade por padrão (LGPD).
+      <!-- HERO DA AULA A2A -->
+      <section class="card card--trust">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+          <span class="pill">🎓 Aula Visual · A2A v1.0 + MCP + RFC-0002 · Apache-2.0</span>
+          <span class="or-code-pill">https://openride.dev/ext/dispatch/v2</span>
+        </div>
+        <h1 style="margin:6px 0 10px;font-size:clamp(1.65rem,3vw,2.45rem);line-height:1.15;">
+          O que é o Protocolo A2A — e como ele liberta serviços físicos de bancos de dados fechados
+        </h1>
+        <p class="muted" style="max-width:78ch;line-height:1.65;margin:0 0 14px;">
+          <strong>A2A (Agent-to-Agent)</strong> é um padrão aberto para que softwares autônomos se descubram, comprovem quem são por criptografia e fechem serviços entre si — sem depender de uma empresa central cobrando 30% a 40% nem precisar invadir o banco de dados de ninguém. Abaixo você entende tudo em <strong>4 atos visuais</strong> e testa a API real deste servidor ao vivo.
         </p>
-        <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:14px;">
-          <a class="btn secondary small" href="/.well-known/agent-card.json" target="_blank" rel="noopener">/.well-known/agent-card.json ↗</a>
-          <a class="btn secondary small" href="/api/directory/discover" target="_blank" rel="noopener">/api/directory/discover ↗</a>
-          <a class="btn secondary small" href="/healthz" target="_blank" rel="noopener">/healthz ↗</a>
-          <a class="btn secondary small" href="/termos">Termos &amp; LGPD</a>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;">
+          <a class="btn green small" href="#player" style="width:auto;margin:0;">▶ Assistir Fluxogramas Animados</a>
+          <a class="btn secondary small" href="#anatomia" style="width:auto;margin:0;">🪪 Anatomia do AgentCard</a>
+          <a class="btn secondary small" href="#lab" style="width:auto;margin:0;">🧪 Laboratório A2A Ao Vivo</a>
+          <a class="btn secondary small" href="/.well-known/openride-issuer.json" target="_blank" rel="noopener" style="width:auto;margin:0;">Issuer JSON ↗</a>
         </div>
       </section>
 
+      <!-- ATO 1: SILO FECHADO VS MALHA ABERTA A2A -->
+      <section class="card card--elevated" id="silos">
+        <div class="or-split-editorial">
+          <div>
+            <span class="or-step-num">ATO 01 · O PROBLEMA QUE O A2A RESOLVE</span>
+            <h2 class="section-title" style="margin:6px 0 10px;">De bancos de dados trancados para uma malha aberta de agentes</h2>
+            <p class="muted" style="line-height:1.6;margin:0 0 10px;">
+              Hoje, se você cria um aplicativo de comida, guincho ou carona, precisa convencer milhares de prestadores a cadastrar tudo de novo dentro do <em>seu</em> banco de dados privado. O prestador vira refém de cada aplicativo.
+            </p>
+            <p class="muted" style="line-height:1.6;margin:0 0 12px;">
+              Com o <strong>OpenRide RFC-0002</strong>, cada prestador tem um <strong>cartão público padronizado (<code>AgentCard</code>)</strong> assinado com sua chave <strong>Ed25519 (<code>did:key</code>)</strong> anunciando seu <code>jobTitle</code> e seus <code>serviceRoles</code>. Qualquer outro app ou agente de IA encontra esse prestador em 1 chamada HTTP — respeitando a <strong>LGPD (Zero PII público)</strong>.
+            </p>
+            <ul style="margin:0 0 0 18px;line-height:1.65;color:var(--text-soft);font-size:0.9rem;">
+              <li><strong>Sem invasão de banco de dados:</strong> o próprio agente decide o que publicar no seu <code>/.well-known/agent-card.json</code>.</li>
+              <li><strong>Uma conta, vários papéis:</strong> o mesmo <code>did:key</code> pode atuar como Motorista, Entregador, Frete e Carona Solidária.</li>
+              <li><strong>Taxa R$ 0,00 no protocolo:</strong> liquidação via Pix direto (BCB EMV BR Code), sem retenção.</li>
+            </ul>
+          </div>
+          <figure class="or-media-frame">
+            <img
+              src="/assets/media/a2a-silos-vs-mesh.jpg"
+              alt="Esquerda: silo centralizado trancado por cadeados. Direita: malha aberta A2A conectando carro, guincho, moto, van, comércio e usuário"
+              width="1280"
+              height="720"
+            />
+            <figcaption>Ato 1 — Silos fechados (esquerda) vs. Malha Federada A2A OpenRide (direita), onde qualquer serviço conversa direto via protocolo aberto.</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <!-- ATO 2: ANATOMIA INTERATIVA DO PASSAPORTE PÚBLICO (AGENTCARD V2) -->
+      <section class="card" id="anatomia">
+        <div class="section-head" style="margin-bottom:14px;">
+          <div>
+            <span class="or-step-num">ATO 02 · IDENTIDADE SOBERANA &amp; LGPD</span>
+            <h2 class="section-title" style="margin-top:4px;">Anatomia interativa do Passaporte Público (<code>AgentCard</code> v2)</h2>
+          </div>
+          <span class="pill">Clique em cada camada para inspecionar</span>
+        </div>
+
+        <figure class="or-media-frame" style="margin-bottom:16px;">
+          <img
+            src="/assets/media/a2a-agent-passport.jpg"
+            alt="Ilustração de um Passaporte Criptográfico Ed25519 sobre malha hexagonal H3"
+            loading="lazy"
+            width="1280"
+            height="720"
+          />
+          <figcaption>Ato 2 — O que vai a público é só criptografia verificável + papel do serviço (Zero CPF, Zero placa, Zero telefone).</figcaption>
+        </figure>
+
+        <div class="or-anatomy-grid">
+          <div style="display:grid;gap:8px;" id="anatomyButtons" role="tablist" aria-label="Camadas do AgentCard RFC-0002">
+            <button type="button" class="or-anatomy-btn active" data-anatomy="did" role="tab" aria-selected="true">
+              <div>
+                <strong>1. Identidade Criptográfica (<code>agentDid</code>)</strong>
+                <div class="muted" style="font-size:0.78rem;">Chave pública Ed25519 (W3C did:key) + Thumbprint</div>
+              </div>
+              <span class="or-code-pill">Ed25519</span>
+            </button>
+            <button type="button" class="or-anatomy-btn" data-anatomy="roles" role="tab" aria-selected="false">
+              <div>
+                <strong>2. Papel &amp; Título (<code>serviceRoles</code> + <code>jobTitle</code>)</strong>
+                <div class="muted" style="font-size:0.78rem;">Como outro agente sabe se você é Guincho, Motorista, Entrega ou Restaurante</div>
+              </div>
+              <span class="or-code-pill">16 papéis</span>
+            </button>
+            <button type="button" class="or-anatomy-btn" data-anatomy="capabilities" role="tab" aria-selected="false">
+              <div>
+                <strong>3. Capacidades Técnicas (<code>capabilities</code>)</strong>
+                <div class="muted" style="font-size:0.78rem;">Peso máximo, altura de garagem, patins, cabo, baú térmico</div>
+              </div>
+              <span class="or-code-pill">PolicyGuard</span>
+            </button>
+            <button type="button" class="or-anatomy-btn" data-anatomy="attestations" role="tab" aria-selected="false">
+              <div>
+                <strong>4. Atestações LGPD (<code>attestations</code>)</strong>
+                <div class="muted" style="font-size:0.78rem;">Prova assinada de CNH/EAR/CRLV-e sem expor nenhum documento</div>
+              </div>
+              <span class="or-code-pill">Zero PII</span>
+            </button>
+            <button type="button" class="or-anatomy-btn" data-anatomy="signatures" role="tab" aria-selected="false">
+              <div>
+                <strong>5. Auto-Assinatura JWS (<code>signatures</code>)</strong>
+                <div class="muted" style="font-size:0.78rem;">Blindagem anti-adulteração (JCS + Flattened JWS)</div>
+              </div>
+              <span class="or-code-pill">Anti-Fraude</span>
+            </button>
+          </div>
+
+          <div style="display:grid;gap:10px;align-content:start;">
+            <div class="notice-box" id="anatomyExplainBox" style="margin:0;"></div>
+            <pre class="or-json-viewer" id="anatomyCodePre"></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- ATO 3: PLAYER ANIMADO DE FLUXOGRAMAS INTERATIVOS (3 COREOGRAFIAS REAIS) -->
+      <section class="or-player-shell" id="player">
+        <div class="section-head" style="margin-bottom:4px;">
+          <div>
+            <span class="or-step-num">ATO 03 · FLUXOGRAMAS ANIMADOS PASSO A PASSO</span>
+            <h2 class="section-title" style="margin-top:4px;">Veja o protocolo A2A rodando cena por cena</h2>
+          </div>
+          <span class="pill" id="playerSceneBadge">Cena 1 de 5</span>
+        </div>
+
+        <div class="or-service-bar" id="scenarioTabs" role="tablist" aria-label="Escolha o fluxo A2A para assistir">
+          <button type="button" class="or-service-chip active" data-scenario="handoff" role="tab" aria-selected="true">
+            🚗 1. Descoberta &amp; Handoff Federado
+          </button>
+          <button type="button" class="or-service-chip" data-scenario="carpool" role="tab" aria-selected="false">
+            🛣️ 2. Carona Solidária (H3 + Teto Legal)
+          </button>
+          <button type="button" class="or-service-chip" data-scenario="composition" role="tab" aria-selected="false">
+            🍽️ 3. Composição Restaurante → Entregador (Saga)
+          </button>
+        </div>
+
+        <div class="or-player-stage" aria-live="polite">
+          <div class="or-flow-svg-wrap" id="playerSvgWrap" role="img" aria-label="Fluxograma animado do protocolo A2A"></div>
+          <div class="or-flow-nodes" id="playerNodesRow"></div>
+          <div class="or-player-caption" id="playerCaptionBox"></div>
+          <pre class="or-json-viewer" id="playerPacketPre" style="max-height:170px;"></pre>
+        </div>
+
+        <div class="or-player-controls">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="secondary small" id="playerPrevBtn" style="width:auto;margin:0;">⏮ Anterior</button>
+            <button type="button" class="green small" id="playerPlayBtn" style="width:auto;margin:0;">▶ Reproduzir Animação</button>
+            <button type="button" class="secondary small" id="playerNextBtn" style="width:auto;margin:0;">Próximo ⏭</button>
+          </div>
+          <div class="or-player-progress" id="playerProgressBar" aria-label="Progresso das cenas"></div>
+        </div>
+      </section>
+
+      <!-- DESTAQUE MULTI-AGENTE: RESTAURANTE -> ENTREGADOR + SAGA ROLLBACK -->
+      <section class="card card--elevated" id="composicao">
+        <div class="or-split-editorial">
+          <figure class="or-media-frame">
+            <img
+              src="/assets/media/a2a-multi-agent-choreography.jpg"
+              alt="Coreografia multi-agente: smartphone aciona restaurante verificado e moto entregador leva ao cliente com arco pontilhado de segurança rollback"
+              loading="lazy"
+              width="1280"
+              height="720"
+            />
+            <figcaption>Composição Multi-Agente (Wave 16D): Cliente → Agente Restaurante → Agente Entregador, com Saga Rollback automático se a entrega falhar.</figcaption>
+          </figure>
+          <div>
+            <span class="or-step-num">ORQUESTRAÇÃO CROSS-ROLE · WAVE 16D</span>
+            <h2 class="section-title" style="margin:6px 0 10px;">Como um pedido de comida encadeia 2 agentes sem iFood no meio</h2>
+            <p class="muted" style="line-height:1.6;margin:0 0 10px;">
+              O <code>MultiAgentCompositionOrchestrator</code> já implementado no pacote <code>@openride/agents</code> prova como dois agentes independentes colaboram via A2A:
+            </p>
+            <ol style="margin:0 0 12px 18px;line-height:1.65;color:var(--text-soft);font-size:0.9rem;">
+              <li><strong>Perna 1 (Restaurante):</strong> verifica assinatura Ed25519 do restaurante, cota/confirma o pedido e gera <code>pickupVerificationCode</code> (6 dígitos) + <code>cancelTokenHash</code>.</li>
+              <li><strong>Perna 2 (Entregador):</strong> descobre entregador disponível no raio, amarra o mesmo <code>correlationId</code> e envia o código de retirada.</li>
+              <li><strong>Saga Rollback Automático:</strong> se nenhum entregador aceitar ou a perna de entrega falhar, o orquestrador dispara cancelamento autenticado na Perna 1 dentro da janela grátis — <strong>zero prejuízo para o cliente ou restaurante</strong>.</li>
+            </ol>
+            <button type="button" class="green small" id="jumpToCompositionPlayerBtn" style="width:auto;margin:0;">▶ Ver essa cena animada passo a passo ↑</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ATO 4: LABORATÓRIO A2A AO VIVO (CONSULTA REAL NESTE SERVIDOR) -->
+      <section class="card card--trust" id="lab">
+        <div class="section-head" style="margin-bottom:12px;">
+          <div>
+            <span class="or-step-num">ATO 04 · LABORATÓRIO AO VIVO (DADOS REAIS)</span>
+            <h2 class="section-title" style="margin-top:4px;">Teste a descoberta A2A deste servidor agora mesmo</h2>
+          </div>
+          <span class="pill">Zero mock · HTTP real</span>
+        </div>
+
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px;">
+          <div style="flex:1;min-width:220px;">
+            <label for="labRoleSelect" style="margin-top:0;">Filtrar por <code>serviceRole</code></label>
+            <select id="labRoleSelect" style="margin-bottom:0;">
+              <option value="">Todos os papéis (sem filtro)</option>
+              <option value="mobility.passenger.private">mobility.passenger.private (Motorista Particular)</option>
+              <option value="roadside.tow_truck">roadside.tow_truck (Guincho 24h)</option>
+              <option value="mobility.carpool.cost_share">mobility.carpool.cost_share (Carona Solidária)</option>
+              <option value="logistics.delivery">logistics.delivery.* (Entregas Moto/Bike/Carro)</option>
+              <option value="logistics.freight">logistics.freight.* (Frete &amp; Mudança)</option>
+              <option value="commerce.merchant">commerce.merchant.* (Comércio / Restaurante)</option>
+            </select>
+          </div>
+          <button type="button" class="green small" id="labRunDiscoverBtn" style="width:auto;margin:0;">🔍 Consultar /api/directory/discover</button>
+          <button type="button" class="secondary small" id="labRunIssuerBtn" style="width:auto;margin:0;">🪪 Ver Issuer Ed25519</button>
+          <button type="button" class="secondary small" id="labRunRolesBtn" style="width:auto;margin:0;">📊 Ver /api/public/roles</button>
+          <button type="button" class="secondary small" id="labCopyCurlBtn" style="width:auto;margin:0;">📋 Copiar curl</button>
+        </div>
+
+        <div id="labCurlLine" class="muted mono" style="font-size:0.78rem;margin-bottom:8px;word-break:break-all;"></div>
+        <pre id="labOutputPre" class="or-json-viewer">Clique em um dos botões acima para consultar a API A2A ao vivo deste servidor...</pre>
+      </section>
+
+      <!-- REFERÊNCIA DE ENDPOINTS & INVARIANTES -->
       <section class="grid-2">
         <article class="card">
-          <h2 style="margin-top:0;">1. Invariantes Arquiteturais</h2>
-          <ul style="margin:10px 0 0 18px;line-height:1.7;color:var(--text-soft);">
-            <li><strong>Regra 90/10 (0 tokens de IA no fluxo padrão):</strong> cotações dentro da política rodam 100% determinísticas via MCP.</li>
-            <li><strong>PolicyGuard soberano:</strong> nenhuma proposta externa ou de LLM viola <code>minFareCents</code>, <code>minNetPerKmCents</code>, <code>maxDeadheadKm</code> ou <code>avoidZones</code>.</li>
-            <li><strong>Aritmética em centavos inteiros:</strong> todos os cálculos financeiros evitam erro de ponto flutuante.</li>
-            <li><strong>Anti-double-booking atômico:</strong> transações <code>BEGIN IMMEDIATE</code> em SQLite WAL, holds com TTL e <code>idempotencyKey</code>.</li>
-            <li><strong>DAG acíclico no Handoff:</strong> todo repasse entre motoristas valida <code>hopCount &lt;= maxHops</code>, <code>visitedAgentIds</code>, <code>deadlineIso</code> e JWT com <code>aud</code> escopado por peer.</li>
+          <h2 style="margin-top:0;">Invariantes de Engenharia (RFC-0001 &amp; RFC-0002)</h2>
+          <ul style="margin:10px 0 0 18px;line-height:1.7;color:var(--text-soft);font-size:0.9rem;">
+            <li><strong>Regra 90/10 (0 tokens LLM):</strong> PolicyGuard de corrida, guincho, carona, entrega e frete roda determinístico em centavos inteiros.</li>
+            <li><strong>Anti-double-booking atômico:</strong> transações <code>BEGIN IMMEDIATE</code> em SQLite WAL compartilhado + <code>idempotencyKey</code>.</li>
+            <li><strong>DAG acíclico no Handoff:</strong> <code>hopCount &lt;= maxHops</code>, <code>visitedAgentIds</code>, <code>deadlineIso</code> e JWT com <code>aud</code> escopado por peer.</li>
+            <li><strong>Anti-SSRF de 1ª e 2ª ordem:</strong> DNS pinning, bloqueio de redirecionamentos e validação de origem em <code>AgentCard.supportedInterfaces</code>.</li>
+            <li><strong>Mandatos AP2 + Pix Direto BCB:</strong> autorização Ed25519 com anti-replay e liquidação sem custódia.</li>
           </ul>
         </article>
 
         <article class="card">
-          <h2 style="margin-top:0;">2. Segurança, Pagamento &amp; Privacidade</h2>
-          <ul style="margin:10px 0 0 18px;line-height:1.7;color:var(--text-soft);">
-            <li><strong>Mandatos AP2 (Ed25519 JWS):</strong> autorização criptográfica de valor máximo por cotação com proteção anti-replay.</li>
-            <li><strong>Pix direto BCB (zero custódia):</strong> EMV BR Code estático/dinâmico e suporte a estorno via API Pix BCB v2 (<code>PUT /v2/pix/{e2eid}/devolucao/{id}</code> com ID alfanumérico e <code>UNIQUE(e2eid)</code>).</li>
-            <li><strong>Anti-SSRF de 1ª e 2ª ordem:</strong> IP pinning nativo contra DNS rebinding, bloqueio de redirecionamentos e validação de origem em <code>AgentCard.supportedInterfaces</code>.</li>
-            <li><strong>Telemetria H3 efêmera:</strong> posições em RAM com TTL de 60s; documentos KYC cifrados em AES-256-GCM e expurgados após revisão.</li>
-            <li><strong>Carteira Local-First:</strong> dados financeiros em IndexedDB no aparelho, com sincronização opt-in e API <code>/api/v1/finance/*</code> para integrações (ex.: Assistente Moeda).</li>
-          </ul>
+          <h2 style="margin-top:0;">Integre em 10 linhas (Qualquer App / Agente)</h2>
+          <pre class="or-json-viewer" id="sdkSnippetPre" style="max-height:260px;">// Descobrir guinchos verificados sem banco de dados próprio
+const res = await fetch("https://openride.network/api/directory/discover?role=roadside.tow_truck&verifiedOnly=true");
+const { agents } = await res.json();
+
+for (const agent of agents) {
+  console.log(agent.displayName, agent.jobTitle, agent.agentDid);
+  // 1. Baixar AgentCard oficial: `${agent.url}/.well-known/agent-card.json`
+  // 2. Validar assinatura Ed25519 via did:key (offline!)
+  // 3. Enviar JSON-RPC A2A v1.0 para `${agent.url}/jsonrpc`
+}</pre>
+          <button type="button" class="secondary small" id="copySdkSnippetBtn" style="margin-top:10px;width:auto;">📋 Copiar Exemplo TypeScript/JS</button>
         </article>
       </section>
 
       <section class="card">
-        <h2 style="margin-top:0;">3. Endpoints Públicos de Descoberta &amp; Interoperabilidade</h2>
+        <h2 style="margin-top:0;">Endpoints Públicos de Descoberta &amp; Interoperabilidade (RFC-0001 + RFC-0002)</h2>
         <div class="or-table-wrap" style="margin-top:10px;">
           <table class="or-table">
             <thead>
@@ -117,12 +327,15 @@
               </tr>
             </thead>
             <tbody>
-              <tr><td><code>GET /.well-known/agent-card.json</code></td><td>AgentCard raiz do hub federado OpenRide (A2A v1.0).</td></tr>
-              <tr><td><code>GET /a2a/:driverId/.well-known/agent-card.json</code></td><td>AgentCard público zero-PII de um motorista verificado.</td></tr>
+              <tr><td><code>GET /.well-known/agent-card.json</code></td><td>AgentCard raiz do hub federado OpenRide (A2A v1.0 + RFC-0002).</td></tr>
+              <tr><td><code>GET /.well-known/openride-issuer.json</code></td><td>Chave pública Ed25519 (<code>did:web</code>) para verificar atestações LGPD offline.</td></tr>
+              <tr><td><code>GET /.well-known/openride-revocations.json</code></td><td>Lista pública zero-PII de atestações revogadas.</td></tr>
+              <tr><td><code>GET /a2a/:driverId/.well-known/agent-card.json</code></td><td>AgentCard público zero-PII assinado (Ed25519 Flattened JWS) de um agente.</td></tr>
               <tr><td><code>POST /a2a/:driverId/jsonrpc</code></td><td>Transporte A2A JSON-RPC (cotação, contra-oferta, confirmação, cancelamento com <code>cancelToken</code>).</td></tr>
-              <tr><td><code>GET /api/directory/discover</code></td><td>Diretório federado com filtros por cidade, UF, zona, categoria e célula H3.</td></tr>
+              <tr><td><code>GET /api/directory/discover?role=&amp;agentDid=&amp;verifiedOnly=</code></td><td>Diretório federado com filtros por papel, <code>did:key</code>, cidade, UF e célula H3.</td></tr>
+              <tr><td><code>GET /api/public/roles</code></td><td>Catálogo canônico dos 16 <code>serviceRoles</code> RFC-0002 com contagem real ao vivo.</td></tr>
+              <tr><td><code>GET /api/public/carpool/routes</code></td><td>Busca de rotas de Carona Solidária por corredor H3 e pontos fixos.</td></tr>
               <tr><td><code>GET /api/telemetry/snapshot</code></td><td>Snapshot anônimo de células H3 e corredores ativos.</td></tr>
-              <tr><td><code>GET /healthz</code></td><td>Liveness probe leve para Docker/Caddy.</td></tr>
             </tbody>
           </table>
         </div>
@@ -131,13 +344,17 @@
 
     <footer class="or-footer">
       <div class="or-footer-inner">
-        <span>OpenRide · Protocolo Aberto (Apache-2.0) · 0% de taxa de plataforma</span>
+        <span>OpenRide · Protocolo Aberto A2A v1.0 + RFC-0002 (Apache-2.0) · 0% taxa</span>
         <div class="or-footer-links">
           <a href="/">Início</a>
-          <a href="/motoristas">Para Motoristas</a>
-          <a href="/termos">Termos &amp; Privacidade</a>
+          <a href="/book">Pedir Serviço</a>
+          <a href="/cadastro">Criar Agente</a>
+          <a href="/meu-painel">Meu Painel</a>
+          <a href="/termos">Termos &amp; LGPD</a>
         </div>
       </div>
     </footer>
+
+    <script src="/assets/pages/protocolo.js"></script>
   </body>
 </html>

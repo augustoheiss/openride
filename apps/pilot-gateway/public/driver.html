@@ -144,10 +144,10 @@
         <div class="or-header-right">
           <nav class="or-nav" id="orMainNav" aria-label="Navegação principal">
             <a href="/">Início</a>
-            <a href="/book">Agendar Corrida</a>
-            <a href="/map">Mapa ao Vivo</a>
-            <a href="/motoristas">Para Motoristas</a>
-            <a href="/cadastro" class="highlight">Cadastrar</a>
+            <a href="/book">Pedir Serviço</a>
+            <a href="/map">Mapa Vivo</a>
+            <a href="/protocolo">Protocolo A2A</a>
+            <a href="/cadastro" class="highlight">Criar Agente</a>
             <a href="/meu-painel" class="active">Meu Painel</a>
             <a href="/apoiar" id="navSupportLink" class="hidden support-nav">♥ Apoiar</a>
             <button id="logoutBtn" type="button" class="danger hidden" data-action="logout">Sair</button>
@@ -178,6 +178,7 @@
             <span class="pill" id="sessionPill">Sessão Privada Segura</span>
             <h2 id="driverDisplayName" style="margin:10px 0 4px;font-size:1.3rem;">Motorista</h2>
             <div class="muted" id="driverSubInfo"></div>
+            <div id="driverHeaderDidRow" style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:8px;"></div>
           </div>
           <a id="openBookBtn" href="/book" class="cta-link" style="min-height:38px;">Abrir Página do Passageiro →</a>
         </div>
@@ -399,6 +400,73 @@
           <div id="driverPushStatusMsg" class="muted" style="margin-top:4px;font-size:0.78rem;"></div>
           <div id="driverGpsMsg" class="muted" style="margin-top:8px;">Você está offline no mapa.</div>
           <div id="driverGpsMap"></div>
+        </section>
+
+        <section class="card hidden" id="carpoolRoutesCard">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+            <h2 style="margin:0;">🛣️ Minhas Rotas de Carona Solidária (Rateio Sem Lucro)</h2>
+            <a href="/book?service=mobility.carpool.cost_share" target="_blank" rel="noopener" class="btn secondary small" style="width:auto;margin:0;">Ver Busca Pública ↗</a>
+          </div>
+          <p class="muted" style="margin:0 0 12px;font-size:0.84rem;">
+            Publique viagens intermunicipais ou diárias definindo seus pontos fixos de embarque/desembarque. O protocolo valida o teto legal de rateio automaticamente.
+          </p>
+          <div class="grid-2">
+            <div>
+              <label for="cpOriginCity">Cidade de origem</label>
+              <input id="cpOriginCity" placeholder="Ex.: Curitiba" />
+            </div>
+            <div>
+              <label for="cpOriginState">UF origem</label>
+              <input id="cpOriginState" maxlength="2" placeholder="PR" style="text-transform:uppercase;" />
+            </div>
+            <div>
+              <label for="cpDestCity">Cidade de destino</label>
+              <input id="cpDestCity" placeholder="Ex.: Joinville" />
+            </div>
+            <div>
+              <label for="cpDestState">UF destino</label>
+              <input id="cpDestState" maxlength="2" placeholder="SC" style="text-transform:uppercase;" />
+            </div>
+          </div>
+          <div class="grid-3" style="margin-top:8px;">
+            <div>
+              <label for="cpDepartureLocal">Data e hora da saída</label>
+              <input id="cpDepartureLocal" type="datetime-local" />
+            </div>
+            <div>
+              <label for="cpDistKm">Distância aprox. (km)</label>
+              <input id="cpDistKm" type="number" min="5" max="3000" value="130" />
+            </div>
+            <div>
+              <label for="cpTollsBrl">Pedágios totais (R$)</label>
+              <input id="cpTollsBrl" type="number" min="0" step="1" value="15" />
+            </div>
+          </div>
+          <div class="grid-2" style="margin-top:8px;">
+            <div>
+              <label for="cpSeatsTotal">Vagas disponíveis (1 a 4)</label>
+              <input id="cpSeatsTotal" type="number" min="1" max="4" value="3" />
+            </div>
+            <div>
+              <label for="cpSeatBrl">Valor de rateio por assento (R$)</label>
+              <input id="cpSeatBrl" type="number" min="5" step="1" value="30" />
+            </div>
+            <div>
+              <label for="cpPickupPointLabel">Ponto fixo de embarque</label>
+              <input id="cpPickupPointLabel" placeholder="Ex.: Posto Rodoviária Curitiba" />
+            </div>
+            <div>
+              <label for="cpDropoffPointLabel">Ponto fixo de desembarque</label>
+              <input id="cpDropoffPointLabel" placeholder="Ex.: Terminal Central Joinville" />
+            </div>
+          </div>
+          <label for="cpNotes" style="margin-top:8px;">Observações da viagem (opcional · zero dados pessoais)</label>
+          <input id="cpNotes" maxlength="160" placeholder="Ex.: Bagagem de mão, saída pontual." />
+          <div id="cpCapHint" class="notice-box" style="margin-top:10px;font-size:0.82rem;"></div>
+          <button type="button" class="green small" style="margin-top:10px;" data-action="publishCarpoolRoute">🛣️ Publicar Rota de Carona</button>
+          <div id="cpPublishMsg" class="muted" style="margin-top:8px;"></div>
+          <h3 style="margin:16px 0 8px;font-size:0.95rem;">Rotas publicadas por esta conta</h3>
+          <div id="myCarpoolRoutesList" class="muted">Carregando rotas...</div>
         </section>
 
         <section class="card hidden" id="openRequestsCard">
@@ -812,6 +880,78 @@
       <!-- TAB 4: CONTA & TARIFAS                                              -->
       <!-- =================================================================== -->
       <div class="or-tab-panel hidden" id="tab-conta" role="tabpanel">
+        <section class="card card--trust hidden" id="agentIdentityCard">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+            <h2 style="margin:0;">🪪 Meu Passaporte Público A2A &amp; Papéis de Serviço (jobTitle)</h2>
+            <span class="pill" id="meAgentAttestationsPill">Ed25519 · RFC-0002</span>
+          </div>
+          <p class="muted" style="margin:0 0 12px;font-size:0.85rem;">
+            <strong>Você NÃO precisa criar outra conta para trabalhar em outros serviços!</strong> Sua chave pública Ed25519 (<code>did:key</code>) é única. Ative quantos papéis compatíveis com sua CNH quiser abaixo e seu <code>AgentCard</code> público e seu Mural de Pedidos atualizam na hora.
+          </p>
+          <div style="padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--bg-subtle);margin-bottom:12px;">
+            <div style="font-size:0.75rem;color:var(--muted);font-weight:700;">SUA CHAVE PÚBLICA SOBERANA (did:key)</div>
+            <code id="meAgentDidCode" style="display:block;font-size:0.82rem;word-break:break-all;margin:4px 0 8px;color:var(--green);"></code>
+            <div class="muted" style="font-size:0.76rem;margin-bottom:8px;">Thumbprint JWK: <code id="meAgentThumbCode">-</code></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="secondary small" style="width:auto;margin:0;" data-action="copyAgentDid">📋 Copiar did:key</button>
+              <button type="button" class="secondary small" style="width:auto;margin:0;" data-action="copyAgentCardUrl">🔗 Copiar URL AgentCard</button>
+              <a id="meAgentCardOpenLink" href="#" target="_blank" rel="noopener" class="btn secondary small" style="width:auto;margin:0;">Ver AgentCard JSON ↗</a>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div>
+              <label for="mePrimaryRoleSelect">Papel principal (exibido em destaque)</label>
+              <select id="mePrimaryRoleSelect"></select>
+            </div>
+            <div>
+              <label for="meJobTitleInput">Título público do agente (jobTitle · LGPD Zero-PII)</label>
+              <input id="meJobTitleInput" maxlength="80" placeholder="Ex.: Motorista Particular &amp; Entregas Rápidas" />
+            </div>
+          </div>
+
+          <div style="margin-top:12px;">
+            <strong style="font-size:0.86rem;">Papéis ativos nesta mesma conta (selecione 1 a 6):</strong>
+            <div id="meRolesMatrix" class="or-role-matrix"></div>
+          </div>
+
+          <div id="meTowCapsWrap" class="hidden" style="margin-top:12px;padding:12px;border:1px solid var(--border-accent);border-radius:12px;background:var(--bg-subtle);">
+            <strong style="font-size:0.88rem;">🚛 Capacidades Técnicas do Guincho (PolicyGuard)</strong>
+            <div class="grid-3" style="margin-top:8px;">
+              <div>
+                <label for="meTowBedType">Tipo</label>
+                <select id="meTowBedType">
+                  <option value="flatbed_plataforma">Plataforma</option>
+                  <option value="wheel_lift_asa_delta">Asa Delta</option>
+                  <option value="heavy_lanca">Lança / Pesado</option>
+                  <option value="moto_trailer">Reboque Moto</option>
+                </select>
+              </div>
+              <div>
+                <label for="meTowMaxWeightKg">Peso Máx. (kg)</label>
+                <input id="meTowMaxWeightKg" type="number" min="300" max="45000" value="3500" />
+              </div>
+              <div>
+                <label for="meTowGarageHeightCm">Altura Garagem (cm)</label>
+                <input id="meTowGarageHeightCm" type="number" min="150" max="500" value="240" />
+              </div>
+            </div>
+            <div class="grid-2" style="margin-top:8px;">
+              <div>
+                <label for="meTowCalloutBase">Saída Mínima (R$)</label>
+                <input id="meTowCalloutBase" type="number" min="0" step="10" value="150" />
+              </div>
+              <div style="display:flex;flex-direction:column;justify-content:center;gap:6px;padding-top:14px;">
+                <label class="check-row" style="margin:0;"><input id="meTowHasSkates" type="checkbox" checked /><span>Patins (roda travada)</span></label>
+                <label class="check-row" style="margin:0;"><input id="meTowHasWinch" type="checkbox" checked /><span>Guincho de cabo</span></label>
+              </div>
+            </div>
+          </div>
+
+          <button type="button" class="green" style="margin-top:12px;" data-action="saveAgentIdentityProfile">🪪 Salvar Identidade &amp; Papéis A2A</button>
+          <div id="agentProfileMsg" class="muted" style="margin-top:8px;"></div>
+        </section>
+
         <section class="card hidden" id="policyCard">
           <h2>⚖️ Suas Tarifas, Pagamento &amp; Cancelamento</h2>
           <div class="grid-2">

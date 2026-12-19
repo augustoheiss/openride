@@ -230,10 +230,10 @@
         <div class="or-header-right">
           <nav class="or-nav" id="orMainNav" aria-label="Navegação principal">
             <a href="/">Início</a>
-            <a href="/book" class="active">Agendar Corrida</a>
-            <a href="/map">Mapa ao Vivo</a>
-            <a href="/motoristas">Para Motoristas</a>
-            <a href="/cadastro" class="highlight">Cadastrar</a>
+            <a href="/book" class="active">Pedir Serviço</a>
+            <a href="/map">Mapa Vivo</a>
+            <a href="/protocolo">Protocolo A2A</a>
+            <a href="/cadastro" class="highlight">Criar Agente</a>
             <a href="/meu-painel">Meu Painel</a>
             <a href="/apoiar" id="navSupportLink" class="hidden support-nav">♥ Apoiar</a>
           </nav>
@@ -346,6 +346,68 @@
             <div id="paxAuthMsg" class="muted" style="margin-top:8px;font-size:0.84rem;"></div>
           </div>
         </details>
+      </section>
+
+      <section class="card" id="serviceSelectorCard" style="padding:14px 16px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+          <strong style="font-size:0.94rem;">O que você precisa agora? (Protocolo OpenRide RFC-0002 · 0% Taxa)</strong>
+          <a href="/protocolo" style="font-size:0.8rem;text-decoration:none;font-weight:700;">Como funciona o A2A →</a>
+        </div>
+        <div class="or-service-bar" id="bookServiceTabs" role="tablist" aria-label="Escolha o tipo de serviço" style="margin-bottom:0;">
+          <button type="button" class="or-service-chip active" data-book-service="mobility.passenger.private" role="tab" aria-selected="true">
+            🚗 Corrida Particular
+          </button>
+          <button type="button" class="or-service-chip" data-book-service="roadside.tow_truck" role="tab" aria-selected="false">
+            🚛 Guincho 24h
+          </button>
+          <button type="button" class="or-service-chip" data-book-service="mobility.carpool.cost_share" role="tab" aria-selected="false">
+            🛣️ Carona Solidária
+          </button>
+          <button type="button" class="or-service-chip" data-book-service="logistics.delivery" role="tab" aria-selected="false">
+            📦 Entregas
+          </button>
+          <button type="button" class="or-service-chip" data-book-service="logistics.freight" role="tab" aria-selected="false">
+            🚚 Frete &amp; Mudança
+          </button>
+        </div>
+      </section>
+
+      <section class="card card--trust hidden" id="carpoolBrowserSection">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <div>
+            <span class="pill">🛣️ Carona Solidária · Rateio Sem Fins Lucrativos</span>
+            <h2 style="margin:6px 0 2px;font-size:1.25rem;">Buscar Rotas com Pontos Fixos &amp; Teto Legal</h2>
+          </div>
+          <a href="/cadastro" class="btn secondary small" style="width:auto;margin:0;">Oferecer Carona →</a>
+        </div>
+        <p class="muted" style="margin:0 0 12px;font-size:0.85rem;">
+          O motorista escolhe previamente os pontos de embarque/desembarque na rota. O protocolo garante matematicamente que o valor por assento nunca ultrapassa o teto de rateio de combustível e pedágio (taxa R$ 0,00).
+        </p>
+        <form id="carpoolSearchForm" style="display:grid;gap:10px;margin-bottom:14px;">
+          <div class="grid-3">
+            <div>
+              <label for="carpoolOriginInput" style="margin-top:0;">Cidade de partida</label>
+              <input id="carpoolOriginInput" placeholder="Ex.: Curitiba (vazio = todas)" />
+            </div>
+            <div>
+              <label for="carpoolDestInput" style="margin-top:0;">Cidade de destino</label>
+              <input id="carpoolDestInput" placeholder="Ex.: Joinville (vazio = todas)" />
+            </div>
+            <div>
+              <label for="carpoolSeatsFilter" style="margin-top:0;">Vagas mínimas</label>
+              <select id="carpoolSeatsFilter">
+                <option value="1">1+ vaga</option>
+                <option value="2">2+ vagas</option>
+                <option value="3">3+ vagas</option>
+                <option value="4">4 vagas</option>
+              </select>
+            </div>
+          </div>
+          <button type="submit" class="green small" style="width:auto;justify-self:start;margin:0;">🔍 Buscar Rotas de Carona</button>
+        </form>
+        <div id="carpoolRoutesList" style="display:grid;gap:12px;" aria-live="polite">
+          <div class="muted">Clique em buscar para consultar as rotas ativas no corredor H3.</div>
+        </div>
       </section>
 
       <section class="card card--trust">
@@ -498,6 +560,96 @@
           </div>
           <div id="priceHintMsg" class="muted" style="font-size:0.8rem;margin-top:6px;">
             O primeiro motorista com CNH + EAR e CRLV-e verificados que aceitar um valor dentro desta faixa confirma a viagem na hora.
+          </div>
+        </div>
+
+        <div id="towRequestFields" class="hidden" style="margin-top:12px;padding:12px 14px;border:1px solid var(--border-accent);border-radius:12px;background:var(--bg-subtle);">
+          <strong style="font-size:0.9rem;">🚛 Detalhes Técnicos para o Guincho (PolicyGuard Determinístico)</strong>
+          <div class="grid-3" style="margin-top:8px;">
+            <div>
+              <label for="towReqWeightKg">Peso aprox. do veículo (kg)</label>
+              <input id="towReqWeightKg" type="number" min="150" max="45000" value="1500" />
+            </div>
+            <div>
+              <label for="towReqGarageHeightCm">Altura da garagem (cm · opcional)</label>
+              <input id="towReqGarageHeightCm" type="number" min="150" max="500" placeholder="Ex.: 220 (vazio = rua aberta)" />
+            </div>
+            <div>
+              <label for="towReqCondition">Situação do veículo</label>
+              <select id="towReqCondition">
+                <option value="not_running">Pane mecânica / elétrica (roda solta)</option>
+                <option value="locked_wheels">Roda travada / câmbio travado</option>
+                <option value="accident">Colisão / sinistro</option>
+                <option value="flat_tire">Pneu / bateria / pane seca</option>
+              </select>
+            </div>
+          </div>
+          <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;">
+            <label class="check-row" style="margin:0;">
+              <input id="towReqSkates" type="checkbox" />
+              <span>Precisa patins (roda travada)</span>
+            </label>
+            <label class="check-row" style="margin:0;">
+              <input id="towReqWinch" type="checkbox" checked />
+              <span>Precisa guincho de cabo / rampa</span>
+            </label>
+          </div>
+        </div>
+
+        <div id="deliveryRequestFields" class="hidden" style="margin-top:12px;padding:12px 14px;border:1px solid var(--border-accent);border-radius:12px;background:var(--bg-subtle);">
+          <strong style="font-size:0.9rem;">📦 Detalhes da Entrega Rápida</strong>
+          <div class="grid-2" style="margin-top:8px;">
+            <div>
+              <label for="deliveryModalSelect">Modal desejado</label>
+              <select id="deliveryModalSelect">
+                <option value="logistics.delivery.moto">🏍️ Moto / Motoboy (rápido até 20 kg)</option>
+                <option value="logistics.delivery.bicycle">🚲 Bike (curta distância / sustentável)</option>
+                <option value="logistics.delivery.car">🚗 Carro Utilitário (volumes médios / caixas)</option>
+              </select>
+            </div>
+            <div>
+              <label for="deliveryWeightKg">Peso aproximado (kg)</label>
+              <input id="deliveryWeightKg" type="number" min="0.5" max="300" step="0.5" value="2" />
+            </div>
+          </div>
+          <label for="deliverySummaryInput" style="margin-top:8px;">O que será transportado? (sem dados pessoais)</label>
+          <input id="deliverySummaryInput" maxlength="120" placeholder="Ex.: Caixa de documentos, peça automotiva, sacola térmica..." />
+          <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;">
+            <label class="check-row" style="margin:0;">
+              <input id="deliveryThermalCheck" type="checkbox" />
+              <span>Precisa baú térmico</span>
+            </label>
+            <label class="check-row" style="margin:0;">
+              <input id="deliveryFragileCheck" type="checkbox" />
+              <span>Item frágil</span>
+            </label>
+          </div>
+        </div>
+
+        <div id="freightRequestFields" class="hidden" style="margin-top:12px;padding:12px 14px;border:1px solid var(--border-accent);border-radius:12px;background:var(--bg-subtle);">
+          <strong style="font-size:0.9rem;">🚚 Detalhes do Frete / Mudança</strong>
+          <div class="grid-2" style="margin-top:8px;">
+            <div>
+              <label for="freightSizeSelect">Porte do transporte</label>
+              <select id="freightSizeSelect">
+                <option value="logistics.freight.light">🚚 Frete &amp; Carreto Leve (Fiorino / Kombi / Picape)</option>
+                <option value="logistics.moving.heavy">🚛 Mudança Completa / Caminhão Baú</option>
+              </select>
+            </div>
+            <div>
+              <label for="freightSummaryInput">Resumo da carga (sem dados pessoais)</label>
+              <input id="freightSummaryInput" maxlength="160" placeholder="Ex.: Sofá 3 lugares + geladeira + 6 caixas" />
+            </div>
+          </div>
+          <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;">
+            <label class="check-row" style="margin:0;">
+              <input id="freightHelperCheck" type="checkbox" />
+              <span>Precisa ajudante para carga/descarga</span>
+            </label>
+            <label class="check-row" style="margin:0;">
+              <input id="freightStairsCheck" type="checkbox" />
+              <span>Local com escadas (sem elevador)</span>
+            </label>
           </div>
         </div>
 
@@ -769,6 +921,7 @@
     </dialog>
 
     <script src="/vendor/leaflet/leaflet.js"></script>
+    <script src="/assets/pages/book-services.js"></script>
     <script src="/assets/pages/book.js"></script>
   </body>
 </html>
