@@ -187,6 +187,7 @@
             <select id="primaryRole">
               <option value="mobility.passenger.private">🚗 Motorista Particular (Passageiros · CNH+EAR)</option>
               <option value="roadside.tow_truck">🚚 Guincho Plataforma &amp; Resgate 24h</option>
+              <option value="mobility.carpool.cost_share">🤝 Carona Solidária (BlaBlaCar · Rateio sem EAR)</option>
             </select>
           </div>
           <div>
@@ -280,6 +281,9 @@
           </label>
           <div id="towComplianceHint" class="hidden muted" style="font-size:0.82rem;margin-bottom:8px;">
             🚚 <strong>Guincho / Socorro Automotivo:</strong> não exige EAR de passageiros — após o cadastro, basta enviar CNH válida e CRLV-e do caminhão no painel para receber seu selo criptográfico verificado.
+          </div>
+          <div id="carpoolComplianceHint" class="hidden muted" style="font-size:0.82rem;margin-bottom:8px;">
+            🤝 <strong>Carona Solidária (Rateio de Custos):</strong> não exige EAR, mas exige CNH válida + CRLV-e e aplica teto legal automático de ajuda de custo (combustível + pedágios divididos por ocupantes, sem lucro) com pontos de encontro definidos pelo condutor.
           </div>
           <label class="check-row">
             <input id="acceptTerms" type="checkbox" required />

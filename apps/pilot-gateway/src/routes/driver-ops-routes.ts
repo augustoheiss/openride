@@ -44,6 +44,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
     auth,
     avatarStore,
     broadcastTelemetrySnapshot,
+    carpoolStore,
     chatRateLimiter,
     clearDriverLivePresence,
     closeDriverSseStreams,
@@ -610,6 +611,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       recommendations.purgeByDriver(session.driverId);
       const purgedLive = liveNotifications.purgeDriverAndRelatedBookings(session.driverId);
       const purgedBoard = openRideBoard.purgeDriverData(session.driverId);
+      carpoolStore.purgeDriverRoutes(session.driverId);
       auth.deleteAccount(session.driverId);
 
       // 7. Postcondition verification

@@ -103,6 +103,8 @@ import {
   AgentIdentityStore,
   deriveIssuerDidFromBaseUrl,
 } from "./agent-identity-store.js";
+import { SqliteCarpoolStore } from "./carpool-store.js";
+import { createCarpoolRouter } from "./routes/carpool-routes.js";
 import {
   createWalletAndMoedaRouter,
   type DriverFinanceContext,
@@ -209,6 +211,7 @@ export interface RunningPilotGateway {
   multiplexer: DriverAgentMultiplexer;
   auth: DriverAuthService;
   agentIdentities: AgentIdentityStore;
+  carpoolStore: SqliteCarpoolStore;
   kycVault: EncryptedKycVault;
   avatarStore: DriverAvatarStore;
   rideChat: RideChatService;
@@ -503,6 +506,7 @@ export async function startPilotGateway(
     maxWarmRuntimes: options.maxWarmDriverRuntimes ?? 100,
   });
   multiplexer.migrateLegacyPerDriverDatabases(nowFn().toISOString());
+  const carpoolStore = new SqliteCarpoolStore(multiplexer.sharedLedger.getDatabase());
 
   const drivers = multiplexer.drivers;
   const getOrCreateDriverFinanceStore = (_driverId: string): SqliteDriverFinanceStore => {
@@ -2256,6 +2260,7 @@ export async function startPilotGateway(
     getResolvedPublicBaseUrl: () => resolvedPublicBaseUrl,
     auth,
     agentIdentities,
+    carpoolStore,
     kycVault,
     avatarStore,
     rideChat,
@@ -2361,6 +2366,7 @@ export async function startPilotGateway(
   app.use(createAdminRouter(routeCtx));
   app.use(createTelemetryDirectoryRouter(routeCtx));
   app.use(createOpenRequestsRouter(routeCtx));
+  app.use(createCarpoolRouter(routeCtx));
 
 
   // Mount Wave 9.3 Sovereign Driver Wallet + Assistente Moeda / Sekundo API Router
@@ -2505,6 +2511,7 @@ export async function startPilotGateway(
     multiplexer,
     auth,
     agentIdentities,
+    carpoolStore,
     kycVault,
     avatarStore,
     rideChat,

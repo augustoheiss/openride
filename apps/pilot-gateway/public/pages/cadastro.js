@@ -21,13 +21,16 @@ function syncRoleFields() {
   const roleEl = document.getElementById("primaryRole");
   if (!roleEl) return;
   const isTow = roleEl.value === "roadside.tow_truck";
+  const isCarpool = roleEl.value === "mobility.carpool.cost_share";
+  const needsEar = !isTow && !isCarpool;
   document.getElementById("towTruckCapsBox")?.classList.toggle("hidden", !isTow);
-  document.getElementById("hasEarRow")?.classList.toggle("hidden", isTow);
+  document.getElementById("hasEarRow")?.classList.toggle("hidden", !needsEar);
   document.getElementById("towComplianceHint")?.classList.toggle("hidden", !isTow);
+  document.getElementById("carpoolComplianceHint")?.classList.toggle("hidden", !isCarpool);
   const earInput = document.getElementById("hasEar");
   if (earInput) {
-    earInput.required = !isTow;
-    if (isTow) earInput.checked = false;
+    earInput.required = needsEar;
+    if (!needsEar) earInput.checked = false;
   }
 }
 document.getElementById("primaryRole")?.addEventListener("change", syncRoleFields);
@@ -170,6 +173,7 @@ document.getElementById("registerForm").addEventListener("submit", async (e) => 
 
     const selectedRole = document.getElementById("primaryRole")?.value || "mobility.passenger.private";
     const isTowRole = selectedRole === "roadside.tow_truck";
+    const isCarpoolRole = selectedRole === "mobility.carpool.cost_share";
     const jobTitleVal = document.getElementById("jobTitle")?.value.trim() || undefined;
     const towTruckCapabilities = isTowRole
       ? {
@@ -207,7 +211,7 @@ document.getElementById("registerForm").addEventListener("submit", async (e) => 
         : undefined,
       vehicleColor: document.getElementById("vehicleColor").value.trim() || undefined,
       vehiclePlate: document.getElementById("vehiclePlate").value.trim() || undefined,
-      hasEarDeclaration: isTowRole ? false : document.getElementById("hasEar").checked,
+      hasEarDeclaration: isTowRole || isCarpoolRole ? false : document.getElementById("hasEar").checked,
       hasAppInsuranceDeclaration: document.getElementById("hasAppInsurance").checked,
       emailAlertsEnabled: document.getElementById("emailAlertsEnabled").checked,
       termsAccepted: document.getElementById("acceptTerms").checked,

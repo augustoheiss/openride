@@ -195,6 +195,8 @@ export const RideConfirmCommandSchema = z.object({
   paymentMandateJws: z.string().min(20).max(4096).optional(),
   /** Ed25519 public key JWK verifying paymentMandateJws */
   passengerPublicKeyJwk: z.record(z.string(), z.unknown()).optional(),
+  /** Optional SHA-256 hex hash of a client-generated secret cancelToken for SEC-C1 A2A cancellation / saga rollback */
+  cancelTokenHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 });
 export type RideConfirmCommand = z.infer<typeof RideConfirmCommandSchema>;
 

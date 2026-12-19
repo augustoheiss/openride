@@ -10,6 +10,9 @@ import {
   OpenRideActionSchema,
   PolicyViolationError,
   centsToBrl,
+  evaluateDeliveryPolicy,
+  evaluateFreightMovingPolicy,
+  evaluateMerchantOrderPolicy,
   evaluatePolicyForRequest,
   evaluateTowTruckPolicy,
   matchesServiceRoleFilter,
@@ -499,6 +502,7 @@ export class DriverAgentExecutor implements AgentExecutor {
     let fareCents: number;
     let fareBrl: number;
     let netPerKmCents: number;
+    let effectiveDurationMin = route.tripMinutes;
     let policyAuditNote: string;
 
     if (effectiveRole === "roadside.tow_truck") {
@@ -539,6 +543,76 @@ export class DriverAgentExecutor implements AgentExecutor {
       fareBrl = towEval.breakdown.fareBrl;
       netPerKmCents = towEval.breakdown.netPerKmCents;
       policyAuditNote = `Deterministic Tow Truck PolicyGuard quote (net R$ ${centsToBrl(netPerKmCents).toFixed(2)}/km)`;
+    } else if (effectiveRole.startsWith("logistics.delivery.")) {
+      const rp = request.rolePayload ?? {};
+      const delivEval = evaluateDeliveryPolicy(
+        {
+          parcelWeightKg: typeof rp.parcelWeightKg === "number" ? rp.parcelWeightKg : 1,
+          requiresThermalBag: rp.requiresThermalBag === true,
+          requiresColdChain: rp.requiresColdChain === true,
+          pickupZone: request.pickup.zoneLabel,
+          dropoffZone: request.dropoff.zoneLabel,
+          tripKm: route.tripKm,
+          deadheadKm: route.deadheadKm,
+          maxBudgetCents: request.maxBudgetCents,
+          referralCreditCents,
+        },
+        policy,
+      );
+      if (!delivEval.approved) {
+        const primary = delivEval.violations[0]!;
+        return { ok: false, busy: false, code: primary.code, reason: primary.reason };
+      }
+      fareCents = delivEval.fareCents;
+      fareBrl = delivEval.fareBrl;
+      netPerKmCents = delivEval.netPerKmCents;
+      policyAuditNote = `Deterministic Delivery PolicyGuard quote (net R$ ${centsToBrl(netPerKmCents).toFixed(2)}/km)`;
+    } else if (
+      effectiveRole.startsWith("logistics.freight.") ||
+      effectiveRole.startsWith("logistics.moving.")
+    ) {
+      const rp = request.rolePayload ?? {};
+      const freightEval = evaluateFreightMovingPolicy(
+        {
+          cargoWeightKg: typeof rp.cargoWeightKg === "number" ? rp.cargoWeightKg : 100,
+          cargoVolumeM3: typeof rp.cargoVolumeM3 === "number" ? rp.cargoVolumeM3 : 1.5,
+          helpersRequested: typeof rp.helpersRequested === "number" ? rp.helpersRequested : 0,
+          stairFlightsCount: typeof rp.stairFlightsCount === "number" ? rp.stairFlightsCount : 0,
+          pickupZone: request.pickup.zoneLabel,
+          dropoffZone: request.dropoff.zoneLabel,
+          tripKm: route.tripKm,
+          deadheadKm: route.deadheadKm,
+          maxBudgetCents: request.maxBudgetCents,
+          referralCreditCents,
+        },
+        policy,
+      );
+      if (!freightEval.approved) {
+        const primary = freightEval.violations[0]!;
+        return { ok: false, busy: false, code: primary.code, reason: primary.reason };
+      }
+      fareCents = freightEval.fareCents;
+      fareBrl = freightEval.fareBrl;
+      netPerKmCents = freightEval.netPerKmCents;
+      policyAuditNote = `Deterministic Freight/Moving PolicyGuard quote (net R$ ${centsToBrl(netPerKmCents).toFixed(2)}/km)`;
+    } else if (effectiveRole.startsWith("commerce.merchant.")) {
+      const rp = request.rolePayload ?? {};
+      const items = Array.isArray(rp.items)
+        ? (rp.items as Array<{ sku: string; quantity: number }>)
+        : [];
+      const merchantEval = evaluateMerchantOrderPolicy(
+        { items, maxBudgetCents: request.maxBudgetCents },
+        policy,
+      );
+      if (!merchantEval.approved) {
+        const primary = merchantEval.violations[0]!;
+        return { ok: false, busy: false, code: primary.code, reason: primary.reason };
+      }
+      fareCents = merchantEval.fareCents;
+      fareBrl = merchantEval.fareBrl;
+      netPerKmCents = 0;
+      effectiveDurationMin = merchantEval.estimatedDurationMin ?? 20;
+      policyAuditNote = `Deterministic Merchant Catalog quote (prep ${effectiveDurationMin} min, 0 LLM tokens)`;
     } else {
       const evalRes = evaluatePolicyForRequest(request, route, policy, referralCreditCents);
       if (!evalRes.approved) {
@@ -557,7 +631,7 @@ export class DriverAgentExecutor implements AgentExecutor {
     }
 
     const startMs = Date.parse(request.scheduledAtIso);
-    const totalBlockMin = route.tripMinutes + Math.max(10, route.deadheadMinutes);
+    const totalBlockMin = effectiveDurationMin + Math.max(10, route.deadheadMinutes);
     const estimatedEndAtIso = new Date(startMs + totalBlockMin * 60_000).toISOString();
 
     const avail = await this.opts.mcpToolkit.checkAvailability({
@@ -597,8 +671,8 @@ export class DriverAgentExecutor implements AgentExecutor {
       referralCreditCents,
       fareCents,
       fareBrl,
-      estimatedDistanceKm: route.tripKm,
-      estimatedDurationMin: route.tripMinutes,
+      estimatedDistanceKm: Math.max(0.1, route.tripKm),
+      estimatedDurationMin: Math.max(1, effectiveDurationMin),
       deadheadKm: route.deadheadKm,
       scheduledAtIso: request.scheduledAtIso,
       estimatedEndAtIso,
@@ -1164,6 +1238,7 @@ export class DriverAgentExecutor implements AgentExecutor {
       tripKm: Number(stored.route.tripKm.toFixed(2)),
       deadheadKm: Number(stored.route.deadheadKm.toFixed(2)),
       estimatedDurationMin: stored.offer.estimatedDurationMin,
+      cancelTokenHash: cmd.cancelTokenHash,
       operatingCostCents,
       referralCreditCents: stored.referralCreditCents,
       viaHandoffFromDriverId: stored.offer.viaHandoffFromDriverId,
