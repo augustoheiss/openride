@@ -28,7 +28,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=optional"
     />
     <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" />
     <link rel="stylesheet" href="/assets/openride-ui.css" />
@@ -131,7 +131,7 @@
   <body>
     <header class="or-header">
       <div class="or-header-inner">
-        <a href="/" class="or-brand" aria-label="OpenRide Página Inicial">
+        <a href="/" class="or-brand" title="OpenRide — Página Inicial">
           <svg class="or-brand-logo" viewBox="0 0 64 64" aria-hidden="true">
             <defs>
               <linearGradient id="orHexG" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -150,7 +150,7 @@
           </svg>
           <span class="or-brand-text">
             <span class="or-brand-name">OpenRide</span>
-            <span class="or-brand-sub">Mapa ao Vivo</span>
+            <span class="or-brand-sub" aria-hidden="true">Mapa ao Vivo</span>
           </span>
         </a>
 
@@ -220,13 +220,14 @@
 
       <main class="layout">
         <section class="card map-card">
+          <h1 class="or-page-h1" style="margin:0 0 10px;font-size:1.15rem;">Mapa ao Vivo — Prestadores &amp; Vias no Brasil</h1>
           <form class="map-search" id="mapSearchForm">
             <input
               id="mapSearchInput"
               placeholder="Endereço, CEP, lat/lng (-23.5614, -46.6559) ou link do Google Maps..."
             />
             <button type="submit">Ir no Mapa</button>
-            <button type="button" id="myGpsBtn" style="background:#047857;border-color:#34d399;color:#fff;">📍 Meu GPS</button>
+            <button type="button" id="myGpsBtn" class="green">📍 Meu GPS</button>
             <button type="button" id="openMapGoogleMapsBtn" class="secondary">Google Maps ↗</button>
           </form>
           <div id="mapSearchMsg" class="muted" style="margin-bottom:10px;font-size:0.83rem;">

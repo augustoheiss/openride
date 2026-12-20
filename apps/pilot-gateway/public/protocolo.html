@@ -27,7 +27,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@700;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=optional"
       rel="stylesheet"
     />
     <link rel="stylesheet" href="/assets/openride-ui.css" />
@@ -36,7 +36,7 @@
   <body>
     <header class="or-header">
       <div class="or-header-inner">
-        <a href="/" class="or-brand" aria-label="OpenRide — Início">
+        <a href="/" class="or-brand" title="OpenRide — Página Inicial">
           <svg class="or-brand-logo" viewBox="0 0 64 64" aria-hidden="true">
             <defs>
               <linearGradient id="orHexG" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -55,7 +55,7 @@
           </svg>
           <span class="or-brand-text">
             <span class="or-brand-name">OpenRide</span>
-            <span class="or-brand-sub">Aula do Protocolo A2A</span>
+            <span class="or-brand-sub" aria-hidden="true">Aula do Protocolo A2A</span>
           </span>
         </a>
         <div class="or-header-right">
@@ -66,13 +66,20 @@
             <a href="/cadastro" class="highlight">Sou Prestador</a>
             <a href="/meu-painel">Meu Painel</a>
             <a href="/protocolo" class="active">Para Devs</a>
+            <a href="/apoiar" id="navSupportLink" class="hidden support-nav">♥ Apoiar</a>
           </nav>
           <div class="theme-toggle" role="radiogroup" aria-label="Escolher tema">
             <button type="button" class="theme-toggle-option" data-theme="light" role="radio" aria-checked="false">☀ <span class="theme-label">Claro</span></button>
             <button type="button" class="theme-toggle-option active" data-theme="dark" role="radio" aria-checked="true">🌙 <span class="theme-label">Escuro</span></button>
             <button type="button" class="theme-toggle-option" data-theme="system" role="radio" aria-checked="false">Auto</button>
           </div>
-          <button type="button" class="or-menu-btn" aria-label="Abrir menu" aria-expanded="false" aria-controls="orMainNav">☰</button>
+          <button type="button" class="or-menu-btn" aria-label="Abrir menu" aria-expanded="false" aria-controls="orMainNav">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <line x1="3" y1="6" x2="21" y2="6" />
+              <line x1="3" y1="12" x2="21" y2="12" />
+              <line x1="3" y1="18" x2="21" y2="18" />
+            </svg>
+          </button>
         </div>
       </div>
     </header>

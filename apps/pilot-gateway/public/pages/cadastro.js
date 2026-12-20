@@ -1,9 +1,7 @@
-if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js").catch(() => {});
-}
-
 let basePlace = null;
 let searchTimer = null;
+let baseSearchAbort = null;
+let baseSearchSeq = 0;
 let resolvedTermsVersion = "2026-12-19-v3";
 
 function updateMarginPreview() {
@@ -23,7 +21,58 @@ const EAR_REQUIRED_ROLES = new Set([
   "mobility.charter_van",
 ]);
 
-function syncRoleFields() {
+const ROLE_PLACEHOLDER_HINTS = {
+  "mobility.passenger.private": {
+    jobTitle: "Ex.: Motorista Particular Executivo",
+    displayName: "Ex.: Carlos Eduardo · Particular SP",
+    pricePerKm: "3.50",
+    minFare: "30.00",
+    operatingCost: "1.10",
+    minNetPerKm: "1.90",
+  },
+  "roadside.tow_truck": {
+    jobTitle: "Ex.: Guincho Plataforma 24h",
+    displayName: "Ex.: Guincho Plataforma Sul",
+    pricePerKm: "8.00",
+    minFare: "180.00",
+    operatingCost: "2.20",
+    minNetPerKm: "3.00",
+  },
+  "mobility.carpool.cost_share": {
+    jobTitle: "Ex.: Carona Solidária Intermunicipal",
+    displayName: "Ex.: Lucas · Carona PR-SC",
+    pricePerKm: "0.95",
+    minFare: "15.00",
+    operatingCost: "0.70",
+    minNetPerKm: "0.10",
+  },
+  "logistics.delivery.moto": {
+    jobTitle: "Ex.: Entregador Moto Rápido (Baú Térmico)",
+    displayName: "Ex.: Rafael Moto Expresso",
+    pricePerKm: "2.00",
+    minFare: "15.00",
+    operatingCost: "0.55",
+    minNetPerKm: "1.00",
+  },
+  "logistics.delivery.bicycle": {
+    jobTitle: "Ex.: Entregador Bike Centro",
+    displayName: "Ex.: Pedro Bike Entregas",
+    pricePerKm: "1.80",
+    minFare: "12.00",
+    operatingCost: "0.15",
+    minNetPerKm: "1.00",
+  },
+  "logistics.freight.light": {
+    jobTitle: "Ex.: Frete Leve & Carretos (Fiorino)",
+    displayName: "Ex.: Marcos Fretes & Carretos",
+    pricePerKm: "4.50",
+    minFare: "90.00",
+    operatingCost: "1.40",
+    minNetPerKm: "2.20",
+  },
+};
+
+function syncRoleFields(isUserChange = false) {
   const roleEl = document.getElementById("primaryRole");
   if (!roleEl) return;
   const role = roleEl.value;
@@ -39,9 +88,21 @@ function syncRoleFields() {
     earInput.required = needsEar;
     if (!needsEar) earInput.checked = false;
   }
+  const hints = ROLE_PLACEHOLDER_HINTS[role] || ROLE_PLACEHOLDER_HINTS["mobility.passenger.private"];
+  const jobEl = document.getElementById("jobTitle");
+  const nameEl = document.getElementById("displayName");
+  if (jobEl) jobEl.placeholder = hints.jobTitle;
+  if (nameEl) nameEl.placeholder = hints.displayName;
+  if (isUserChange) {
+    document.getElementById("pricePerKm").value = hints.pricePerKm;
+    document.getElementById("minFare").value = hints.minFare;
+    document.getElementById("operatingCost").value = hints.operatingCost;
+    document.getElementById("minNetPerKm").value = hints.minNetPerKm;
+    updateMarginPreview();
+  }
 }
-document.getElementById("primaryRole")?.addEventListener("change", syncRoleFields);
-syncRoleFields();
+document.getElementById("primaryRole")?.addEventListener("change", () => syncRoleFields(true));
+syncRoleFields(false);
 
 function setResolvedPlace(place) {
   basePlace = place;
@@ -65,11 +126,28 @@ async function searchBasePlaces(query) {
   const q = query.trim();
   const box = document.getElementById("baseSuggestions");
   if (q.length < 2) {
+    if (baseSearchAbort) baseSearchAbort.abort();
     box.innerHTML = "";
     return [];
   }
-  const res = await fetch(`/api/public/geocode?q=${encodeURIComponent(q)}`);
-  const data = await res.json();
+  if (baseSearchAbort) baseSearchAbort.abort();
+  baseSearchAbort = new AbortController();
+  const seq = ++baseSearchSeq;
+  box.innerHTML = `<div class="muted" style="font-size:0.82rem;">Buscando endereço...</div>`;
+
+  let data;
+  try {
+    const res = await fetch(`/api/public/geocode?q=${encodeURIComponent(q)}`, {
+      signal: baseSearchAbort.signal,
+    });
+    if (seq !== baseSearchSeq) return [];
+    data = await res.json();
+  } catch (err) {
+    if (err && err.name === "AbortError") return [];
+    if (seq !== baseSearchSeq) return [];
+    box.innerHTML = `<div class="muted">Erro de conexão ao buscar endereço. Tente novamente.</div>`;
+    return [];
+  }
   const places = data.places || [];
   box.innerHTML = "";
 
@@ -218,7 +296,7 @@ document.getElementById("registerForm").addEventListener("submit", async (e) => 
         : undefined,
       vehicleColor: document.getElementById("vehicleColor").value.trim() || undefined,
       vehiclePlate: document.getElementById("vehiclePlate").value.trim() || undefined,
-      hasEarDeclaration: EAR_REQUIRED_ROLES.has(primaryRole)
+      hasEarDeclaration: EAR_REQUIRED_ROLES.has(selectedRole)
         ? document.getElementById("hasEar").checked
         : false,
       hasAppInsuranceDeclaration: document.getElementById("hasAppInsurance").checked,
@@ -243,7 +321,7 @@ document.getElementById("registerForm").addEventListener("submit", async (e) => 
     const googleSuffix = data.googleLinked ? " (conta Google vinculada automaticamente!)" : "";
     msg.textContent =
       data.verificationStatus === "PENDING_DOCUMENTS"
-        ? EAR_REQUIRED_ROLES.has(primaryRole)
+        ? EAR_REQUIRED_ROLES.has(selectedRole)
           ? `Conta criada${googleSuffix}! Redirecionando ao seu painel para enviar a CNH Digital com EAR e o CRLV-e do veículo...`
           : `Conta criada${googleSuffix}! Redirecionando ao seu painel para concluir a verificação compatível com a sua categoria...`
         : `Conta criada${googleSuffix}! Redirecionando para o seu painel...`;

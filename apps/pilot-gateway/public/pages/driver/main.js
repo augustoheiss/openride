@@ -239,8 +239,10 @@ export function showLoggedIn(data) {
   document.getElementById("driverDisplayName").textContent = data.policy.displayName;
   const doneCount = Number(data.completedRidesCount || 0);
   const doneTxt = `${doneCount} ${doneCount === 1 ? "viagem concluída" : "viagens concluídas"}`;
+  const vehicleClassLabels = { sedan: "Sedan", suv: "SUV", executive: "Executivo", van: "Van" };
+  const classTxt = vehicleClassLabels[data.policy.vehicleClass] || data.policy.vehicleClass;
   document.getElementById("driverSubInfo").textContent =
-    `ID: ${data.driverId} · ${data.policy.serviceArea.city}/${data.policy.serviceArea.state} · Classe ${data.policy.vehicleClass} · ${doneTxt}${data.email ? " · " + data.email : ""}`;
+    `${data.policy.serviceArea.city}/${data.policy.serviceArea.state} · ${classTxt} · ${doneTxt}${data.email ? " · " + data.email : ""}`;
 
   // Wave 9.2 fix: ALWAYS use server-resolved publicBookingUrl & lock sharing until KYC APPROVED!
   // Never leak loopback/0.0.0.0 links when opened on a real public domain (e.g. https://openride.network).
@@ -450,8 +452,10 @@ export function showLoggedIn(data) {
 }
 
 export async function bootstrap() {
-  fetch("/api/public/config")
-    .then((r) => (r.ok ? r.json() : null))
+  const cfgPromise = window.openrideGetPublicConfig
+    ? window.openrideGetPublicConfig()
+    : fetch("/api/public/config").then((r) => (r.ok ? r.json() : null));
+  cfgPromise
     .then((cfg) => {
       state.driverGoogleOAuthEnabled = Boolean(cfg?.googleOAuthEnabled);
       const gBtn = document.getElementById("driverGoogleLoginBtn");
@@ -555,10 +559,6 @@ export async function bootstrap() {
       document.getElementById("authMsg").innerHTML = `<span class="err">Sem conexão com o servidor no momento. Reconecte-se para fazer login.</span>`;
     }
   }
-}
-
-if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
 
 const DRIVER_CLICK_ACTIONS = {

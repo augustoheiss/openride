@@ -25,6 +25,8 @@ let googleOAuthEnabledFlag = false;
 let lastPassengerCoords = null;
 let chatMessagesCache = [];
 const debounceTimers = { pickup: null, dropoff: null };
+const geocodeAborts = { pickup: null, dropoff: null };
+const geocodeSeq = { pickup: 0, dropoff: 0 };
 
 // Interactive route preview map (Leaflet + keyless OSM tiles + OSRM road geometry)
 let routeMap = null;
@@ -556,11 +558,28 @@ async function searchPlace(kind) {
   const sugEl = document.getElementById(kind === "pickup" ? "pickupSuggestions" : "dropoffSuggestions");
   const q = inputEl.value.trim();
   if (q.length < 2) {
+    if (geocodeAborts[kind]) geocodeAborts[kind].abort();
     sugEl.innerHTML = "";
     return [];
   }
-  const res = await fetch(`/api/public/geocode?q=${encodeURIComponent(q)}`);
-  const data = await res.json();
+  if (geocodeAborts[kind]) geocodeAborts[kind].abort();
+  geocodeAborts[kind] = new AbortController();
+  const seq = ++geocodeSeq[kind];
+  sugEl.innerHTML = `<div class="muted" style="font-size:0.8rem;">Buscando endereço...</div>`;
+
+  let data;
+  try {
+    const res = await fetch(`/api/public/geocode?q=${encodeURIComponent(q)}`, {
+      signal: geocodeAborts[kind].signal,
+    });
+    if (seq !== geocodeSeq[kind]) return [];
+    data = await res.json();
+  } catch (err) {
+    if (err && err.name === "AbortError") return [];
+    if (seq !== geocodeSeq[kind]) return [];
+    sugEl.innerHTML = `<div class="muted">Erro de conexão ao buscar endereço. Tente novamente.</div>`;
+    return [];
+  }
   if (data?.attribution) renderGeocodeAttribution(data.attribution);
   const places = data.places || [];
   sugEl.innerHTML = "";
@@ -2631,9 +2650,6 @@ async function copyPix() {
   document.getElementById("statusMsg").textContent = "Pix Copia e Cola copiado!";
 }
 
-if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js").catch(() => {});
-}
 const BOOK_ACTIONS = {
   deletePassengerAccountUi: () => deletePassengerAccountUi(),
   passengerLogout: () => passengerLogout(),

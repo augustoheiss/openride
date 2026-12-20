@@ -1,13 +1,14 @@
-if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js").catch(() => {});
-}
-
 function escapeHtml(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function pluralPt(count, singular, plural) {
+  const n = Number(count) || 0;
+  return `${n} ${n === 1 ? singular : plural}`;
 }
 
 const HERO_SERVICE_CONFIG = {
@@ -78,6 +79,7 @@ const ROLE_LABELS_PT = {
 };
 
 let activeHeroMode = "mobility.passenger.private";
+let lastClientServiceMode = "mobility.passenger.private";
 let activeDirectoryFilter = "";
 let directoryAbortController = null;
 let directorySeq = 0;
@@ -86,12 +88,23 @@ let currentInspectorData = null;
 function switchHeroMode(mode) {
   activeHeroMode = mode;
   const isProvider = mode === "provider";
+  if (!isProvider) {
+    lastClientServiceMode = mode;
+  }
+
+  document.querySelectorAll("[data-audience]").forEach((btn) => {
+    const selected = btn.getAttribute("data-audience") === (isProvider ? "provider" : "client");
+    btn.classList.toggle("active", selected);
+    btn.setAttribute("aria-selected", selected ? "true" : "false");
+  });
+
   document.querySelectorAll("[data-hero-mode]").forEach((btn) => {
     const selected = btn.getAttribute("data-hero-mode") === mode;
     btn.classList.toggle("active", selected);
     btn.setAttribute("aria-selected", selected ? "true" : "false");
   });
 
+  document.getElementById("heroClientServiceBar")?.classList.toggle("hidden", isProvider);
   document.getElementById("heroQuickForm")?.classList.toggle("hidden", isProvider);
   document.getElementById("heroDriverPane")?.classList.toggle("hidden", !isProvider);
 
@@ -134,6 +147,14 @@ function switchHeroMode(mode) {
   if (ctaBtn) ctaBtn.textContent = cfg.cta;
   if (footEl) footEl.textContent = cfg.footnote;
 }
+
+document.querySelectorAll("[data-audience]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const aud = btn.getAttribute("data-audience");
+    if (aud === "provider") switchHeroMode("provider");
+    else switchHeroMode(lastClientServiceMode || "mobility.passenger.private");
+  });
+});
 
 document.querySelectorAll("[data-hero-mode]").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -186,6 +207,14 @@ function updateEarningsCalc() {
   const yEl = document.getElementById("calcYearlyExtra");
   if (mEl) mEl.textContent = `+ R$ ${formatIntBrl(monthlyExtra)}`;
   if (yEl) yEl.textContent = `+ R$ ${formatIntBrl(yearlyExtra)}`;
+  const shareWaEl = document.getElementById("heroShareDriversWaBtn");
+  if (shareWaEl) {
+    const shareUrl = `${window.location.origin}/motoristas`;
+    const msg =
+      `Motoristas, olhem o OpenRide (taxa R$ 0,00 — 100% direto no Pix)! ` +
+      `Com ${rides} corridas/dia de R$ ${avgFare}, dá pra economizar cerca de R$ ${formatIntBrl(monthlyExtra)}/mês em comissão e ter seu próprio link de agendamento no WhatsApp: ${shareUrl}`;
+    shareWaEl.href = `https://wa.me/?text=${encodeURIComponent(msg)}`;
+  }
 }
 
 document.getElementById("calcRidesPerDay")?.addEventListener("input", updateEarningsCalc);
@@ -195,10 +224,11 @@ function renderAgentCard(d) {
   const verified = d.compliance?.verificationLevel === "kyc_verified";
   const primary = d.primaryRole || "mobility.passenger.private";
   const roles = Array.isArray(d.serviceRoles) && d.serviceRoles.length > 0 ? d.serviceRoles : [primary];
-  const isTow = primary === "roadside.tow_truck";
+  const isTow = primary === "roadside.tow_truck" || primary.startsWith("roadside.");
   const isCarpool = primary === "mobility.carpool.cost_share";
   const isDelivery = primary.startsWith("logistics.delivery");
-  const isFreight = primary.startsWith("logistics.freight") || primary.startsWith("logistics.moving");
+  const isFreight = primary.startsWith("logistics.freight") || primary.startsWith("logistics.moving") || primary === "logistics.rural";
+  const isMerchant = primary.startsWith("commerce.merchant");
 
   const badgeHtml = verified
     ? `<span class="pill">${
@@ -210,9 +240,13 @@ function renderAgentCard(d) {
               ? "✓ Entregador Verificado"
               : isFreight
                 ? "✓ Frete Verificado"
-                : "✓ CNH + EAR Verificada"
+                : isMerchant
+                  ? "✓ Comércio Verificado"
+                  : "✓ CNH + EAR Verificada"
       }</span>`
-    : `<span class="pill demo">${isTow ? "Guincho · Rede" : isCarpool ? "Carona · Rede" : "Rede Verificada"}</span>`;
+    : `<span class="pill demo">${
+        isTow ? "Guincho · Rede" : isCarpool ? "Carona · Rede" : isMerchant ? "Comércio · Rede" : "Rede Verificada"
+      }</span>`;
 
   const roleLabel = d.jobTitle || ROLE_LABELS_PT[primary] || "Prestador OpenRide";
   const rolePills = roles
@@ -224,8 +258,21 @@ function renderAgentCard(d) {
     ? `<div class="muted" style="font-size:0.75rem;margin-top:8px;">✓ Selo digital de autenticidade ativo</div>`
     : "";
 
-  const ctaPrefix = isTow ? "Acionar" : isCarpool ? "Ver Carona de" : isDelivery ? "Pedir Entrega ·" : isFreight ? "Cotar Frete ·" : "Agendar com";
+  const ctaPrefix = isTow
+    ? "Acionar"
+    : isCarpool
+      ? "Ver Carona de"
+      : isDelivery
+        ? "Pedir Entrega ·"
+        : isFreight
+          ? "Cotar Frete ·"
+          : isMerchant
+            ? "Ver Comércio ·"
+            : "Agendar com";
   const cardUrl = d.agentCardUrl || `/a2a/${encodeURIComponent(d.driverId)}/.well-known/agent-card.json`;
+  const primaryHref = isCarpool
+    ? `/book?service=mobility.carpool.cost_share`
+    : `/book/${encodeURIComponent(d.driverId)}?service=${encodeURIComponent(primary)}`;
 
   return `
     <article class="or-driver-card">
@@ -244,7 +291,7 @@ function renderAgentCard(d) {
         ${didBadge}
       </div>
       <div style="display:grid;gap:6px;margin-top:6px;">
-        <a href="/book/${encodeURIComponent(d.driverId)}?service=${encodeURIComponent(primary)}" class="btn green small" style="margin:0;">${ctaPrefix} ${escapeHtml(d.displayName)} →</a>
+        <a href="${primaryHref}" class="btn green small" style="margin:0;">${ctaPrefix} ${escapeHtml(d.displayName)} →</a>
         <button type="button" class="secondary small" style="margin:0;" data-inspect-driver="${escapeHtml(d.driverId)}" data-inspect-name="${escapeHtml(d.displayName)}" data-inspect-did="${escapeHtml(d.agentDid || "")}" data-inspect-url="${escapeHtml(cardUrl)}">
           🪪 Ver ficha pública verificada
         </button>
@@ -404,18 +451,20 @@ document.getElementById("copyInspectorCurlBtn")?.addEventListener("click", () =>
 
 async function loadHomeLive() {
   try {
-    const [cfgRes, snapRes, rolesRes, issuerRes] = await Promise.all([
-      fetch("/api/public/config"),
+    const cfgPromise = window.openrideGetPublicConfig
+      ? window.openrideGetPublicConfig()
+      : fetch("/api/public/config").then((r) => r.json());
+    const [cfg, snapRes, rolesRes, issuerRes] = await Promise.all([
+      cfgPromise,
       fetch("/api/telemetry/snapshot"),
       fetch("/api/public/roles"),
       fetch("/.well-known/openride-issuer.json"),
     ]);
-    const cfg = await cfgRes.json();
     const snap = await snapRes.json();
     const rolesData = rolesRes.ok ? await rolesRes.json() : null;
     const issuer = issuerRes.ok ? await issuerRes.json() : null;
 
-    if (cfg.supportPixEnabled) {
+    if (cfg && cfg.supportPixEnabled) {
       document.getElementById("footerSupportLink")?.classList.remove("hidden");
     }
 
@@ -425,12 +474,15 @@ async function loadHomeLive() {
     const pill = document.getElementById("heroModePill");
     const pillText = document.getElementById("heroModeText");
     if (pill && pillText) {
-      if (cfg.mode === "real") {
+      if (cfg && cfg.mode === "real") {
         pill.className = "pill";
-        pillText.textContent = `REDE ATIVA · ${totalAgents} prestador(es) verificado(s) · Taxa R$ 0,00`;
+        pillText.textContent =
+          totalAgents > 0
+            ? `REDE ATIVA · ${pluralPt(totalAgents, "prestador", "prestadores")} · Taxa R$ 0`
+            : "REDE ABERTA · 0% comissão · Pix direto";
       } else {
         pill.className = "pill demo";
-        pillText.textContent = `AMBIENTE DE TESTE · ${totalAgents} perfis de demonstração · Taxa R$ 0,00`;
+        pillText.textContent = `MODO TESTE · ${pluralPt(totalAgents, "perfil demo", "perfis demo")} · Taxa R$ 0`;
       }
     }
 
@@ -439,13 +491,20 @@ async function loadHomeLive() {
     if (metaEl) {
       metaEl.textContent =
         activeVeh > 0
-          ? `${activeVeh} ativo(s) no mapa · 0% taxa`
-          : `${totalAgents} prestador(es) · ${totalCarpools} carona(s)`;
+          ? `${pluralPt(activeVeh, "ativo no mapa", "ativos no mapa")} · 0% taxa`
+          : `${pluralPt(totalAgents, "prestador", "prestadores")} · ${pluralPt(totalCarpools, "carona", "caronas")}`;
     }
 
     if (issuer?.issuerDid) {
       const didEl = document.getElementById("passportIssuerDid");
-      if (didEl) didEl.textContent = String(issuer.issuerDid).replace(/^did:web:/, "");
+      if (didEl) {
+        const rawHost = String(issuer.issuerDid).replace(/^did:web:/, "");
+        try {
+          didEl.textContent = decodeURIComponent(rawHost);
+        } catch {
+          didEl.textContent = rawHost;
+        }
+      }
     }
     const verEl = document.getElementById("passportProtocolVersion");
     if (verEl) verEl.textContent = "Taxa R$ 0,00";
@@ -461,6 +520,8 @@ async function loadHomeLive() {
           .filter((r) => r.role === prefix || r.role.startsWith(`${prefix}.`))
           .reduce((acc, r) => acc + (r.activeAgentsCount || 0), 0);
 
+      const freightTotal = sumPrefix("logistics.freight") + sumPrefix("logistics.moving") + sumPrefix("logistics.rural");
+
       const setCount = (id, val) => {
         const el = document.getElementById(id);
         if (el) el.textContent = String(val);
@@ -470,7 +531,7 @@ async function loadHomeLive() {
       setCount("countRoleTow", byRole.get("roadside.tow_truck") || 0);
       setCount("countRoleCarpool", byRole.get("mobility.carpool.cost_share") || 0);
       setCount("countRoleDelivery", sumPrefix("logistics.delivery"));
-      setCount("countRoleFreight", sumPrefix("logistics.freight") + sumPrefix("logistics.moving"));
+      setCount("countRoleFreight", freightTotal);
       setCount("countRoleMerchant", sumPrefix("commerce.merchant"));
 
       const friendlyVerticalLabel = {
@@ -482,9 +543,9 @@ async function loadHomeLive() {
       };
       document.querySelectorAll("[data-role-count]").forEach((el) => {
         const key = el.getAttribute("data-role-count") || "";
-        const n = key.includes(".") ? sumPrefix(key) : 0;
+        const n = key === "logistics.freight" ? freightTotal : key.includes(".") ? sumPrefix(key) : 0;
         const label = friendlyVerticalLabel[key] || key;
-        el.textContent = n > 0 ? `${label} · ${n} ativo(s)` : label;
+        el.textContent = n > 0 ? `${label} · ${pluralPt(n, "ativo", "ativos")}` : label;
       });
     }
   } catch {

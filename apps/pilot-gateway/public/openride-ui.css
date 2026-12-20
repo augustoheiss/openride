@@ -26,14 +26,14 @@
   --text-soft: #cbd5e1;
   --muted: #94a3b8;
 
-  /* Brand & Semantic Accents */
+  /* Brand & Semantic Accents (WCAG 2.1 AA >= 4.5:1 verified) */
   --green: #10b981;
-  --green-strong: #059669;
+  --green-strong: #047857;
   --green-soft: rgba(16, 185, 129, 0.14);
   --green-text: #6ee7b7;
 
   --accent: #38bdf8;
-  --accent-strong: #0284c7;
+  --accent-strong: #0369a1;
   --accent-soft: rgba(56, 189, 248, 0.14);
   --accent-text: #bae6fd;
 
@@ -85,25 +85,25 @@ html[data-resolved-theme="light"] {
   --text-soft: #334155;
   --muted: #475569;
 
-  --green: #059669;
+  --green: #047857;
   --green-strong: #047857;
-  --green-soft: rgba(5, 150, 105, 0.1);
+  --green-soft: rgba(4, 120, 87, 0.1);
   --green-text: #065f46;
 
-  --accent: #0284c7;
+  --accent: #0369a1;
   --accent-strong: #0369a1;
-  --accent-soft: rgba(2, 132, 199, 0.1);
+  --accent-soft: rgba(3, 105, 161, 0.1);
   --accent-text: #075985;
 
-  --amber: #d97706;
-  --amber-soft: rgba(217, 119, 6, 0.11);
+  --amber: #b45309;
+  --amber-soft: rgba(180, 83, 9, 0.11);
   --amber-text: #92400e;
 
   --red: #dc2626;
   --red-soft: rgba(220, 38, 38, 0.1);
   --red-text: #991b1b;
 
-  --rose: #e11d48;
+  --rose: #be123c;
 
   --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
   --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.08);
@@ -665,14 +665,14 @@ button.chip.selected {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 34px;
+  min-height: 38px;
   color: #ffffff;
   background: var(--green-strong);
   border: 1px solid var(--green);
-  padding: 5px 12px;
-  border-radius: 9px;
+  padding: 6px 14px;
+  border-radius: 10px;
   text-decoration: none;
-  font-size: 0.8rem;
+  font-size: 0.82rem;
   font-weight: 700;
   white-space: nowrap;
   transition: filter 0.15s ease, transform 0.15s ease;
@@ -2097,14 +2097,147 @@ dialog.or-dialog::backdrop {
   margin-bottom: 6px;
 }
 
+/* 2-way Audience Switcher (Cliente vs Motorista/Prestador) */
+.or-audience-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 5px;
+  border-radius: 14px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-strong);
+  margin-bottom: 12px;
+}
+
+.or-audience-btn {
+  margin: 0;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 0.86rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.or-audience-btn:hover {
+  color: var(--text);
+  background: var(--panel);
+  transform: none;
+  box-shadow: none;
+}
+
+.or-audience-btn.active {
+  background: var(--panel);
+  color: var(--text);
+  border-color: var(--border-accent);
+  box-shadow: var(--shadow-sm);
+}
+
+.or-audience-btn.is-provider.active {
+  background: var(--green-strong);
+  color: #ffffff;
+  border-color: var(--green);
+}
+
+.or-audience-pill {
+  font-size: 0.68rem;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--green-soft);
+  color: var(--green-text);
+  border: 1px solid var(--border-accent);
+}
+
+.or-audience-btn.is-provider.active .or-audience-pill {
+  background: rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.35);
+}
+
+/* Compact Driver Cockpit Header & Mobile Tab Ergonomics */
+.or-driver-top-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.or-driver-share-bar {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.or-driver-share-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.or-page-h1 {
+  margin: 8px 0 6px;
+  font-size: clamp(1.32rem, 2.5vw, 1.72rem);
+  line-height: 1.18;
+  font-weight: 800;
+}
+
 @media (max-width: 640px) {
+  .or-audience-btn {
+    font-size: 0.8rem;
+    padding: 8px 8px;
+  }
+  .or-audience-pill {
+    display: none;
+  }
+  .or-hero-title {
+    font-size: 1.65rem;
+    margin: 8px 0 8px;
+  }
+  .or-hero-sub {
+    font-size: 0.93rem;
+    margin-bottom: 12px;
+  }
+  .or-hero-widget {
+    padding: 14px;
+  }
   .or-cockpit-tabs {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    top: 62px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    top: 59px;
+    padding: 4px;
+    gap: 4px;
   }
   .or-cockpit-tabs .or-tab-btn {
-    font-size: 0.78rem;
-    padding: 7px 6px;
+    flex-direction: column;
+    gap: 2px;
+    min-height: 46px;
+    padding: 6px 4px;
+    font-size: 0.69rem;
+    line-height: 1.15;
+    white-space: normal;
+    text-align: center;
+  }
+  .or-cockpit-tabs .or-tab-icon {
+    font-size: 1.05rem;
+    line-height: 1;
   }
   .or-tabs {
     display: flex;
@@ -2563,6 +2696,43 @@ button.or-player-dot.active {
   background: var(--bg-subtle);
   display: grid;
   gap: 8px;
+}
+
+/* Single-line guard on hero live status pill to prevent mobile CLS on hydration */
+#heroModePill {
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+#heroModeText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .or-service-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    scroll-snap-type: x proximity;
+    padding: 5px;
+    gap: 5px;
+  }
+  .or-service-bar::-webkit-scrollbar {
+    display: none;
+  }
+  .or-service-chip {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    min-height: 38px;
+    padding: 7px 11px;
+    font-size: 0.81rem;
+    scroll-snap-align: start;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,7 +1,3 @@
-if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js").catch(() => {});
-}
-
 async function hydrateLegalConfig() {
   try {
     const cfg = window.openrideGetPublicConfig

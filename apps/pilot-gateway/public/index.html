@@ -30,7 +30,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=optional"
     />
     <link rel="stylesheet" href="/assets/openride-ui.css" />
     <script src="/assets/openride-ui.js"></script>
@@ -38,7 +38,7 @@
   <body>
     <header class="or-header">
       <div class="or-header-inner">
-        <a href="/" class="or-brand" aria-label="OpenRide Página Inicial">
+        <a href="/" class="or-brand" title="OpenRide — Página Inicial">
           <svg class="or-brand-logo" viewBox="0 0 64 64" aria-hidden="true">
             <defs>
               <linearGradient id="orHexG" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -57,7 +57,7 @@
           </svg>
           <span class="or-brand-text">
             <span class="or-brand-name">OpenRide</span>
-            <span class="or-brand-sub">Direto no Pix · Taxa 0%</span>
+            <span class="or-brand-sub" aria-hidden="true">Direto no Pix · Taxa 0%</span>
           </span>
         </a>
 
@@ -111,9 +111,18 @@
             </p>
 
             <div class="or-hero-widget">
-              <div class="or-service-bar" role="tablist" aria-label="Escolha o serviço ou perfil">
+              <div class="or-audience-switch" role="tablist" aria-label="Escolha como usar o OpenRide">
+                <button type="button" class="or-audience-btn active" id="audienceClientBtn" data-audience="client" role="tab" aria-selected="true">
+                  🚗 Pedir Serviço
+                </button>
+                <button type="button" class="or-audience-btn is-provider" id="heroTab_provider" data-audience="provider" data-hero-mode="provider" role="tab" aria-selected="false">
+                  🔑 Sou Motorista / Prestador <span class="or-audience-pill">0% Taxa</span>
+                </button>
+              </div>
+
+              <div class="or-service-bar" id="heroClientServiceBar" role="tablist" aria-label="Escolha o tipo de serviço">
                 <button type="button" class="or-service-chip active" id="heroTab_passenger" data-hero-mode="mobility.passenger.private" role="tab" aria-selected="true">
-                  🚗 Passageiro
+                  🚗 Corrida
                 </button>
                 <button type="button" class="or-service-chip" id="heroTab_tow" data-hero-mode="roadside.tow_truck" role="tab" aria-selected="false">
                   🚛 Guincho 24h
@@ -126,9 +135,6 @@
                 </button>
                 <button type="button" class="or-service-chip" id="heroTab_freight" data-hero-mode="logistics.freight.light" role="tab" aria-selected="false">
                   🚚 Frete
-                </button>
-                <button type="button" class="or-service-chip" id="heroTab_provider" data-hero-mode="provider" role="tab" aria-selected="false">
-                  🔑 Sou Prestador
                 </button>
               </div>
 
@@ -158,32 +164,33 @@
 
               <!-- Aba Prestador / Motorista (Calculadora real de economia vs 30%) -->
               <div id="heroDriverPane" class="hidden">
-                <p class="muted" style="margin:0 0 12px;font-size:0.86rem;">
-                  Crie <strong>1 conta gratuita</strong> para trabalhar como motorista particular, guincho, entregador, frete ou carona — com seu <strong>link próprio para mandar no WhatsApp</strong>, <strong>Pix direto</strong> e <strong>0% de comissão</strong>.
-                </p>
-                <div class="grid-2">
+                <div class="or-calc-result" style="margin-top:0;margin-bottom:12px;">
                   <div>
-                    <label for="calcRidesPerDay" style="margin-top:4px;">Atendimentos / dia: <strong id="calcRidesOut" class="tabular">8</strong></label>
-                    <input id="calcRidesPerDay" type="range" min="2" max="25" step="1" value="8" />
-                  </div>
-                  <div>
-                    <label for="calcAvgFare" style="margin-top:4px;">Ticket médio do serviço: <strong id="calcFareOut" class="tabular">R$ 35</strong></label>
-                    <input id="calcAvgFare" type="range" min="15" max="250" step="5" value="35" />
-                  </div>
-                </div>
-                <div class="or-calc-result">
-                  <div>
-                    <div class="muted" style="font-size:0.76rem;">Você deixa de pagar por mês (vs ~30% em apps)</div>
+                    <div class="muted" style="font-size:0.74rem;">Você economiza por mês (vs ~30% em apps)</div>
                     <div class="or-calc-num" id="calcMonthlyExtra">+ R$ 2.184</div>
                   </div>
                   <div>
-                    <div class="muted" style="font-size:0.76rem;">Economia direta em 12 meses no seu bolso</div>
+                    <div class="muted" style="font-size:0.74rem;">A mais no seu bolso em 12 meses</div>
                     <div class="or-calc-num" id="calcYearlyExtra">+ R$ 26.208</div>
                   </div>
                 </div>
+                <div class="grid-2">
+                  <div>
+                    <label for="calcRidesPerDay" style="margin-top:2px;">Corridas / dia: <strong id="calcRidesOut" class="tabular">8</strong></label>
+                    <input id="calcRidesPerDay" type="range" min="2" max="25" step="1" value="8" />
+                  </div>
+                  <div>
+                    <label for="calcAvgFare" style="margin-top:2px;">Valor médio: <strong id="calcFareOut" class="tabular">R$ 35</strong></label>
+                    <input id="calcAvgFare" type="range" min="15" max="250" step="5" value="35" />
+                  </div>
+                </div>
                 <div class="or-hero-actions">
-                  <a href="/cadastro" class="btn green">Criar minha Conta Grátis (30s) →</a>
+                  <a href="/cadastro" class="btn green">Criar Minha Conta Grátis (30s) →</a>
                   <a href="/meu-painel" class="btn secondary">Já tenho conta · Entrar</a>
+                </div>
+                <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+                  <span class="muted" style="font-size:0.78rem;">✓ Link próprio p/ WhatsApp · ✓ Pix direto · ✓ Carteira R$/h</span>
+                  <a id="heroShareDriversWaBtn" href="https://wa.me/?text=OpenRide%200%25%20taxa" target="_blank" rel="noopener" class="btn secondary small" style="margin:0;width:auto;">📲 Enviar p/ Grupo de Motoristas</a>
                 </div>
               </div>
             </div>
@@ -202,6 +209,8 @@
                 alt="Rede direta conectando passageiros e prestadores verificados sem intermediários"
                 width="1280"
                 height="720"
+                fetchpriority="high"
+                decoding="async"
               />
             </figure>
 
@@ -263,6 +272,7 @@
               src="/assets/media/a2a-silos-vs-mesh.jpg"
               alt="Comparativo visual: à esquerda um aplicativo intermediário fechado; à direita conexão direta entre clientes e profissionais"
               loading="lazy"
+              decoding="async"
               width="1280"
               height="720"
             />

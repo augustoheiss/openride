@@ -40,7 +40,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=optional"
     />
     <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" />
     <link rel="stylesheet" href="/assets/openride-ui.css" />
@@ -213,7 +213,7 @@
   <body>
     <header class="or-header">
       <div class="or-header-inner">
-        <a href="/" class="or-brand" aria-label="OpenRide Página Inicial">
+        <a href="/" class="or-brand" title="OpenRide — Página Inicial">
           <svg class="or-brand-logo" viewBox="0 0 64 64" aria-hidden="true">
             <defs>
               <linearGradient id="orHexG" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -232,7 +232,7 @@
           </svg>
           <span class="or-brand-text">
             <span class="or-brand-name">OpenRide</span>
-            <span class="or-brand-sub">Agendamento Direto</span>
+            <span class="or-brand-sub" aria-hidden="true">Agendamento Direto</span>
           </span>
         </a>
 
@@ -363,26 +363,26 @@
         </details>
       </section>
 
-      <section class="card" id="serviceSelectorCard" style="padding:14px 16px;">
+      <section class="card" id="serviceSelectorCard" style="padding:12px 14px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
-          <strong style="font-size:0.94rem;">O que você precisa agora? (Direto com o profissional · 0% Taxa)</strong>
-          <a href="/protocolo" style="font-size:0.8rem;text-decoration:none;font-weight:700;">Documentação técnica →</a>
+          <strong style="font-size:0.9rem;">Escolha o serviço · Direto com o profissional (0% taxa)</strong>
+          <a href="/map" style="font-size:0.8rem;text-decoration:none;font-weight:700;">Ver Mapa ao Vivo →</a>
         </div>
         <div class="or-service-bar" id="bookServiceTabs" role="tablist" aria-label="Escolha o tipo de serviço" style="margin-bottom:0;">
           <button type="button" class="or-service-chip active" data-book-service="mobility.passenger.private" role="tab" aria-selected="true">
-            🚗 Corrida Particular
+            🚗 Corrida
           </button>
           <button type="button" class="or-service-chip" data-book-service="roadside.tow_truck" role="tab" aria-selected="false">
             🚛 Guincho 24h
           </button>
           <button type="button" class="or-service-chip" data-book-service="mobility.carpool.cost_share" role="tab" aria-selected="false">
-            🛣️ Carona Solidária
+            🛣️ Carona
           </button>
           <button type="button" class="or-service-chip" data-book-service="logistics.delivery" role="tab" aria-selected="false">
             📦 Entregas
           </button>
           <button type="button" class="or-service-chip" data-book-service="logistics.freight" role="tab" aria-selected="false">
-            🚚 Frete &amp; Mudança
+            🚚 Frete
           </button>
         </div>
       </section>
@@ -425,15 +425,15 @@
         </div>
       </section>
 
-      <section class="card card--trust">
+      <section class="card card--trust" style="padding:16px 18px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
           <span class="pill" id="modePill">OpenRide · Taxa Plataforma R$ 0,00</span>
-          <a href="/map" style="font-size:0.84rem;text-decoration:none;font-weight:700;">Ver Mapa ao Vivo →</a>
+          <a href="/cadastro" style="font-size:0.8rem;text-decoration:none;font-weight:700;">Sou Motorista →</a>
         </div>
         <div style="display:flex;align-items:center;gap:12px;">
           <img id="driverPublicAvatar" class="driver-avatar-thumb hidden" alt="Foto do motorista" />
           <div>
-            <h2 id="driverTitle" style="font-size:1.3rem;margin:0 0 4px;">Carregando motoristas...</h2>
+            <h1 id="driverTitle" class="or-page-h1" style="margin:0 0 4px;">Carregando motoristas...</h1>
             <div class="muted" id="driverMeta">Busca livre de endereços em todo o Brasil, direto com o motorista.</div>
             <div id="driverPublicExtraMeta" class="muted hidden" style="font-size:0.82rem;margin-top:4px;"></div>
           </div>
@@ -476,34 +476,38 @@
           </div>
         </div>
 
-        <div class="notice-box" style="margin-top:14px;">
-          <strong style="color:var(--text);">Aviso Transparente de Agendamento Direto &amp; Pix no Embarque:</strong>
-          O OpenRide é um software aberto de agendamento direto (taxa de plataforma <strong>R$ 0,00</strong>). No modo padrão <strong>Pagar no Embarque via Pix Direto</strong>, os dados completos do veículo e motorista são revelados assim que ele aceita — confira o carro e o motorista ao embarcar e faça o Pix no início da viagem. <strong>Neste modo, qualquer acerto ou eventual estorno é feito manualmente e diretamente com o motorista.</strong>
-          <div id="cancelPolicySummary" style="margin-top:6px;color:var(--accent);font-weight:600;"></div>
-        </div>
-
-        <details class="trust-details">
-          <summary>🛡️ Como esta viagem é protegida antes e durante o trajeto?</summary>
-          <ul style="margin:8px 0 0;padding-left:18px;display:grid;gap:4px;">
-            <li>No Modo Real, motoristas passam por conferência da <strong>CNH Digital (CDT / App Vio SERPRO)</strong> com observação <strong>EAR</strong> e do <strong>CRLV-e (licenciamento do veículo)</strong>.</li>
-            <li>O valor é fechado antes do embarque e registrado em <strong>recibo digital verificável</strong>.</li>
-            <li>Após confirmar, você recebe um <strong>Código de Embarque</strong>, acompanhamento ao vivo no mapa e acesso rápido à Central de Segurança (WhatsApp + 190/192/180).</li>
-          </ul>
+        <details class="trust-details" style="margin-top:12px;">
+          <summary>🛡️ Como funciona o pagamento no embarque &amp; proteção da viagem</summary>
+          <div style="margin-top:8px;display:grid;gap:8px;">
+            <div>
+              <strong style="color:var(--text);">Agendamento Direto &amp; Pix no Embarque:</strong>
+              O OpenRide é um software aberto de agendamento direto (taxa de plataforma <strong>R$ 0,00</strong>). No modo padrão <strong>Pagar no Embarque via Pix Direto</strong>, os dados completos do veículo e motorista são revelados assim que ele aceita — confira o carro e o motorista ao embarcar e faça o Pix no início da viagem. <strong>Neste modo, qualquer acerto ou eventual estorno é feito manualmente e diretamente com o motorista.</strong>
+              <div id="cancelPolicySummary" style="margin-top:6px;color:var(--accent);font-weight:600;"></div>
+            </div>
+            <ul style="margin:0;padding-left:18px;display:grid;gap:4px;">
+              <li>No Modo Real, motoristas passam por conferência da <strong>CNH Digital (CDT / App Vio SERPRO)</strong> com observação <strong>EAR</strong> e do <strong>CRLV-e (licenciamento do veículo)</strong>.</li>
+              <li>O valor é fechado antes do embarque e registrado em <strong>recibo digital verificável</strong>.</li>
+              <li>Após confirmar, você recebe um <strong>Código de Embarque</strong>, acompanhamento ao vivo no mapa e acesso rápido à Central de Segurança (WhatsApp + 190/192/180).</li>
+            </ul>
+          </div>
         </details>
       </section>
 
-      <section class="card" id="intentCard">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <h2 style="margin:0;">Atalho por frase livre</h2>
-          <span class="pill" style="font-size:0.72rem;">Preenchimento instantâneo · Brasil inteiro</span>
-        </div>
-        <p class="muted" style="margin:6px 0 8px;">Escreva como mandaria no WhatsApp para preencher origem, destino e horário automaticamente.</p>
-        <textarea
-          id="naturalText"
-          rows="2"
-          placeholder="Ex.: De Avenida Paulista, São Paulo para Aeroporto de Congonhas amanhã às 08h15"
-        ></textarea>
-        <button type="button" class="secondary" data-action="parseIntent">Interpretar frase automaticamente</button>
+      <section class="card" id="intentCard" style="padding:12px 16px;">
+        <details>
+          <summary style="cursor:pointer;font-weight:700;font-size:0.9rem;color:var(--text);">
+            💬 Atalho por frase livre (cole como mandaria no WhatsApp)
+          </summary>
+          <div style="margin-top:10px;">
+            <p class="muted" style="margin:0 0 8px;font-size:0.83rem;">Escreva origem, destino e horário numa frase só para preencher automaticamente o formulário abaixo.</p>
+            <textarea
+              id="naturalText"
+              rows="2"
+              placeholder="Ex.: De Avenida Paulista, São Paulo para Aeroporto de Congonhas amanhã às 08h15"
+            ></textarea>
+            <button type="button" class="secondary small" data-action="parseIntent" style="margin-top:8px;">Interpretar frase automaticamente</button>
+          </div>
+        </details>
       </section>
 
       <section class="card" id="bookingCard">

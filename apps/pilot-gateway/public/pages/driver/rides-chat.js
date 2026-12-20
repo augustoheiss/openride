@@ -12,8 +12,14 @@ export async function updateRideStatus(bookingId, status, triggerBtn) {
       body: JSON.stringify({ status }),
     });
     const data = await res.json().catch(() => ({}));
+    const statusLabels = {
+      EN_ROUTE_PICKUP: "A caminho do embarque",
+      IN_PROGRESS: "Em andamento",
+      COMPLETED: "Concluída",
+    };
+    const friendlyStatus = statusLabels[status] || status;
     msg.innerHTML = res.ok
-      ? `<span class="ok">Status atualizado para ${escapeHtml(status)} (passageiro notificado ao vivo na rota)!</span>`
+      ? `<span class="ok">Status atualizado para ${escapeHtml(friendlyStatus)} (passageiro notificado ao vivo na rota)!</span>`
       : `<span class="err">${escapeHtml(data.error || "Falha ao atualizar status.")}</span>`;
     await loadDashboard();
   });
@@ -387,15 +393,18 @@ export async function loadOpenRequests() {
         const rp = r.rolePayload && typeof r.rolePayload === "object" ? r.rolePayload : null;
         const roleDetailsParts = [];
         if (rp) {
-          if (rp.vehicleWeightKg) roleDetailsParts.push(`Peso: ${rp.vehicleWeightKg} kg`);
+          const towWeight = rp.targetVehicleWeightKg ?? rp.vehicleWeightKg;
+          if (towWeight) roleDetailsParts.push(`Peso: ${towWeight} kg`);
           if (rp.garageHeightCm) roleDetailsParts.push(`Garagem: ${rp.garageHeightCm} cm`);
-          if (rp.requiresWheelSkates) roleDetailsParts.push("Precisa patins");
-          if (rp.requiresWinch) roleDetailsParts.push("Precisa cabo/rampa");
-          if (rp.packageWeightKg) roleDetailsParts.push(`Pacote: ${rp.packageWeightKg} kg`);
-          if (rp.requiresThermalBox) roleDetailsParts.push("Baú térmico");
+          if (rp.wheelsLocked || rp.requiresWheelSkates) roleDetailsParts.push("Precisa patins");
+          if (rp.needsWinch || rp.requiresWinch) roleDetailsParts.push("Precisa cabo/rampa");
+          const pkgWeight = rp.parcelWeightKg ?? rp.packageWeightKg;
+          if (pkgWeight) roleDetailsParts.push(`Pacote: ${pkgWeight} kg`);
+          if (rp.requiresThermalBag || rp.requiresThermalBox) roleDetailsParts.push("Baú térmico");
           if (rp.fragile) roleDetailsParts.push("Frágil");
-          if (rp.needsHelper) roleDetailsParts.push("Com ajudante");
-          if (rp.hasStairs) roleDetailsParts.push("Com escadas");
+          if (rp.cargoWeightKg) roleDetailsParts.push(`Carga: ~${rp.cargoWeightKg} kg`);
+          if ((Number(rp.helpersRequested) > 0) || rp.needsHelper) roleDetailsParts.push("Com ajudante");
+          if ((Number(rp.stairFlightsCount) > 0) || rp.hasStairs) roleDetailsParts.push("Com escadas");
           if (rp.itemSummary) roleDetailsParts.push(String(rp.itemSummary));
           if (rp.cargoSummary) roleDetailsParts.push(String(rp.cargoSummary));
         }
