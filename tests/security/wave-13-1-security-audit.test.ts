@@ -541,7 +541,7 @@ describe("Wave 13.1 — Security Audit Regression Suite (Waves 10–13 Hardening
         passengerId: pax1Reg.passenger.passengerId,
         pickup: { lat: -23.5614, lng: -46.6559, zoneLabel: "Paulista, São Paulo" },
         dropoff: { lat: -23.5874, lng: -46.6576, zoneLabel: "Ibirapuera, São Paulo" },
-        scheduledAtIso: "2026-12-20T15:00:00.000Z",
+        scheduledAtIso: new Date(Date.now() + 48 * 3600_000).toISOString(),
       }),
     });
     expect(quoteRes.status).toBe(200);
@@ -680,7 +680,7 @@ describe("Wave 13.1 — Security Audit Regression Suite (Waves 10–13 Hardening
         passengerContact: "(11) 98888-7777",
         pickup: { lat: -23.5614, lng: -46.6559, zoneLabel: "Paulista, São Paulo" },
         dropoff: { lat: -23.5505, lng: -46.6333, zoneLabel: "Sé, São Paulo" },
-        scheduledAtIso: "2026-12-21T16:00:00.000Z",
+        scheduledAtIso: new Date(Date.now() + 48 * 3600_000).toISOString(),
         minPriceCents: 3000,
         maxPriceCents: 4500,
       }),
