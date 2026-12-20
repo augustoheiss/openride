@@ -19,7 +19,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=optional"
     />
     <link rel="stylesheet" href="/assets/openride-ui.css" />
     <script src="/assets/openride-ui.js"></script>
@@ -60,7 +60,7 @@
   <body>
     <header class="or-header">
       <div class="or-header-inner">
-        <a href="/" class="or-brand" aria-label="OpenRide Página Inicial">
+        <a href="/" class="or-brand" title="OpenRide — Página Inicial">
           <svg class="or-brand-logo" viewBox="0 0 64 64" aria-hidden="true">
             <defs>
               <linearGradient id="orHexG" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -79,7 +79,7 @@
           </svg>
           <span class="or-brand-text">
             <span class="or-brand-name">OpenRide</span>
-            <span class="or-brand-sub">Revisor CNH + EAR (Cofre LGPD)</span>
+            <span class="or-brand-sub" aria-hidden="true">Revisor CNH + EAR (Cofre LGPD)</span>
           </span>
         </a>
 
@@ -113,7 +113,7 @@
     <main class="or-main or-main--wide">
       <section class="card card--elevated" id="loginCard">
         <span class="pill" style="margin-bottom:8px;">Cofre Criptografado AES-256-GCM · LGPD</span>
-        <h2>Acesso Restrito do Revisor / Operador</h2>
+        <h1 class="or-page-h1">Acesso Restrito do Revisor / Operador</h1>
         <p class="muted" style="margin-top:0;">
           Sessão isolada em cookie <code>HttpOnly</code> próprio, com proteção contra força bruta (<code>HTTP 429</code>).
         </p>

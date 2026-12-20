@@ -1,7 +1,3 @@
-if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js").catch(() => {});
-}
-
 const map = L.map("map", { zoomControl: true }).setView([-23.5505, -46.6333], 5);
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
   maxZoom: 19,
@@ -471,17 +467,53 @@ async function loadDirectory() {
     return;
   }
 
+  const vehicleClassLabel = {
+    sedan: "Sedan",
+    suv: "SUV",
+    executive: "Executivo",
+    van: "Van / Utilitário",
+  };
+  const roleDisplayLabel = (agent) => {
+    const p = agent.primaryRole || "mobility.passenger.private";
+    if (p === "roadside.tow_truck") return "🚛 Guincho 24h";
+    if (p === "mobility.carpool.cost_share") return "🛣️ Carona Solidária";
+    if (p.startsWith("logistics.delivery")) return "📦 Entregas";
+    if (p.startsWith("logistics.freight") || p.startsWith("logistics.moving")) return "🚚 Frete";
+    if (p.startsWith("commerce.merchant")) return "🍽️ Comércio";
+    return `🚗 ${vehicleClassLabel[agent.vehicleClass] || agent.vehicleClass || "Motorista"}`;
+  };
+  const verificationLabel = (agent) => {
+    const p = agent.primaryRole || "mobility.passenger.private";
+    const verified = agent.compliance?.verificationLevel === "kyc_verified";
+    if (!verified) return "Rede Aberta";
+    if (p === "mobility.passenger.private") return "✓ CNH + EAR";
+    return "✓ Verificado";
+  };
+
   el.innerHTML = data.agents
-    .map(
-      (a) => `
+    .map((a) => {
+      const p = a.primaryRole || "mobility.passenger.private";
+      const href =
+        p === "mobility.carpool.cost_share"
+          ? "/book?service=mobility.carpool.cost_share"
+          : `/book/${encodeURIComponent(a.driverId)}?service=${encodeURIComponent(p)}`;
+      const ctaText =
+        p === "roadside.tow_truck"
+          ? "Acionar"
+          : p === "mobility.carpool.cost_share"
+            ? "Ver Carona"
+            : p.startsWith("commerce.merchant")
+              ? "Abrir"
+              : "Agendar";
+      return `
     <div class="dir-row">
       <div>
         <strong>${escapeHtml(a.displayName)}</strong>
-        <div class="muted" style="font-size:0.8rem;">${escapeHtml(a.vehicleClass)} · ${escapeHtml(a.city)}/${escapeHtml(a.state)} · ${a.compliance.verificationLevel === "kyc_verified" ? "✓ CNH EAR Verificada" : `EAR=${a.compliance.hasEarDeclaration ? "Sim" : "Não"}`}</div>
+        <div class="muted" style="font-size:0.8rem;">${escapeHtml(roleDisplayLabel(a))} · ${escapeHtml(a.city)}/${escapeHtml(a.state)} · ${escapeHtml(verificationLabel(a))}</div>
       </div>
-      <a class="cta-link" href="/book/${encodeURIComponent(a.driverId)}">Agendar</a>
-    </div>`,
-    )
+      <a class="cta-link" href="${href}">${ctaText}</a>
+    </div>`;
+    })
     .join("");
 }
 
@@ -564,8 +596,7 @@ function toggleMyGpsOnMap() {
     userGpsCenteredOnce = false;
     userGpsLayer.clearLayers();
     btn.textContent = "📍 Meu GPS";
-    btn.style.background = "#047857";
-    btn.style.borderColor = "#34d399";
+    btn.className = "green";
     msg.textContent = "GPS local pausado no mapa.";
     return;
   }
@@ -616,8 +647,7 @@ function toggleMyGpsOnMap() {
       }
 
       btn.textContent = "⏹ Parar Meu GPS";
-      btn.style.background = "#991b1b";
-      btn.style.borderColor = "#f87171";
+      btn.className = "danger";
       msg.textContent = `GPS ativo (100% local no seu navegador): ${lat.toFixed(5)}, ${lng.toFixed(5)} (±${accuracy} m).`;
     },
     (err) => {
@@ -627,8 +657,7 @@ function toggleMyGpsOnMap() {
       }
       userGpsCenteredOnce = false;
       btn.textContent = "📍 Meu GPS";
-      btn.style.background = "#047857";
-      btn.style.borderColor = "#34d399";
+      btn.className = "green";
       const httpsHint =
         location.protocol !== "https:" && location.hostname !== "127.0.0.1" && location.hostname !== "localhost"
           ? " No celular fora de localhost, o navegador exige HTTPS."
@@ -703,5 +732,11 @@ fetch("/api/telemetry/snapshot")
 const evt = new EventSource("/api/telemetry/stream");
 evt.onmessage = (e) => renderSnapshot(JSON.parse(e.data));
 
+window.addEventListener("pagehide", () => {
+  evt.close();
+});
+
 loadDirectory();
-setInterval(loadDirectory, 30000);
+setInterval(() => {
+  if (!document.hidden) loadDirectory();
+}, 30000);

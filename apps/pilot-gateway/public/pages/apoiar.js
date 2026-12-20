@@ -1,7 +1,3 @@
-if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js").catch(() => {});
-}
-
 async function loadSupportPix(amountCents) {
   const msg = document.getElementById("amountMsg");
   msg.className = "muted";

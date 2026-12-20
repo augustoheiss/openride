@@ -20,6 +20,25 @@ const ROLE_ICON = {
   "commerce.merchant.retail": "🏪",
 };
 
+const ROLE_FRIENDLY_NAME = {
+  "mobility.passenger.private": "Motorista Particular",
+  "mobility.carpool.cost_share": "Carona Solidária",
+  "mobility.pet": "Transporte Pet",
+  "mobility.accessible": "Transporte Acessível",
+  "mobility.charter_van": "Van & Fretamento",
+  "roadside.tow_truck": "Guincho 24h",
+  "roadside.assistance": "Socorro Automotivo",
+  "logistics.delivery.moto": "Entregador Moto",
+  "logistics.delivery.bicycle": "Entregador Bike",
+  "logistics.delivery.car": "Entrega Carro",
+  "logistics.freight.light": "Frete Leve",
+  "logistics.moving.heavy": "Mudança Baú",
+  "logistics.rural": "Frete Rural",
+  "commerce.merchant.restaurant": "Restaurante",
+  "commerce.merchant.pharmacy": "Farmácia",
+  "commerce.merchant.retail": "Comércio Local",
+};
+
 let latestAgentData = null;
 
 function syncPrimaryRoleOptions() {
@@ -56,17 +75,17 @@ export function renderAgentIdentitySection(data) {
     ? data.serviceRoles
     : [data.primaryRole || "mobility.passenger.private"];
 
-  // Header badge strip on #driverHeaderCard
+  // Header badge strip on #driverHeaderCard — clean human-readable category badges (no raw technical IDs)
   const headerDidEl = document.getElementById("driverHeaderDidRow");
   if (headerDidEl) {
     const pills = activeRoles
-      .map((r) => `<span class="or-role-tag">${escapeHtml(ROLE_ICON[r] || "🔑")} ${escapeHtml(r)}</span>`)
+      .slice(0, 4)
+      .map((r) => `<span class="or-role-tag">${escapeHtml(ROLE_ICON[r] || "🔑")} ${escapeHtml(ROLE_FRIENDLY_NAME[r] || r)}</span>`)
       .join("");
+    const extraCount = activeRoles.length > 4 ? `<span class="or-role-tag">+${activeRoles.length - 4}</span>` : "";
     headerDidEl.innerHTML = `
-      <span class="or-code-pill" title="Identidade Pública Ed25519 (RFC-0002)">🔑 ${escapeHtml(didShort)}</span>
-      <span class="muted" style="font-size:0.82rem;"><strong>${escapeHtml(data.jobTitle || "")}</strong></span>
-      ${pills}
-      <button type="button" class="secondary small" style="margin:0;width:auto;" data-action="switchCockpitTab" data-arg="conta">🪪 Trocar / Adicionar Papéis</button>
+      ${pills}${extraCount}
+      <button type="button" class="secondary small" style="margin:0;width:auto;min-height:30px;padding:4px 10px;font-size:0.75rem;" data-action="switchCockpitTab" data-arg="conta">⚙️ Categorias</button>
     `;
   }
 
@@ -77,7 +96,8 @@ export function renderAgentIdentitySection(data) {
   if (didCode) didCode.textContent = did || "Gerando did:key...";
   if (thumbCode) thumbCode.textContent = data.keyThumbprint || "-";
   if (attBadge) {
-    attBadge.textContent = `✓ ${Number(data.attestationsCount || 0)} atestação(ões) LGPD · Ed25519`;
+    const attN = Number(data.attestationsCount || 0);
+    attBadge.textContent = `✓ ${attN} ${attN === 1 ? "selo verificado" : "selos verificados"} · LGPD`;
   }
   if (rawLink) rawLink.href = cardUrl;
 
@@ -226,7 +246,7 @@ export async function saveAgentIdentityProfile(triggerBtn) {
         return;
       }
       if (msg) {
-        msg.innerHTML = `<span class="ok">✓ Identidade A2A atualizada! ${checked.length} papel(is) ativo(s) no mesmo did:key e diretório público sincronizado.</span>`;
+        msg.innerHTML = `<span class="ok">✓ Perfil atualizado! ${checked.length} ${checked.length === 1 ? "categoria ativa" : "categorias ativas"} na mesma conta e diretório sincronizado.</span>`;
       }
       if (window.openrideToast) window.openrideToast("Papéis A2A atualizados na mesma conta!", "success");
       await loadDashboard();
@@ -273,7 +293,7 @@ export async function loadMyCarpoolRoutes() {
             <div>
               <strong>${escapeHtml(rt.originCity)}/${escapeHtml(rt.originState)} → ${escapeHtml(rt.destinationCity)}/${escapeHtml(rt.destinationState)}</strong>
               <span class="pill" style="margin-left:6px;">${escapeHtml(rt.status)}</span>
-              <div class="muted" style="font-size:0.8rem;">Saída: ${escapeHtml(dep)} · R$ ${seatBrl}/assento · ${rt.seatsAvailable}/${rt.seatsTotal} livres · ${booked} reserva(s)</div>
+              <div class="muted" style="font-size:0.8rem;">Saída: ${escapeHtml(dep)} · R$ ${seatBrl}/assento · ${rt.seatsAvailable}/${rt.seatsTotal} livres · ${booked} ${booked === 1 ? "reserva" : "reservas"}</div>
             </div>
             ${
               rt.status === "OPEN" || rt.status === "FULL"
@@ -396,7 +416,19 @@ export async function publishCarpoolRoute(triggerBtn) {
 }
 
 export async function cancelMyCarpoolRoute(routeId, triggerBtn) {
-  if (!window.confirm("Tem certeza que deseja cancelar esta rota de carona solidária? Todas as reservas confirmadas nesta viagem também serão canceladas.")) {
+  const confirmed = window.openrideConfirmModal
+    ? await window.openrideConfirmModal({
+        title: "Cancelar rota de carona solidária?",
+        message:
+          "Tem certeza que deseja cancelar esta rota? Todas as reservas confirmadas nesta viagem também serão canceladas.",
+        confirmLabel: "Sim, cancelar rota",
+        cancelLabel: "Manter rota",
+        danger: true,
+      })
+    : window.confirm(
+        "Tem certeza que deseja cancelar esta rota de carona solidária? Todas as reservas confirmadas nesta viagem também serão canceladas.",
+      );
+  if (!confirmed) {
     return;
   }
   return runLockedAction(`cancel-carpool:${routeId}`, triggerBtn, async () => {

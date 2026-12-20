@@ -137,7 +137,9 @@
       const wheelsLocked =
         Boolean(document.getElementById("towReqSkates")?.checked) || condition === "locked_wheels";
       const needsWinch = Boolean(document.getElementById("towReqWinch")?.checked);
-      const schedVal = document.getElementById("scheduledAtInput")?.value;
+      const schedVal =
+        document.getElementById("scheduledAtLocal")?.value ||
+        document.getElementById("scheduledAt")?.value;
       const schedHour = schedVal ? new Date(schedVal).getHours() : new Date().getHours();
       const isNightEmergency = Number.isFinite(schedHour) && (schedHour >= 22 || schedHour < 6);
       return {
@@ -307,11 +309,11 @@
                 </div>
                 <div style="text-align:right;">
                   <span class="pill">R$ ${seatBrl} / assento</span>
-                  <div class="muted" data-cp-avail="${routeIdEsc}" style="font-size:0.76rem;margin-top:4px;">${esc(rt.seatsAvailable)} de ${esc(rt.seatsTotal)} vaga(s) livre(s)</div>
+                  <div class="muted" data-cp-avail="${routeIdEsc}" style="font-size:0.76rem;margin-top:4px;">${esc(rt.seatsAvailable)} de ${esc(rt.seatsTotal)} ${rt.seatsAvailable === 1 ? "vaga livre" : "vagas livres"}</div>
                 </div>
               </div>
               <div class="muted" style="font-size:0.78rem;">
-                ✓ Rateio sem lucro garantido pelo protocolo · ${rt.agentDidShort ? `🔑 ${esc(rt.agentDidShort)}` : "Agente verificado"}
+                ✓ Rateio sem lucro garantido · ✓ Condutor verificado
                 ${rt.notes ? ` · ${esc(rt.notes)}` : ""}
               </div>
               <div class="grid-2">
@@ -332,7 +334,7 @@
                 <div>
                   <label style="margin-top:2px;">Quantidade de vagas</label>
                   <select data-cp-seats="${routeIdEsc}">
-                    ${Array.from({ length: Math.max(1, Math.min(4, rt.seatsAvailable)) }, (_, i) => `<option value="${i + 1}">${i + 1} assento(s)</option>`).join("")}
+                    ${Array.from({ length: Math.max(1, Math.min(4, rt.seatsAvailable)) }, (_, i) => `<option value="${i + 1}">${i + 1} ${i === 0 ? "assento" : "assentos"}</option>`).join("")}
                   </select>
                 </div>
               </div>
@@ -399,14 +401,14 @@
         if (availEl) {
           availEl.textContent =
             updatedRoute.seatsAvailable > 0
-              ? `${updatedRoute.seatsAvailable} de ${updatedRoute.seatsTotal} vaga(s) livre(s)`
+              ? `${updatedRoute.seatsAvailable} de ${updatedRoute.seatsTotal} ${updatedRoute.seatsAvailable === 1 ? "vaga livre" : "vagas livres"}`
               : `Lotada (0 de ${updatedRoute.seatsTotal} vagas livres)`;
         }
         if (seatsSelectEl) {
           if (updatedRoute.seatsAvailable > 0) {
             seatsSelectEl.innerHTML = Array.from(
               { length: Math.max(1, Math.min(4, updatedRoute.seatsAvailable)) },
-              (_, i) => `<option value="${i + 1}">${i + 1} assento(s)</option>`,
+              (_, i) => `<option value="${i + 1}">${i + 1} ${i === 0 ? "assento" : "assentos"}</option>`,
             ).join("");
           } else {
             seatsSelectEl.innerHTML = `<option value="0">Sem vagas</option>`;
@@ -420,12 +422,12 @@
       }
       const totalBrl = (b.totalCostShareCents / 100).toFixed(2).replace(".", ",");
       const pixHtml = b.pixPayload
-        ? `<div style="margin-top:6px;"><strong>Pix Direto (Copia e Cola):</strong><pre class="or-json-viewer" style="max-height:90px;margin-top:4px;">${esc(b.pixPayload)}</pre></div>`
+        ? `<div style="margin-top:6px;"><strong>Pix Direto (Copia e Cola):</strong><pre class="or-json-viewer" style="max-height:90px;margin-top:4px;">${esc(b.pixPayload)}</pre><button type="button" class="secondary small" style="width:auto;margin-top:6px;" data-cp-copy-pix="${esc(b.pixPayload)}">📋 Copiar Pix Copia e Cola</button></div>`
         : `<div class="muted" style="margin-top:4px;">Acerte o rateio diretamente com o motorista no embarque (0% taxa de plataforma).</div>`;
       if (msgEl) {
         msgEl.innerHTML = `
           <div class="notice-box" style="margin-top:6px;border-color:var(--green);">
-            <strong style="color:var(--green);">✓ Vaga reservada!</strong> Reserva <code>${esc(b.bookingId)}</code> · ${esc(b.seatsReserved)} assento(s) · Total rateio: <strong>R$ ${totalBrl}</strong> (Taxa R$ 0,00).
+            <strong style="color:var(--green);">✓ Vaga reservada!</strong> Reserva <code>${esc(b.bookingId)}</code> · ${esc(b.seatsReserved)} ${b.seatsReserved === 1 ? "assento" : "assentos"} · Total rateio: <strong>R$ ${totalBrl}</strong> (Taxa R$ 0,00).
             ${pixHtml}
           </div>`;
       }
@@ -451,6 +453,14 @@
     });
 
     document.getElementById("carpoolRoutesList")?.addEventListener("click", (ev) => {
+      const copyBtn = ev.target instanceof Element ? ev.target.closest("[data-cp-copy-pix]") : null;
+      if (copyBtn) {
+        const pix = copyBtn.getAttribute("data-cp-copy-pix");
+        if (pix && window.openrideCopyText) {
+          void window.openrideCopyText(pix, "Pix Copia e Cola copiado!");
+        }
+        return;
+      }
       const btn = ev.target instanceof Element ? ev.target.closest("[data-cp-reserve]") : null;
       if (!btn) return;
       const routeId = btn.getAttribute("data-cp-reserve");

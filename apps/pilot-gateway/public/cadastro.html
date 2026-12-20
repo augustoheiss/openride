@@ -40,7 +40,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=optional"
     />
     <link rel="stylesheet" href="/assets/openride-ui.css" />
     <script src="/assets/openride-ui.js"></script>
@@ -89,7 +89,7 @@
   <body>
     <header class="or-header">
       <div class="or-header-inner">
-        <a href="/" class="or-brand" aria-label="OpenRide Página Inicial">
+        <a href="/" class="or-brand" title="OpenRide — Página Inicial">
           <svg class="or-brand-logo" viewBox="0 0 64 64" aria-hidden="true">
             <defs>
               <linearGradient id="orHexG" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -108,7 +108,7 @@
           </svg>
           <span class="or-brand-text">
             <span class="or-brand-name">OpenRide</span>
-            <span class="or-brand-sub">Cadastro de Motorista</span>
+            <span class="or-brand-sub" aria-hidden="true">Cadastro de Motorista</span>
           </span>
         </a>
 
@@ -143,7 +143,7 @@
     <main class="or-main or-main--narrow">
       <section class="card card--trust">
         <span class="pill">0% de Comissão · 100% no Seu Pix · Sem Mensalidade</span>
-        <h2 style="margin-top:10px;font-size:1.3rem;">Crie sua conta de prestador em 30 segundos</h2>
+        <h1 class="or-page-h1">Crie sua conta de prestador em 30 segundos</h1>
         <p class="muted" style="margin:0;">
           Trabalhe como motorista particular, guincho 24h, carona solidária, entregador, frete ou comércio local — e <strong>adicione ou troque categorias depois no Meu Painel usando a mesma conta</strong>.
         </p>

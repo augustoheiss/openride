@@ -23,7 +23,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=optional"
     />
     <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" />
     <link rel="stylesheet" href="/assets/openride-ui.css" />
@@ -127,7 +127,7 @@
   <body>
     <header class="or-header">
       <div class="or-header-inner">
-        <a href="/" class="or-brand" aria-label="OpenRide Página Inicial">
+        <a href="/" class="or-brand" title="OpenRide — Página Inicial">
           <svg class="or-brand-logo" viewBox="0 0 64 64" aria-hidden="true">
             <defs>
               <linearGradient id="orHexG" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -146,7 +146,7 @@
           </svg>
           <span class="or-brand-text">
             <span class="or-brand-name">OpenRide</span>
-            <span class="or-brand-sub" id="headerTitle">Meu Painel do Motorista</span>
+            <span class="or-brand-sub" id="headerTitle" aria-hidden="true">Meu Painel do Motorista</span>
           </span>
         </a>
 
@@ -181,21 +181,27 @@
 
     <main class="or-main or-main--wide">
       <!-- Driver Summary Header & Permanent Public Link -->
-      <section class="card card--trust hidden" id="driverHeaderCard">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+      <section class="card card--trust hidden" id="driverHeaderCard" style="padding:16px;">
+        <div class="or-driver-top-row">
           <div>
-            <span class="pill" id="sessionPill">Sessão Privada Segura</span>
-            <h2 id="driverDisplayName" style="margin:10px 0 4px;font-size:1.3rem;">Motorista</h2>
-            <div class="muted" id="driverSubInfo"></div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <h1 id="driverDisplayName" style="margin:0;font-size:1.25rem;line-height:1.2;">Motorista</h1>
+              <span class="pill" id="sessionPill" style="font-size:0.7rem;">Sessão Segura</span>
+            </div>
+            <div class="muted" id="driverSubInfo" style="margin-top:4px;font-size:0.83rem;"></div>
             <div id="driverHeaderDidRow" style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:8px;"></div>
           </div>
-          <a id="openBookBtn" href="/book" class="cta-link" style="min-height:38px;">Abrir Página do Passageiro →</a>
+          <a id="openBookBtn" href="/book" class="cta-link">Ver Minha Página →</a>
         </div>
-        <div id="publicLinkActiveRow" class="muted" style="margin-top:12px;display:flex;align-items:center;flex-wrap:wrap;gap:8px;">
-          <span>🔗 <strong>Seu link permanente</strong> (cotação direta + proposta exclusiva):</span>
-          <a id="bookLink" style="color:var(--accent);font-weight:700;word-break:break-all;" href="#"></a>
-          <button type="button" id="copyBookLinkBtn" class="secondary small" data-action="copyDriverBookingLink">Copiar Link</button>
-          <a id="shareBookLinkWaBtn" class="button-link green small" href="#" target="_blank" rel="noopener">WhatsApp ↗</a>
+        <div id="publicLinkActiveRow" class="or-driver-share-bar">
+          <div style="min-width:0;flex:1 1 220px;">
+            <div class="muted" style="font-size:0.74rem;font-weight:700;">🔗 SEU LINK PARA CLIENTES NO WHATSAPP</div>
+            <a id="bookLink" style="color:var(--accent);font-weight:700;font-size:0.84rem;word-break:break-all;" href="#"></a>
+          </div>
+          <div class="or-driver-share-actions">
+            <button type="button" id="copyBookLinkBtn" class="secondary small" data-action="copyDriverBookingLink">📋 Copiar Link</button>
+            <a id="shareBookLinkWaBtn" class="button-link green small" href="#" target="_blank" rel="noopener">💬 WhatsApp ↗</a>
+          </div>
         </div>
         <div id="publicLinkLockedNote" class="or-direct-banner hidden" style="margin-top:10px;">
           <div>
@@ -209,8 +215,8 @@
             <button type="button" class="secondary small" style="margin:0;width:auto;" data-action="switchCockpitTab" data-arg="carteira">🪙 Abrir Carteira de Lucro Real</button>
           </div>
         </div>
-        <details id="publicSlugEditorBox" style="margin-top:10px;">
-          <summary style="cursor:pointer;font-size:0.85rem;font-weight:700;color:var(--accent);">✏️ Personalizar meu link público (ex.: /book/seu-nome)</summary>
+        <details id="publicSlugEditorBox" style="margin-top:8px;">
+          <summary style="cursor:pointer;font-size:0.82rem;font-weight:700;color:var(--accent);">✏️ Personalizar meu link público (ex.: /book/seu-nome)</summary>
           <div style="margin-top:10px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--bg-subtle);">
             <div class="muted" style="font-size:0.8rem;margin-bottom:8px;">
               Escolha um apelido curto e fácil de lembrar (3 a 40 caracteres: letras sem acento, números e hífen). Seu link padrão antigo continua funcionando para clientes que já salvaram.
@@ -227,19 +233,19 @@
         </details>
       </section>
 
-      <!-- Sticky 4-Tab Cockpit Bar (Mobile-First) -->
+      <!-- Sticky 4-Tab Cockpit Bar (Mobile-First Single-Row Ergonomics) -->
       <nav class="or-cockpit-tabs hidden" id="cockpitTabs" role="tablist" aria-label="Abas do Painel do Motorista">
         <button type="button" class="or-tab-btn active" data-tab="operacao" role="tab" aria-selected="true" data-action="switchCockpitTab" data-arg="operacao">
-          🚗 Operação <span class="or-tab-badge hidden" id="tabBadgeOperacao">0</span>
+          <span class="or-tab-icon" aria-hidden="true">🚗</span><span>Operação</span> <span class="or-tab-badge hidden" id="tabBadgeOperacao">0</span>
         </button>
         <button type="button" class="or-tab-btn" data-tab="carteira" role="tab" aria-selected="false" data-action="switchCockpitTab" data-arg="carteira">
-          🪙 Carteira
+          <span class="or-tab-icon" aria-hidden="true">🪙</span><span>Carteira</span>
         </button>
         <button type="button" class="or-tab-btn" data-tab="rede" role="tab" aria-selected="false" data-action="switchCockpitTab" data-arg="rede">
-          🔔 Rede &amp; Alertas
+          <span class="or-tab-icon" aria-hidden="true">🔔</span><span>Alertas</span>
         </button>
         <button type="button" class="or-tab-btn" data-tab="conta" role="tab" aria-selected="false" data-action="switchCockpitTab" data-arg="conta">
-          ⚙️ Conta &amp; Tarifas
+          <span class="or-tab-icon" aria-hidden="true">⚙️</span><span>Conta</span>
         </button>
       </nav>
 

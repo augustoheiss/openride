@@ -1784,11 +1784,11 @@ export async function startPilotGateway(
       return res.status(404).end();
     }
     return next();
-  }, express.static(publicDir));
+  }, express.static(publicDir, { maxAge: "1h", etag: true }));
 
   // Serve Leaflet locally from node_modules
   const leafletDistDir = path.join(path.dirname(require.resolve("leaflet/package.json")), "dist");
-  app.use("/vendor/leaflet", express.static(leafletDistDir));
+  app.use("/vendor/leaflet", express.static(leafletDistDir, { maxAge: "7d", etag: true }));
 
   // Serve pure browser-safe @openride/finance-engine ESM modules (Local-First IndexedDB Wallet)
   const financeEngineDistDir = path.join(
@@ -1942,11 +1942,36 @@ export async function startPilotGateway(
   });
 
   // HTML Pages
+  const cachedIndexHtmlPath = path.join(publicDir, "index.html");
   app.get("/", (_req, res) => {
-    res.sendFile(path.join(publicDir, "index.html"));
+    res.sendFile(cachedIndexHtmlPath);
   });
   app.get("/motoristas", (_req, res) => {
-    res.sendFile(path.join(publicDir, "index.html"));
+    // Driver-focused Open Graph metadata when shared in WhatsApp driver groups
+    try {
+      const raw = fs.readFileSync(cachedIndexHtmlPath, "utf-8");
+      const driverHtml = raw
+        .replace(
+          /<title>[\s\S]*?<\/title>/,
+          "<title>OpenRide para Motoristas — 0% de Taxa · 100% no Seu Pix</title>",
+        )
+        .replace(
+          /content="OpenRide — Chame direto quem presta o serviço \(0% Taxa\)"/,
+          'content="OpenRide para Motoristas — 0% de Comissão · 100% no Seu Pix"',
+        )
+        .replace(
+          /content="Motoristas particulares, guinchos 24h, caronas solidárias, entregas e fretes com Pix direto e 0% de comissão\."/,
+          'content="Chega de perder 30% a 40% em apps. Crie seu link próprio para o WhatsApp em 30s, controle seu lucro real (R$/h) e receba 100% direto no Pix."',
+        )
+        .replace(
+          /content="https:\/\/openride\.network\/"/,
+          'content="https://openride.network/motoristas"',
+        );
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      return res.send(driverHtml);
+    } catch {
+      return res.sendFile(cachedIndexHtmlPath);
+    }
   });
   app.get("/protocolo", (_req, res) => {
     res.sendFile(path.join(publicDir, "protocolo.html"));
