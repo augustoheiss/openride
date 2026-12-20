@@ -167,7 +167,7 @@ describe("Onda 6 — GPS Ao Vivo Autenticado, Sincronização de Corrida Ativa &
         passengerId: "pax_gps_sp",
         pickup: { lat: -23.5614, lng: -46.6559, zoneLabel: "Avenida Paulista" },
         dropoff: { lat: -23.6261, lng: -46.6564, zoneLabel: "Aeroporto de Congonhas" },
-        scheduledAtIso: "2026-12-23T12:00:00Z",
+        scheduledAtIso: new Date(Date.now() + 48 * 3600_000).toISOString(),
         allowHandoff: false,
       }),
     });

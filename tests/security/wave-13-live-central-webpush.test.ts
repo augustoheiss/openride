@@ -287,7 +287,7 @@ describe("Onda 13 â€” Central Ao Vivo (MSN), Web Push Nativo (RFC 8291/8292) & ð
         passengerContact: "(41) 99999-1234",
         pickup: { lat: -25.4422, lng: -49.2896, zoneLabel: "Batel, Curitiba" },
         dropoff: { lat: -25.5317, lng: -49.1758, zoneLabel: "Aeroporto Afonso Pena" },
-        scheduledAtIso: "2026-12-22T15:00:00Z",
+        scheduledAtIso: new Date(Date.now() + 48 * 3600_000).toISOString(),
         minPriceCents: 4500,
         maxPriceCents: 6000,
       }),

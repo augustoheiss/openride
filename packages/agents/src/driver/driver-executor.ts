@@ -1219,7 +1219,7 @@ export class DriverAgentExecutor implements AgentExecutor {
       method: cmd.paymentMethod,
     });
 
-    const confirmedAtIso = new Date().toISOString();
+    const confirmedAtIso = (this.opts.now ? this.opts.now() : new Date()).toISOString();
     const totalKmForCost = stored.route.tripKm + stored.route.deadheadKm;
     const operatingCostCents = Math.round(
       totalKmForCost * this.opts.policy.operatingCostPerKmCents,
@@ -1400,12 +1400,14 @@ export class DriverAgentExecutor implements AgentExecutor {
       }
     }
 
+    const cancelNowIso = (this.opts.now ? this.opts.now() : new Date()).toISOString();
     const began = this.opts.ledger.beginBookingCancellation({
       driverId: this.opts.policy.driverId,
       bookingId: cmd.bookingId,
       actor: cmd.actor,
       reason: cmd.reason,
       policy: this.opts.policy.cancellationPolicy,
+      cancelledAtIso: cancelNowIso,
     });
 
     if (!began.ok) {
@@ -1454,6 +1456,7 @@ export class DriverAgentExecutor implements AgentExecutor {
           refundId: began.refundId,
           refundedCents: began.refundCents,
           note: `Estorno Pix BCB confirmado (${refundRes.providerReference}).`,
+          nowIso: cancelNowIso,
         });
         finalExplanation = `${began.explanation} Estorno Pix automático concluído (${refundRes.providerReference}).`;
       } else {
@@ -1465,6 +1468,7 @@ export class DriverAgentExecutor implements AgentExecutor {
           refundId: began.refundId,
           refundedCents: began.refundCents,
           note: refundRes.reason,
+          nowIso: cancelNowIso,
         });
         finalExplanation = `${began.explanation} Atenção: estorno ficou PENDENTE (${refundRes.reason}).`;
       }
@@ -1475,7 +1479,7 @@ export class DriverAgentExecutor implements AgentExecutor {
       bookingId: cmd.bookingId,
       providerDriverId: this.opts.policy.driverId,
       cancelledBy: cmd.actor,
-      cancelledAtIso: began.settlement.cancelledAtIso ?? new Date().toISOString(),
+      cancelledAtIso: began.settlement.cancelledAtIso ?? cancelNowIso,
       reason: cmd.reason,
       paymentStatus: finalPaymentStatus,
       refundRequired: began.needsPixApiRefund,
