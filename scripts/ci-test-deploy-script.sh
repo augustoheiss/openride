@@ -6,15 +6,17 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEPLOY_SCRIPT="${REPO_ROOT}/scripts/vps-deploy.sh"
+SSH_PREP_SCRIPT="${REPO_ROOT}/scripts/ci-ssh-prep.sh"
 SELF_SCRIPT="${REPO_ROOT}/scripts/ci-test-deploy-script.sh"
 
 echo "=== 1. Syntax check (bash -n) ==="
 bash -n "${DEPLOY_SCRIPT}"
+bash -n "${SSH_PREP_SCRIPT}"
 bash -n "${SELF_SCRIPT}"
 
 echo "=== 2. Static lint (shellcheck) ==="
 if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck -x -P "${REPO_ROOT}" -S warning "${DEPLOY_SCRIPT}" "${SELF_SCRIPT}"
+  shellcheck -x -P "${REPO_ROOT}" -S warning "${DEPLOY_SCRIPT}" "${SSH_PREP_SCRIPT}" "${SELF_SCRIPT}"
   echo "shellcheck passed with zero warnings."
 elif [ "${CI:-}" = "true" ]; then
   echo "::error::shellcheck is required in CI but was not found on PATH."
@@ -115,4 +117,63 @@ if REVIEWER_EMAIL_B64="$(printf '%s' "not-an-email" | base64 | tr -d '\r\n')" sy
   exit 1
 fi
 
-echo "All scripts/vps-deploy.sh CI unit tests PASSED!"
+echo "=== 5. Unit tests for scripts/ci-ssh-prep.sh (ports, pinned known_hosts & retry plan) ==="
+# shellcheck source=scripts/ci-ssh-prep.sh
+source "${SSH_PREP_SCRIPT}"
+
+# Port validation
+[ "$(validate_ssh_port "")" = "22" ]
+[ "$(validate_ssh_port "22")" = "22" ]
+[ "$(validate_ssh_port "2222")" = "2222" ]
+for BAD_PORT in "0" "65536" "abc" "2222;id" "-1" "22 2222"; do
+  if validate_ssh_port "${BAD_PORT}" >/dev/null 2>&1; then
+    echo "::error::validate_ssh_port accepted invalid port '${BAD_PORT}'!"
+    exit 1
+  fi
+done
+
+# Retry plan
+[ "$(build_ssh_retry_ports "2222")" = "2222 2222 22" ]
+[ "$(build_ssh_retry_ports "22")" = "22 22 22" ]
+
+# Bidirectional pinned known_hosts derivation (bare IP -> [ip]:2222, bracketed [ip]:2222 -> bare IP, comma lists, comments)
+SYNTH_KEY="AAAAC3NzaC1lZDI1NTE5AAAAISyntheticUnitTestKeyOnly00000000000000"
+SSH_TEST_DIR="${TMP_DIR}/ssh-from-bare"
+setup_ci_ssh_dir "${SSH_TEST_DIR}" "SYNTHETIC-TEST-KEY-MATERIAL" "# comment line
+198.51.100.10 ssh-ed25519 ${SYNTH_KEY}
+example.test,198.51.100.20 ssh-ed25519 ${SYNTH_KEY}" "2222"
+
+grep -Fqx "198.51.100.10 ssh-ed25519 ${SYNTH_KEY}" "${SSH_TEST_DIR}/known_hosts"
+grep -Fqx "[198.51.100.10]:2222 ssh-ed25519 ${SYNTH_KEY}" "${SSH_TEST_DIR}/known_hosts"
+grep -Fqx "example.test ssh-ed25519 ${SYNTH_KEY}" "${SSH_TEST_DIR}/known_hosts"
+grep -Fqx "[example.test]:2222 ssh-ed25519 ${SYNTH_KEY}" "${SSH_TEST_DIR}/known_hosts"
+grep -Fqx "198.51.100.20 ssh-ed25519 ${SYNTH_KEY}" "${SSH_TEST_DIR}/known_hosts"
+grep -Fqx "[198.51.100.20]:2222 ssh-ed25519 ${SYNTH_KEY}" "${SSH_TEST_DIR}/known_hosts"
+if grep -q "^#" "${SSH_TEST_DIR}/known_hosts"; then
+  echo "::error::Comments should not leak into derived known_hosts!"
+  exit 1
+fi
+
+# Reverse direction: secret already bracketed as [ip]:2222 MUST still derive port 22 bare host for fallback!
+SSH_REV_DIR="${TMP_DIR}/ssh-from-bracketed"
+setup_ci_ssh_dir "${SSH_REV_DIR}" "SYNTHETIC-TEST-KEY-MATERIAL" "[198.51.100.30]:2222 ssh-ed25519 ${SYNTH_KEY}" "2222"
+grep -Fqx "[198.51.100.30]:2222 ssh-ed25519 ${SYNTH_KEY}" "${SSH_REV_DIR}/known_hosts"
+grep -Fqx "198.51.100.30 ssh-ed25519 ${SYNTH_KEY}" "${SSH_REV_DIR}/known_hosts"
+
+if [ "$(uname -s)" = "Linux" ]; then
+  SSH_DIR_PERM="$(stat -c '%a' "${SSH_TEST_DIR}")"
+  SSH_KEY_PERM="$(stat -c '%a' "${SSH_TEST_DIR}/id_ed25519")"
+  SSH_KH_PERM="$(stat -c '%a' "${SSH_TEST_DIR}/known_hosts")"
+  echo "Verified Linux SSH permissions: dir=${SSH_DIR_PERM}, key=${SSH_KEY_PERM}, known_hosts=${SSH_KH_PERM}"
+  [ "${SSH_DIR_PERM}" = "700" ]
+  [ "${SSH_KEY_PERM}" = "600" ]
+  [ "${SSH_KH_PERM}" = "644" ]
+fi
+
+# Reject empty or comment-only known_hosts
+if build_pinned_known_hosts "# only comment" "2222" "${TMP_DIR}/empty-kh" >/dev/null 2>&1; then
+  echo "::error::build_pinned_known_hosts accepted comment-only input!"
+  exit 1
+fi
+
+echo "All scripts/vps-deploy.sh & scripts/ci-ssh-prep.sh CI unit tests PASSED!"
