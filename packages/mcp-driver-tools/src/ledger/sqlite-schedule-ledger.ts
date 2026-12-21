@@ -127,6 +127,7 @@ interface TrackingRow {
   boarding_pin_enc: string | null;
   boarding_pin_verified_at_iso: string | null;
   boarding_pin_failed_attempts: number | null;
+  boarding_pin_total_failed_attempts: number | null;
   boarding_pin_locked_until_iso: string | null;
   share_token_hash: string | null;
   share_token_enc: string | null;
@@ -164,6 +165,7 @@ function rowToTracking(row: TrackingRow): BookingLiveTrackingRecord {
     boardingPinEnc: row.boarding_pin_enc ?? undefined,
     boardingPinVerifiedAtIso: row.boarding_pin_verified_at_iso ?? undefined,
     boardingPinFailedAttempts: row.boarding_pin_failed_attempts ?? 0,
+    boardingPinTotalFailedAttempts: row.boarding_pin_total_failed_attempts ?? 0,
     boardingPinLockedUntilIso: row.boarding_pin_locked_until_iso ?? undefined,
     shareTokenHash: row.share_token_hash ?? undefined,
     shareTokenEnc: row.share_token_enc ?? undefined,
@@ -414,6 +416,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         boarding_pin_enc TEXT,
         boarding_pin_verified_at_iso TEXT,
         boarding_pin_failed_attempts INTEGER NOT NULL DEFAULT 0,
+        boarding_pin_total_failed_attempts INTEGER NOT NULL DEFAULT 0,
         boarding_pin_locked_until_iso TEXT,
         share_token_hash TEXT,
         share_token_enc TEXT,
@@ -651,6 +654,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         ["boarding_pin_enc", "TEXT"],
         ["boarding_pin_verified_at_iso", "TEXT"],
         ["boarding_pin_failed_attempts", "INTEGER NOT NULL DEFAULT 0"],
+        ["boarding_pin_total_failed_attempts", "INTEGER NOT NULL DEFAULT 0"],
         ["boarding_pin_locked_until_iso", "TEXT"],
         ["share_token_hash", "TEXT"],
         ["share_token_enc", "TEXT"],
@@ -2004,27 +2008,102 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
     return Boolean(row);
   }
 
+  /**
+   * RT-P2-6: Atomic BEGIN IMMEDIATE claim transitioning `refund_pending -> refunding`
+   * BEFORE awaiting any bank PSP HTTP call so concurrent retry-refund requests cannot race.
+   */
+  claimRefundRetry(
+    driverId: string,
+    bookingId: string,
+    nowIso: string = new Date().toISOString(),
+  ): BookingSettlementRecord | null {
+    const now = normalizeIso(nowIso);
+    return this.withImmediateTx(() => {
+      const existing = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+        .get(driverId, bookingId) as SettlementRow | undefined;
+      if (!existing) return null;
+      if (existing.ride_status === "COMPLETED") return null;
+      if (
+        existing.payment_status !== "refund_pending" ||
+        !existing.e2eid ||
+        !existing.refund_id ||
+        existing.refunded_cents <= 0
+      ) {
+        return null;
+      }
+
+      const upd = this.db
+        .prepare(
+          `UPDATE booking_settlements
+           SET payment_status = 'refunding',
+               updated_at_iso = ?
+           WHERE driver_id = ? AND booking_id = ? AND payment_status = 'refund_pending'`,
+        )
+        .run(now, driverId, bookingId);
+      if (Number(upd.changes ?? 0) !== 1) return null;
+
+      const updated = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+        .get(driverId, bookingId) as unknown as SettlementRow;
+      return rowToSettlement(updated);
+    });
+  }
+
+  /** Reverts a claimed `refunding` settlement back to `refund_pending` when the bank PSP fails. */
+  releaseRefundRetryToPending(
+    driverId: string,
+    bookingId: string,
+    nowIso: string = new Date().toISOString(),
+  ): boolean {
+    const now = normalizeIso(nowIso);
+    return this.withImmediateTx(() => {
+      const upd = this.db
+        .prepare(
+          `UPDATE booking_settlements
+           SET payment_status = 'refund_pending',
+               updated_at_iso = ?
+           WHERE driver_id = ? AND booking_id = ? AND payment_status = 'refunding'`,
+        )
+        .run(now, driverId, bookingId);
+      return Number(upd.changes ?? 0) === 1;
+    });
+  }
+
   recordFailedBoardingPinAttempt(input: {
     driverId: string;
     bookingId: string;
     nowIso?: string;
     maxAttempts?: number;
+    maxLifetimeAttempts?: number;
     lockMinutes?: number;
-  }): { failedAttempts: number; lockedUntilIso?: string; locked: boolean } | null {
+  }): {
+    failedAttempts: number;
+    totalFailedAttempts: number;
+    lockedUntilIso?: string;
+    locked: boolean;
+    permanentlyLocked: boolean;
+    justTriggeredLockout: boolean;
+  } | null {
     const now = normalizeIso(input.nowIso ?? new Date().toISOString());
     const nowMs = Date.parse(now);
     const maxAttempts = Math.max(1, Math.min(20, Math.floor(input.maxAttempts ?? 5)));
-    const lockMinutes = Math.max(1, Math.min(120, Math.floor(input.lockMinutes ?? 15)));
+    const maxLifetime = Math.max(
+      maxAttempts,
+      Math.min(50, Math.floor(input.maxLifetimeAttempts ?? 15)),
+    );
+    const baseLockMinutes = Math.max(1, Math.min(120, Math.floor(input.lockMinutes ?? 15)));
     return this.withImmediateTx(() => {
       const existing = this.db
         .prepare(
-          `SELECT boarding_pin_failed_attempts, boarding_pin_locked_until_iso
+          `SELECT boarding_pin_failed_attempts, boarding_pin_total_failed_attempts, boarding_pin_locked_until_iso
            FROM booking_live_tracking
            WHERE driver_id = ? AND booking_id = ?`,
         )
         .get(input.driverId, input.bookingId) as
         | {
             boarding_pin_failed_attempts: number | null;
+            boarding_pin_total_failed_attempts: number | null;
             boarding_pin_locked_until_iso: string | null;
           }
         | undefined;
@@ -2037,26 +2116,40 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         Number.isFinite(prevLockMs) && prevLockMs > 0 && prevLockMs <= nowMs
           ? 0
           : Number(existing.boarding_pin_failed_attempts ?? 0);
+      const prevTotal = Number(existing.boarding_pin_total_failed_attempts ?? 0);
       const nextCount = prevCount + 1;
-      const shouldLock = nextCount >= maxAttempts;
-      const lockedUntilIso = shouldLock
-        ? new Date(nowMs + lockMinutes * 60_000).toISOString()
-        : undefined;
+      const nextTotal = prevTotal + 1;
+
+      // RT-P2-1: Monotonic lifetime cap (15 total) + exponential lockout backoff (15m -> 60m -> permanent lock)
+      const permanentlyLocked = nextTotal >= maxLifetime;
+      const shouldLock = permanentlyLocked || nextCount >= maxAttempts;
+      let lockedUntilIso: string | undefined;
+      if (permanentlyLocked) {
+        lockedUntilIso = "9999-12-31T23:59:59.999Z";
+      } else if (shouldLock) {
+        const lockoutTier = Math.max(1, Math.floor(nextTotal / maxAttempts));
+        const backoffMinutes = lockoutTier >= 2 ? Math.min(240, baseLockMinutes * 4) : baseLockMinutes;
+        lockedUntilIso = new Date(nowMs + backoffMinutes * 60_000).toISOString();
+      }
 
       this.db
         .prepare(
           `UPDATE booking_live_tracking
            SET boarding_pin_failed_attempts = ?,
+               boarding_pin_total_failed_attempts = ?,
                boarding_pin_locked_until_iso = ?,
                updated_at_iso = ?
            WHERE driver_id = ? AND booking_id = ?`,
         )
-        .run(nextCount, lockedUntilIso ?? null, now, input.driverId, input.bookingId);
+        .run(nextCount, nextTotal, lockedUntilIso ?? null, now, input.driverId, input.bookingId);
 
       return {
         failedAttempts: nextCount,
+        totalFailedAttempts: nextTotal,
         lockedUntilIso,
         locked: shouldLock,
+        permanentlyLocked,
+        justTriggeredLockout: shouldLock,
       };
     });
   }

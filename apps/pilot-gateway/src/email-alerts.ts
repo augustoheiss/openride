@@ -9,6 +9,7 @@ import {
   type OpenRideInDriverRadius,
 } from "./dispatch-matcher.js";
 import type { OpenRidePoint, OpenRideRequestPublic } from "./open-ride-board.js";
+import { sanitizeExternalAlertField } from "./gateway-helpers.js";
 
 export type EmailProviderName = "resend" | "brevo" | "smtp" | "disabled";
 export type EmailPriorityLevel = "critical" | "transactional" | "broadcast";
@@ -244,10 +245,15 @@ export function formatOpenRideAlertEmail(
   const distTxt = `${request.estimatedDistanceKm.toFixed(1).replace(".", ",")} km (${request.estimatedDurationMin} min)`;
 
   const isDirectOnly = request.visibility === "direct_only";
+  const safePickup = sanitizeExternalAlertField(request.pickup.zoneLabel, 120) || "Embarque";
+  const safeDropoff = sanitizeExternalAlertField(request.dropoff.zoneLabel, 120) || "Destino";
+  const safePrefModel = request.preferredVehicleModel
+    ? sanitizeExternalAlertField(request.preferredVehicleModel, 60)
+    : "";
   const subject = stripCrlf(
     isDirectOnly
-      ? `⭐ Proposta Direta Exclusiva (${priceRange}) — ${request.pickup.zoneLabel}`
-      : `🚗 Nova viagem avulsa (${priceRange}) — ${request.pickup.zoneLabel}`,
+      ? `⭐ Proposta Direta Exclusiva (${priceRange}) — ${safePickup}`
+      : `🚗 Nova viagem avulsa (${priceRange}) — ${safePickup}`,
   );
 
   const text = [
@@ -255,8 +261,9 @@ export function formatOpenRideAlertEmail(
       ? "⭐ Proposta Direta Exclusiva pelo seu link permanente OpenRide (0% taxa)"
       : "Nova viagem avulsa no OpenRide (0% taxa)",
     `Distância até o embarque: ${anchorLine}`,
-    `Origem: ${request.pickup.zoneLabel}`,
-    `Destino: ${request.dropoff.zoneLabel}`,
+    `Origem: ${safePickup}`,
+    `Destino: ${safeDropoff}`,
+    ...(safePrefModel ? [`Preferência de veículo: ${safePrefModel}`] : []),
     `Trajeto estimado: ~${distTxt}`,
     `Faixa do passageiro: ${priceRange} (100% seu)`,
     `Horário: ${when} (Brasília)`,
@@ -269,8 +276,13 @@ export function formatOpenRideAlertEmail(
   const bodyHtml = [
     '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;margin-bottom:14px;">',
     `<tr><td style="padding:6px 0;color:#94a3b8;width:38%;">Distância até embarque</td><td style="padding:6px 0;color:#f8fafc;font-weight:600;">${escapeHtml(anchorLine)}</td></tr>`,
-    `<tr><td style="padding:6px 0;color:#94a3b8;">Origem</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(request.pickup.zoneLabel)}</td></tr>`,
-    `<tr><td style="padding:6px 0;color:#94a3b8;">Destino</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(request.dropoff.zoneLabel)}</td></tr>`,
+    `<tr><td style="padding:6px 0;color:#94a3b8;">Origem</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(safePickup)}</td></tr>`,
+    `<tr><td style="padding:6px 0;color:#94a3b8;">Destino</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(safeDropoff)}</td></tr>`,
+    ...(safePrefModel
+      ? [
+          `<tr><td style="padding:6px 0;color:#94a3b8;">Preferência de veículo</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(safePrefModel)}</td></tr>`,
+        ]
+      : []),
     `<tr><td style="padding:6px 0;color:#94a3b8;">Trajeto estimado</td><td style="padding:6px 0;color:#f8fafc;">~${escapeHtml(distTxt)}</td></tr>`,
     `<tr><td style="padding:6px 0;color:#94a3b8;">Faixa do passageiro</td><td style="padding:6px 0;color:#34d399;font-weight:700;">${escapeHtml(priceRange)} (100% seu)</td></tr>`,
     `<tr><td style="padding:6px 0;color:#94a3b8;">Horário</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(when)} (Brasília)</td></tr>`,
@@ -347,8 +359,10 @@ export function formatOpenRidesDigestEmail(
       ? '<span style="display:inline-block;padding:2px 8px;border-radius:999px;background:#065f46;color:#a7f3d0;font-size:11px;font-weight:700;margin-right:6px;">NOVA</span>'
       : "";
 
+    const safeReqPickup = sanitizeExternalAlertField(req.pickup.zoneLabel, 120) || "Embarque";
+    const safeReqDropoff = sanitizeExternalAlertField(req.dropoff.zoneLabel, 120) || "Destino";
     textLines.push(
-      `${idx + 1}. ${newLabelText}${req.pickup.zoneLabel} -> ${req.dropoff.zoneLabel}`,
+      `${idx + 1}. ${newLabelText}${safeReqPickup} -> ${safeReqDropoff}`,
       `   Distância até embarque: ${anchorLine}`,
       `   Trajeto: ~${distTxt} | Faixa: ${priceRange} (100% seu) | Horário: ${when} (Brasília)`,
       `   Ver e aceitar: ${claimUrl}`,
@@ -357,7 +371,7 @@ export function formatOpenRidesDigestEmail(
 
     cardBlocks.push(
       '<div style="padding:12px 14px;border:1px solid #243554;border-radius:10px;background:#0f172a;margin-bottom:12px;">',
-      `<div style="font-size:14px;font-weight:700;color:#f8fafc;margin-bottom:6px;">${newBadgeHtml}${idx + 1}. ${escapeHtml(req.pickup.zoneLabel)} → ${escapeHtml(req.dropoff.zoneLabel)}</div>`,
+      `<div style="font-size:14px;font-weight:700;color:#f8fafc;margin-bottom:6px;">${newBadgeHtml}${idx + 1}. ${escapeHtml(safeReqPickup)} → ${escapeHtml(safeReqDropoff)}</div>`,
       `<div style="font-size:13px;color:#cbd5e1;margin-bottom:4px;">📍 ${escapeHtml(anchorLine)} · ~${escapeHtml(distTxt)}</div>`,
       `<div style="font-size:13px;color:#34d399;font-weight:700;margin-bottom:4px;">💰 ${escapeHtml(priceRange)} (100% seu)</div>`,
       `<div style="font-size:12px;color:#94a3b8;margin-bottom:10px;">🕒 ${escapeHtml(when)} (Brasília)</div>`,
@@ -431,19 +445,22 @@ export function formatBookingConfirmedDriverEmail(input: {
     minute: "2-digit",
   });
 
+  const safePickupZone = sanitizeExternalAlertField(input.pickup.zoneLabel, 120) || "Embarque";
+  const safeDropoffZone = sanitizeExternalAlertField(input.dropoff.zoneLabel, 120) || "Destino";
+  const safePaxName = sanitizeExternalAlertField(input.passengerName, 80) || "Passageiro";
   const textLines = [
     header,
     `Reserva: ${input.bookingId}`,
-    `Passageiro: ${input.passengerName}`,
+    `Passageiro: ${safePaxName}`,
     `Horário: ${when} (Brasília)`,
   ];
   if (input.passengerContact) {
-    textLines.push(`Contato do passageiro: ${input.passengerContact}`);
+    textLines.push(`Contato do passageiro: ${sanitizeExternalAlertField(input.passengerContact, 60)}`);
   }
   textLines.push(
     `Valor fechado: ${fareTxt} (100% seu)`,
-    `Embarque: ${input.pickup.zoneLabel} (${pickupCoords})`,
-    `Destino: ${input.dropoff.zoneLabel}`,
+    `Embarque: ${safePickupZone} (${pickupCoords})`,
+    `Destino: ${safeDropoffZone}`,
     "",
     "1. Ir até o embarque / GPS do cliente (Google Maps):",
     links.pickupNavigationUrl,
@@ -455,18 +472,18 @@ export function formatBookingConfirmedDriverEmail(input: {
   );
 
   const contactRow = input.passengerContact
-    ? `<tr><td style="padding:6px 0;color:#94a3b8;">Contato</td><td style="padding:6px 0;color:#f8fafc;font-weight:700;">${escapeHtml(input.passengerContact)}</td></tr>`
+    ? `<tr><td style="padding:6px 0;color:#94a3b8;">Contato</td><td style="padding:6px 0;color:#f8fafc;font-weight:700;">${escapeHtml(sanitizeExternalAlertField(input.passengerContact, 60))}</td></tr>`
     : "";
 
   const bodyHtml = [
     '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;margin-bottom:14px;">',
     `<tr><td style="padding:6px 0;color:#94a3b8;width:36%;">Reserva</td><td style="padding:6px 0;color:#f8fafc;font-weight:600;">${escapeHtml(input.bookingId)}</td></tr>`,
-    `<tr><td style="padding:6px 0;color:#94a3b8;">Passageiro</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(input.passengerName)}</td></tr>`,
+    `<tr><td style="padding:6px 0;color:#94a3b8;">Passageiro</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(safePaxName)}</td></tr>`,
     `<tr><td style="padding:6px 0;color:#94a3b8;">Horário</td><td style="padding:6px 0;color:#f8fafc;font-weight:600;">${escapeHtml(when)} (Brasília)</td></tr>`,
     contactRow,
     `<tr><td style="padding:6px 0;color:#94a3b8;">Valor fechado</td><td style="padding:6px 0;color:#34d399;font-weight:700;">${escapeHtml(fareTxt)} (100% seu)</td></tr>`,
-    `<tr><td style="padding:6px 0;color:#94a3b8;">Embarque</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(input.pickup.zoneLabel)} (${escapeHtml(pickupCoords)})</td></tr>`,
-    `<tr><td style="padding:6px 0;color:#94a3b8;">Destino</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(input.dropoff.zoneLabel)}</td></tr>`,
+    `<tr><td style="padding:6px 0;color:#94a3b8;">Embarque</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(safePickupZone)} (${escapeHtml(pickupCoords)})</td></tr>`,
+    `<tr><td style="padding:6px 0;color:#94a3b8;">Destino</td><td style="padding:6px 0;color:#f8fafc;">${escapeHtml(safeDropoffZone)}</td></tr>`,
     "</table>",
     '<div style="display:flex;flex-direction:column;gap:10px;margin-top:16px;">',
     `<a href="${escapeHtml(links.pickupNavigationUrl)}" style="display:block;text-align:center;padding:11px 16px;border-radius:8px;background:#1e3a8a;color:#e0e7ff;font-weight:700;text-decoration:none;margin-bottom:8px;">📍 1. Ir até Embarque / GPS (Maps)</a>`,

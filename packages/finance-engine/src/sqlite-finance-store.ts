@@ -915,6 +915,21 @@ export class SqliteDriverFinanceStore {
     return Number(res.changes) > 0;
   }
 
+  /** RT-P2-5: Revokes all active finance API keys (`orfk_...`) for a driver on password reset/change. */
+  revokeAllFinanceApiKeys(
+    driverId: string,
+    nowIso: string = new Date().toISOString(),
+  ): number {
+    const res = this.db
+      .prepare(
+        `UPDATE driver_finance_api_keys
+         SET revoked_at_iso = ?
+         WHERE driver_id = ? AND revoked_at_iso IS NULL`,
+      )
+      .run(nowIso, driverId);
+    return Number(res.changes ?? 0);
+  }
+
   verifyFinanceApiKey(
     rawKey: string,
     nowIso: string = new Date().toISOString(),

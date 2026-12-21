@@ -81,6 +81,7 @@ export interface DriverVehicleInfo {
 export interface DriverProfilePrivacy {
   publicProfileDiscreet: boolean;
   showAvatarPublicly: boolean;
+  showLiveOnPublicMap: boolean;
 }
 
 export type TwoFactorMethod = "none" | "totp" | "email";
@@ -881,6 +882,11 @@ export class DriverAuthService {
           `ALTER TABLE driver_accounts ADD COLUMN show_avatar_publicly INTEGER NOT NULL DEFAULT 0;`,
         );
       }
+      if (!accountColNames.has("show_live_on_public_map")) {
+        this.db.exec(
+          `ALTER TABLE driver_accounts ADD COLUMN show_live_on_public_map INTEGER NOT NULL DEFAULT 1;`,
+        );
+      }
       if (!accountColNames.has("google_sub")) {
         this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN google_sub TEXT;`);
       }
@@ -1190,15 +1196,20 @@ export class DriverAuthService {
   getDriverProfilePrivacy(driverId: string): DriverProfilePrivacy {
     const row = this.db
       .prepare(
-        `SELECT public_profile_discreet, show_avatar_publicly
+        `SELECT public_profile_discreet, show_avatar_publicly, show_live_on_public_map
          FROM driver_accounts WHERE driver_id = ?`,
       )
       .get(driverId) as
-      | { public_profile_discreet: number | null; show_avatar_publicly: number | null }
+      | {
+          public_profile_discreet: number | null;
+          show_avatar_publicly: number | null;
+          show_live_on_public_map: number | null;
+        }
       | undefined;
     return {
       publicProfileDiscreet: row ? Number(row.public_profile_discreet ?? 1) === 1 : true,
       showAvatarPublicly: row ? Number(row.show_avatar_publicly ?? 0) === 1 : false,
+      showLiveOnPublicMap: row ? Number(row.show_live_on_public_map ?? 1) === 1 : true,
     };
   }
 
@@ -1209,14 +1220,19 @@ export class DriverAuthService {
     const existing = this.getDriverProfilePrivacy(driverId);
     const nextDiscreet = input.publicProfileDiscreet ?? existing.publicProfileDiscreet;
     const nextShowAvatar = input.showAvatarPublicly ?? existing.showAvatarPublicly;
+    const nextShowLiveMap = input.showLiveOnPublicMap ?? existing.showLiveOnPublicMap;
     this.db
       .prepare(
         `UPDATE driver_accounts
-         SET public_profile_discreet = ?, show_avatar_publicly = ?
+         SET public_profile_discreet = ?, show_avatar_publicly = ?, show_live_on_public_map = ?
          WHERE driver_id = ?`,
       )
-      .run(nextDiscreet ? 1 : 0, nextShowAvatar ? 1 : 0, driverId);
-    return { publicProfileDiscreet: nextDiscreet, showAvatarPublicly: nextShowAvatar };
+      .run(nextDiscreet ? 1 : 0, nextShowAvatar ? 1 : 0, nextShowLiveMap ? 1 : 0, driverId);
+    return {
+      publicProfileDiscreet: nextDiscreet,
+      showAvatarPublicly: nextShowAvatar,
+      showLiveOnPublicMap: nextShowLiveMap,
+    };
   }
 
   findAccountByEmail(email: string): { driverId: string; email: string; displayName: string } | undefined {
@@ -1236,6 +1252,8 @@ export class DriverAuthService {
     if (revokeAllSessions) {
       this.db.prepare(`DELETE FROM driver_sessions WHERE driver_id = ?`).run(driverId);
       this.db.prepare(`DELETE FROM driver_trusted_devices WHERE driver_id = ?`).run(driverId);
+      // RT-P2-5: Also invalidate pending 2FA challenges on password change/reset
+      this.db.prepare(`DELETE FROM driver_twofa_challenges WHERE driver_id = ?`).run(driverId);
     }
   }
 
@@ -2859,7 +2877,73 @@ export class DriverAuthService {
     return Boolean(row);
   }
 
+  hasDriverGoogleLinked(driverId: string): boolean {
+    const row = this.db
+      .prepare(`SELECT google_sub FROM driver_accounts WHERE driver_id = ?`)
+      .get(driverId) as { google_sub: string | null } | undefined;
+    return Boolean(row?.google_sub);
+  }
+
+  /** RT-P2-5: Verifies a fresh TOTP code for step-up operations (e.g. Google account link/unlink) with RFC 6238 anti-replay. */
+  verifyDriverTotpStepUp(
+    driverId: string,
+    rawCode: string,
+    nowMs: number = Date.now(),
+  ): { ok: true } | { ok: false; error: string } {
+    const cleanCode = rawCode.replace(/\s+/g, "").trim();
+    if (!cleanCode) {
+      return { ok: false, error: "Informe o código TOTP de 6 dígitos do seu autenticador." };
+    }
+    const acc = this.db
+      .prepare(
+        `SELECT twofa_method, twofa_secret_enc, twofa_last_totp_step
+         FROM driver_accounts WHERE driver_id = ?`,
+      )
+      .get(driverId) as
+      | {
+          twofa_method: string | null;
+          twofa_secret_enc: string | null;
+          twofa_last_totp_step: number | null;
+        }
+      | undefined;
+    if (!acc || acc.twofa_method !== "totp" || !acc.twofa_secret_enc) {
+      return { ok: true };
+    }
+    const secret = this.decodeStoredPixKey(acc.twofa_secret_enc);
+    if (!secret) {
+      return { ok: false, error: "Falha ao validar segredo 2FA da conta." };
+    }
+    const check = verifyTotpCodeWithStep(secret, cleanCode, nowMs);
+    if (!check.valid) {
+      return { ok: false, error: "Código 2FA (TOTP) inválido." };
+    }
+    if (typeof acc.twofa_last_totp_step === "number" && check.matchedStep <= acc.twofa_last_totp_step) {
+      return { ok: false, error: "Este código 2FA já foi utilizado. Aguarde o próximo código." };
+    }
+    const upd = this.db
+      .prepare(
+        `UPDATE driver_accounts
+         SET twofa_last_totp_step = ?
+         WHERE driver_id = ? AND (twofa_last_totp_step IS NULL OR twofa_last_totp_step < ?)`,
+      )
+      .run(check.matchedStep, driverId, check.matchedStep);
+    if (Number(upd.changes ?? 0) !== 1) {
+      return { ok: false, error: "Este código 2FA já foi utilizado. Aguarde o próximo código." };
+    }
+    return { ok: true };
+  }
+
   linkDriverGoogleSub(driverId: string, sub: string): { ok: true } | { ok: false; error: string } {
+    const current = this.db
+      .prepare(`SELECT google_sub FROM driver_accounts WHERE driver_id = ?`)
+      .get(driverId) as { google_sub: string | null } | undefined;
+    // RT-P2-5: Never silently overwrite an existing linked Google account
+    if (current?.google_sub && current.google_sub !== sub) {
+      return {
+        ok: false,
+        error: "Já existe uma conta Google vinculada. Desvincule a conta atual antes de vincular outra.",
+      };
+    }
     const conflict = this.db
       .prepare(`SELECT driver_id FROM driver_accounts WHERE google_sub = ? AND driver_id != ?`)
       .get(sub, driverId) as { driver_id: string } | undefined;
@@ -2870,6 +2954,13 @@ export class DriverAuthService {
       .prepare(`UPDATE driver_accounts SET google_sub = ? WHERE driver_id = ?`)
       .run(sub, driverId);
     return { ok: true };
+  }
+
+  unlinkDriverGoogleSub(driverId: string): { ok: true; unlinked: boolean } {
+    const res = this.db
+      .prepare(`UPDATE driver_accounts SET google_sub = NULL WHERE driver_id = ? AND google_sub IS NOT NULL`)
+      .run(driverId);
+    return { ok: true, unlinked: Number(res.changes ?? 0) > 0 };
   }
 
   // ------------------------------------------------------------------

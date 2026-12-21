@@ -32,10 +32,12 @@ import { buildRideNavigationLinks } from "../dispatch-matcher.js";
 import { RideChatService } from "../ride-chat.js";
 import { formatNewRecommendationAdminEmail } from "../email-alerts.js";
 import {
+  SHARE_TRACKING_POST_TERMINAL_TTL_MS,
   getClientIp,
   registerManagedSseClient,
   safeWriteSse,
   timingSafeEqualString,
+  verifyAvatarScopedToken,
 } from "../gateway-helpers.js";
 import {
   decryptBookingSecret,
@@ -80,6 +82,7 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
     liveNotifications,
     mode,
     multiplexer,
+    networkSecret,
     notifyDriverBooking,
     nowFn,
     nudgeRateLimiter,
@@ -252,15 +255,15 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
       if (acc) {
         const verification = auth.getVerificationRecord(driverId);
         const isSuspended = verification?.status === "SUSPENDED";
+        // RT-P2-11: Omit city and generalize suspended reason (never disclose documentary/disciplinary status publicly)
         return res.json({
           status: isSuspended ? "suspended" : "pending_verification",
           driverId: acc.driverId,
           publicSlug,
           displayName: acc.displayName,
-          city: acc.city,
           message: isSuspended
-            ? "Este motorista está temporariamente suspenso (CNH em renovação). Você pode publicar sua viagem para outros motoristas verificados da região."
-            : "O link deste motorista ainda está em verificação CNH + EAR. Assim que aprovado, o agendamento direto será liberado automaticamente neste mesmo link permanente.",
+            ? "Este link está temporariamente indisponível para agendamento direto. Você pode publicar sua viagem para outros motoristas verificados da região."
+            : "O link deste motorista ainda está em verificação. Assim que liberado, o agendamento direto funcionará automaticamente neste mesmo link permanente.",
         });
       }
 
@@ -296,11 +299,33 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
       let hasValidBookingAccess =
         Boolean(qBookingId && qToken) && verifyPassengerBookingToken(driverId, qBookingId, qToken);
       if (!hasValidBookingAccess && qBookingId && qAt) {
-        const srv = drivers.get(driverId);
-        const settlement = srv?.ledger.getBookingSettlement(driverId, qBookingId);
-        if (settlement?.cancelTokenHash) {
-          const expectedAt = buildAvatarScopedToken(driverId, qBookingId, settlement.cancelTokenHash);
-          hasValidBookingAccess = timingSafeEqualString(qAt, expectedAt);
+        const ledger = drivers.get(driverId)?.ledger ?? multiplexer.sharedLedger;
+        const settlement = ledger.getBookingSettlement(driverId, qBookingId);
+        const tracking = ledger.getBookingTracking(driverId, qBookingId);
+        const nowMs = nowFn().getTime();
+        // RT-P2-3: Enforce signed TTL on `?at=` AND deny discreet-driver avatar >30m after terminal ride without SOS
+        const isTerminal =
+          tracking?.liveStatus === "COMPLETED" ||
+          tracking?.liveStatus === "CANCELLED" ||
+          settlement?.rideStatus === "COMPLETED" ||
+          settlement?.rideStatus === "CANCELLED";
+        const endedAt =
+          settlement?.completedAtIso ?? settlement?.cancelledAtIso ?? tracking?.updatedAtIso;
+        const endedMs = endedAt ? Date.parse(endedAt) : Number.NaN;
+        const rideShareExpired =
+          isTerminal &&
+          !tracking?.sosTriggeredAtIso &&
+          Number.isFinite(endedMs) &&
+          nowMs - endedMs > SHARE_TRACKING_POST_TERMINAL_TTL_MS;
+        if (settlement?.cancelTokenHash && !rideShareExpired) {
+          hasValidBookingAccess = verifyAvatarScopedToken(
+            qAt,
+            networkSecret,
+            driverId,
+            qBookingId,
+            settlement.cancelTokenHash,
+            nowMs,
+          );
         }
       }
 

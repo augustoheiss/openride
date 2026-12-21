@@ -970,6 +970,16 @@ describe("Wave 14 — Auditoria Pré-Lançamento Completa (Segurança, Escala, B
       { redirect: "manual" },
     );
     expect(verifyClick.status).toBe(302);
+    // Wave 27 (RT-P2-4): GET verify-email never mutates or sets session cookie; confirms via CSRF-protected POST
+    expect(verifyClick.headers.get("set-cookie")).toBeNull();
+    expect(verifyClick.headers.get("location")).toContain("/book?verifyEmailToken=");
+
+    const verifyPost = await fetch(`${gw.url}/api/passenger/auth/verify-email`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: latestVerifyToken }),
+    });
+    expect(verifyPost.status).toBe(200);
 
     // Forgot password -> sends ?paxResetToken= email
     const forgotRes = await fetch(`${gw.url}/api/passenger/auth/forgot-password`, {

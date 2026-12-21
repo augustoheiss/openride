@@ -213,6 +213,9 @@ export interface GatewayRouteContext {
   loginRateLimiter: SlidingWindowRateLimiter;
   loginIpRateLimiter: SlidingWindowRateLimiter;
   reviewerRateLimiter: SlidingWindowRateLimiter;
+  adminGlobalRateLimiter: SlidingWindowRateLimiter;
+  emailLoginRateLimiter: SlidingWindowRateLimiter;
+  emailResetRateLimiter: SlidingWindowRateLimiter;
   registerRateLimiter: SlidingWindowRateLimiter;
   openRequestRateLimiter: SlidingWindowRateLimiter;
   telemetryPingRateLimiter: SlidingWindowRateLimiter;

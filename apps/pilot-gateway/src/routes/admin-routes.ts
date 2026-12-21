@@ -19,6 +19,7 @@ import { type GatewayRouteContext } from "./gateway-context.js";
 export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
   const router = express.Router();
   const {
+    adminGlobalRateLimiter,
     agentIdentities,
     auth,
     bootAndRegisterDriver,
@@ -45,24 +46,36 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
 
   router.post("/api/admin/auth/login", (req, res) => {
       const ipKey = `rev:${getClientIp(req)}`;
+      const globalKey = "rev:global";
       const rateCheck = reviewerRateLimiter.check(ipKey);
-      if (!rateCheck.allowed) {
-        res.setHeader("Retry-After", String(rateCheck.retryAfterSeconds));
+      const globalCheck = adminGlobalRateLimiter.check(globalKey);
+      if (!rateCheck.allowed || !globalCheck.allowed) {
+        const waitSec = Math.max(
+          rateCheck.allowed ? 0 : rateCheck.retryAfterSeconds,
+          globalCheck.allowed ? 0 : globalCheck.retryAfterSeconds,
+        );
+        res.setHeader("Retry-After", String(waitSec));
         return res.status(429).json({
-          error: `Muitas tentativas inválidas de revisor. Aguarde ${Math.ceil(rateCheck.retryAfterSeconds / 60)} min.`,
+          error: `Muitas tentativas inválidas de revisor. Aguarde ${Math.ceil(waitSec / 60)} min.`,
         });
       }
 
       const password = String(req.body?.password ?? "");
       if (!password || !timingSafeEqualString(password, reviewerPassword)) {
         const afterFail = reviewerRateLimiter.recordFailure(ipKey);
-        if (!afterFail.allowed) {
-          res.setHeader("Retry-After", String(afterFail.retryAfterSeconds));
+        const afterGlobal = adminGlobalRateLimiter.recordFailure(globalKey);
+        if (!afterFail.allowed || !afterGlobal.allowed) {
+          const waitSec = Math.max(
+            afterFail.allowed ? 0 : afterFail.retryAfterSeconds,
+            afterGlobal.allowed ? 0 : afterGlobal.retryAfterSeconds,
+          );
+          res.setHeader("Retry-After", String(waitSec));
         }
         return res.status(401).json({ error: "Senha de revisor inválida." });
       }
 
       reviewerRateLimiter.reset(ipKey);
+      adminGlobalRateLimiter.reset(globalKey);
       const session = auth.createReviewerSession(8 * 3600);
       const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
       res.setHeader(

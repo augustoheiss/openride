@@ -43,6 +43,11 @@ export interface WalletRouterDeps {
   setCloudSyncEnabled: (driverId: string, enabled: boolean) => void;
   /** RT-P1-1: Restrict A2A JWT issuance to active/approved drivers when KYC is required */
   isDriverActiveForA2a?: (driverId: string) => boolean;
+  /** RT-P2-8: O(1) indexed lookup on shared SqliteDriverFinanceStore avoiding O(N) disk reads */
+  verifySharedFinanceApiKey?: (
+    rawKey: string,
+    nowIso?: string,
+  ) => { driverId: string; keyId: string; scopes: string[] } | null;
   peerAuth: PeerAuthPort;
   apiKeyRateLimiter?: SlidingWindowRateLimiter;
   getClientIp?: (req: express.Request) => string;
@@ -159,6 +164,42 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
     }
 
     const nowIso = new Date(getNowMs()).toISOString();
+    // RT-P2-8: O(1) indexed SQLite lookup by key_hash before loading a single driver's policy context
+    if (deps.verifySharedFinanceApiKey) {
+      const verified = deps.verifySharedFinanceApiKey(rawKey, nowIso);
+      if (verified) {
+        apiKeyLimiter.reset(rateKey);
+        if (!deps.isCloudSyncEnabled(verified.driverId)) {
+          return {
+            status: 403,
+            code: "CLOUD_FINANCE_OPT_IN_REQUIRED",
+            error:
+              "O motorista desativou o Cofre Remoto (Modo Local-First ativo). Dados financeiros não estão disponíveis via servidor.",
+          };
+        }
+        const allowed =
+          verified.scopes.includes(requiredScope) ||
+          verified.scopes.includes("openride:finance:*") ||
+          (requiredScope === "openride:finance:read" &&
+            verified.scopes.includes("openride:finance:write"));
+        if (!allowed) {
+          return {
+            status: 403,
+            error: `Chave sem permissão para '${requiredScope}'.`,
+          };
+        }
+        const ctx = deps.getDriverFinanceContext(verified.driverId);
+        if (ctx) {
+          return { ctx, scopes: verified.scopes };
+        }
+      }
+      apiKeyLimiter.recordFailure(rateKey);
+      return {
+        status: 401,
+        error: "Chave financeira inválida ou revogada.",
+      };
+    }
+
     for (const ctx of deps.listAllDriverFinanceContexts()) {
       const verified = ctx.financeStore.verifyFinanceApiKey(rawKey, nowIso);
       if (verified && verified.driverId === ctx.driverId) {

@@ -24,12 +24,37 @@ export class DeterministicNegotiationAdapter implements LlmNegotiationPort {
       ctx.policy,
     );
 
+    const effectiveRole =
+      ctx.originalRequest.serviceRole ?? ctx.policy.primaryRole ?? "mobility.passenger.private";
+    const extraWaitSurchargeCents =
+      Math.max(0, ctx.counterOffer.extraWaitMinutes) * ctx.policy.extraWaitPerMinCents;
+    const serviceRoleFloorCents =
+      effectiveRole !== "mobility.passenger.private"
+        ? ctx.currentOffer.fareCents + extraWaitSurchargeCents
+        : 0;
+
+    // RT-P2-7 + Wave 25 invariant: Non-passenger service roles (tow/freight/delivery) never allow
+    // counter-offers below deterministic service-role floor + extraWaitMinutes surcharge.
+    if (
+      effectiveRole !== "mobility.passenger.private" &&
+      ctx.counterOffer.proposedFareCents < serviceRoleFloorCents
+    ) {
+      return {
+        decision: "reject",
+        proposedFareCents: serviceRoleFloorCents,
+        rationale: `Counter-offer of R$ ${centsToBrl(ctx.counterOffer.proposedFareCents).toFixed(2)} falls below service-role floor + extra wait surcharge (R$ ${centsToBrl(serviceRoleFloorCents).toFixed(2)}).`,
+        llmInvoked: false,
+        tokensUsed: 0,
+      };
+    }
+
     const floorCents = Math.max(
       ctx.policy.minFareCents,
+      serviceRoleFloorCents,
       recalculated.operatingCostCents +
         ctx.currentOffer.referralCreditCents +
         Math.ceil(recalculated.totalKm * ctx.policy.minNetPerKmCents) +
-        ctx.counterOffer.extraWaitMinutes * ctx.policy.extraWaitPerMinCents,
+        extraWaitSurchargeCents,
     );
 
     // If passenger's proposed fare satisfies the driver's floor, accept it cleanly
@@ -42,6 +67,7 @@ export class DeterministicNegotiationAdapter implements LlmNegotiationPort {
             dropoffZone: ctx.originalRequest.dropoff.zoneLabel,
             tripKm: ctx.route.tripKm,
             deadheadKm: ctx.route.deadheadKm,
+            extraWaitMinutes: ctx.counterOffer.extraWaitMinutes,
             referralCreditCents: ctx.currentOffer.referralCreditCents,
           },
           ctx.policy,

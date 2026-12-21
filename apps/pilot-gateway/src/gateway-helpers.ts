@@ -284,3 +284,223 @@ export const OpenRideCreateSchema = z.object({
   serviceRole: ServiceRoleSchema.optional(),
   rolePayload: z.record(z.string(), z.unknown()).optional(),
 });
+
+// ---------------------------------------------------------------------------
+// Wave 27 Helpers — Time-Bounded Avatar Token, SSE Expiry Sweep, Step-Up Cookie & Anti-Phishing
+// ---------------------------------------------------------------------------
+
+export const AVATAR_SCOPED_TOKEN_TTL_SECONDS = 4 * 3600;
+export const SHARE_TRACKING_POST_TERMINAL_TTL_MS = 30 * 60_000;
+
+/**
+ * RT-P2-3: Signs a time-bounded `?at=` avatar token (`<expHex>.<hmacBase64Url>`) scoped to
+ * `(driverId, bookingId, cancelTokenHash, exp)` so discreet driver photos never leak forever.
+ */
+export function buildAvatarScopedToken(
+  networkSecret: string,
+  driverId: string,
+  bookingId: string,
+  cancelTokenHash: string,
+  expiresAtEpochSec: number = Math.floor(Date.now() / 1000) + AVATAR_SCOPED_TOKEN_TTL_SECONDS,
+): string {
+  const expHex = Math.max(0, Math.floor(expiresAtEpochSec)).toString(16);
+  const sig = crypto
+    .createHmac("sha256", networkSecret)
+    .update(`avatar:v2:${driverId}:${bookingId}:${cancelTokenHash}:${expHex}`)
+    .digest("base64url");
+  return `${expHex}.${sig}`;
+}
+
+export function verifyAvatarScopedToken(
+  rawAt: string,
+  networkSecret: string,
+  driverId: string,
+  bookingId: string,
+  cancelTokenHash: string,
+  nowMs: number = Date.now(),
+): boolean {
+  const clean = rawAt.trim();
+  const dotIdx = clean.indexOf(".");
+  if (dotIdx <= 0 || dotIdx >= clean.length - 1) return false;
+  const expHex = clean.slice(0, dotIdx);
+  if (!/^[0-9a-f]{1,12}$/i.test(expHex)) return false;
+  const expEpochSec = Number.parseInt(expHex, 16);
+  if (!Number.isFinite(expEpochSec) || expEpochSec <= Math.floor(nowMs / 1000)) {
+    return false;
+  }
+  const expected = buildAvatarScopedToken(
+    networkSecret,
+    driverId,
+    bookingId,
+    cancelTokenHash,
+    expEpochSec,
+  );
+  return timingSafeEqualString(clean, expected);
+}
+
+/**
+ * RT-P2-3: Actively closes open `/api/public/track/:shareToken/stream` SSE sockets
+ * once a booking has been terminal (COMPLETED/CANCELLED without SOS) for > 30 minutes.
+ */
+export function sweepExpiredShareTrackingStreams(input: {
+  shareTrackingClients: Map<string, Set<express.Response>>;
+  getBookingSettlement: (
+    driverId: string,
+    bookingId: string,
+  ) => { rideStatus: string; completedAtIso?: string; cancelledAtIso?: string } | undefined;
+  getBookingTracking: (
+    driverId: string,
+    bookingId: string,
+  ) => { liveStatus: string; sosTriggeredAtIso?: string; updatedAtIso: string } | undefined;
+  nowMs: number;
+  ttlAfterTerminalMs?: number;
+}): number {
+  const ttlMs = input.ttlAfterTerminalMs ?? SHARE_TRACKING_POST_TERMINAL_TTL_MS;
+  let closedStreams = 0;
+  for (const [key, clients] of [...input.shareTrackingClients.entries()]) {
+    const sep = key.indexOf(":");
+    if (sep <= 0) continue;
+    const driverId = key.slice(0, sep);
+    const bookingId = key.slice(sep + 1);
+    const tracking = input.getBookingTracking(driverId, bookingId);
+    const settlement = input.getBookingSettlement(driverId, bookingId);
+    const isTerminal =
+      !tracking ||
+      tracking.liveStatus === "COMPLETED" ||
+      tracking.liveStatus === "CANCELLED" ||
+      settlement?.rideStatus === "COMPLETED" ||
+      settlement?.rideStatus === "CANCELLED";
+    if (!isTerminal || tracking?.sosTriggeredAtIso) continue;
+    const endedAt =
+      settlement?.completedAtIso ?? settlement?.cancelledAtIso ?? tracking?.updatedAtIso;
+    const endedMs = endedAt ? Date.parse(endedAt) : 0;
+    if (!Number.isFinite(endedMs) || input.nowMs - endedMs <= ttlMs) continue;
+
+    const expiredPayload = `data: ${JSON.stringify({
+      eventType: "tracking_expired",
+      code: "TRACKING_LINK_EXPIRED",
+      bookingId,
+    })}\n\n`;
+    for (const res of [...clients]) {
+      safeWriteSse(res, expiredPayload);
+      try {
+        res.end();
+      } catch {
+        // ignore closed socket
+      }
+      clients.delete(res);
+      closedStreams += 1;
+    }
+    if (clients.size === 0) {
+      input.shareTrackingClients.delete(key);
+    }
+  }
+  return closedStreams;
+}
+
+export const GOOGLE_LINK_INTENT_COOKIE_NAME = "openride_google_link_intent";
+export const GOOGLE_LINK_INTENT_TTL_SECONDS = 300;
+
+export function signGoogleLinkIntentToken(
+  driverId: string,
+  networkSecret: string,
+  nowMs: number = Date.now(),
+  ttlSeconds: number = GOOGLE_LINK_INTENT_TTL_SECONDS,
+): string {
+  const payload = JSON.stringify({
+    driverId,
+    exp: nowMs + ttlSeconds * 1000,
+    nonce: crypto.randomBytes(12).toString("hex"),
+  });
+  const encoded = Buffer.from(payload, "utf-8").toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", networkSecret)
+    .update(`google-link-intent:${encoded}`)
+    .digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+export function verifyGoogleLinkIntentToken(
+  rawToken: string | undefined,
+  expectedDriverId: string,
+  networkSecret: string,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!rawToken) return false;
+  const parts = rawToken.trim().split(".");
+  if (parts.length !== 2) return false;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return false;
+  const expectedSig = crypto
+    .createHmac("sha256", networkSecret)
+    .update(`google-link-intent:${encoded}`)
+    .digest("base64url");
+  if (!timingSafeEqualString(sig, expectedSig)) return false;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf-8")) as {
+      driverId?: string;
+      exp?: number;
+    };
+    return (
+      parsed.driverId === expectedDriverId &&
+      typeof parsed.exp === "number" &&
+      parsed.exp > nowMs
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function buildGoogleLinkIntentCookieHeader(
+  token: string,
+  maxAgeSeconds: number,
+  isHttps: boolean,
+): string {
+  const parts = [
+    `${GOOGLE_LINK_INTENT_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    "Path=/api/auth/google",
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${Math.max(30, Math.floor(maxAgeSeconds))}`,
+  ];
+  if (isHttps) parts.push("Secure");
+  return parts.join("; ");
+}
+
+export function buildClearGoogleLinkIntentCookieHeader(): string {
+  return `${GOOGLE_LINK_INTENT_COOKIE_NAME}=; Path=/api/auth/google; HttpOnly; SameSite=Lax; Max-Age=0`;
+}
+
+/**
+ * RT-P2-9: Sanitizes user-controlled strings (`zoneLabel`, `preferredVehicleModel`)
+ * before interpolating them into official OpenRide WhatsApp and Email alerts.
+ * Strips CR/LF, control & Unicode Bidi override chars, WhatsApp markdown (`*`, `_`, `~`, `` ` ``),
+ * and disarms clickable URLs/domains so attackers cannot inject phishing messages via our sender.
+ */
+export function sanitizeExternalAlertField(raw: unknown, maxLen = 100): string {
+  if (typeof raw !== "string") return "";
+  let s = raw
+    // Remove ASCII control characters & line breaks
+    .replace(/[\x00-\x1f\x7f]/g, " ")
+    // Remove Unicode Bidi overrides, isolates, zero-width chars & BOM
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "")
+    // Disarm explicit URLs & shortlinks
+    .replace(/\b(?:https?:\/\/|ftp:\/\/|www\.)\S+/gi, "[link removido]")
+    .replace(
+      /\b(?:wa\.me|t\.me|bit\.ly|tinyurl\.com|is\.gd|rb\.gy)\/\S+/gi,
+      "[link removido]",
+    )
+    // Disarm bare domain names with common TLDs (e.g. golpe-pix.com.br, evil.xyz/pay)
+    .replace(
+      /\b[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:com|net|org|br|io|xyz|me|ly|gl|co|app|dev|link|site|online|pix|info|click|top)(?:\.[a-z]{2})?(?:\/\S*)?\b/gi,
+      "[link removido]",
+    )
+    // Strip WhatsApp markdown formatting characters
+    .replace(/[*_~`]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (s.length > maxLen) {
+    s = `${s.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+  }
+  return s;
+}

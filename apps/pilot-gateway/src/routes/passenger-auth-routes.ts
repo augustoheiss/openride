@@ -13,6 +13,8 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
     buildBookingTrackingSnapshot,
     carpoolStore,
     emailAlertNotifier,
+    emailLoginRateLimiter,
+    emailResetRateLimiter,
     forgotIpRateLimiter,
     forgotPasswordRateLimiter,
     getPublicBaseUrl,
@@ -110,40 +112,46 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
       });
     });
 
-  const handlePassengerEmailVerify = (
+  const handlePassengerEmailVerifyPost = (
       rawToken: string,
       req: express.Request,
       res: express.Response,
-      redirectOnSuccess: boolean,
     ) => {
       const nowMs = nowFn().getTime();
       const result = auth.verifyPassengerEmailToken(rawToken, nowMs);
       if (!result.ok) {
-        if (redirectOnSuccess && !req.headers.accept?.includes("application/json")) {
-          return res.status(400).send(`Erro na confirmação de e-mail: ${result.error}`);
-        }
         return res.status(400).json({ error: result.error });
       }
-      const session = auth.createPassengerSession(result.passenger.passengerId, true, nowMs);
-      const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
-      res.setHeader(
-        "Set-Cookie",
-        buildPassengerSessionCookieHeader(session.rawToken, session.maxAgeSeconds, isHttps),
+      // RT-P2-4: Never silently overwrite an active session belonging to a DIFFERENT passenger!
+      const existingPax = resolveSessionPassenger(req);
+      const sessionPreserved = Boolean(
+        existingPax && existingPax.passengerId !== result.passenger.passengerId,
       );
-      if (redirectOnSuccess && !req.headers.accept?.includes("application/json")) {
-        return res.redirect(302, "/book?emailVerified=1");
+      if (!sessionPreserved) {
+        const session = auth.createPassengerSession(result.passenger.passengerId, true, nowMs);
+        const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+        res.setHeader(
+          "Set-Cookie",
+          buildPassengerSessionCookieHeader(session.rawToken, session.maxAgeSeconds, isHttps),
+        );
       }
       const rep = getPassengerReputation(result.passenger.passengerId);
       return res.json({
         ok: true,
+        emailVerified: true,
+        sessionPreserved,
         passenger: result.passenger,
         requestedRidesCount: rep.totalRequestedRides,
         googleDriveConnected: rep.googleDriveConnected,
         profileStats: rep,
         anonymousRecommendations: rep.anonymousRecommendations,
+        message: sessionPreserved
+          ? "E-mail confirmado! Outra conta já está conectada neste navegador — saia dela se quiser entrar nesta conta."
+          : "E-mail confirmado com sucesso! Sua conta está ativa.",
       });
     };
 
+  // RT-P2-4: Non-mutating GET redirect only (eliminates Login CSRF & prevents email link scanners from burning tokens!)
   router.get("/api/passenger/auth/verify-email", (req, res) => {
       const rateKey = `paxverify:${getClientIp(req)}`;
       const rate = passengerAuthRateLimiter.check(rateKey);
@@ -153,7 +161,12 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
       }
       passengerAuthRateLimiter.recordFailure(rateKey);
       const token = String(req.query.token ?? "").trim();
-      return handlePassengerEmailVerify(token, req, res, true);
+      if (!token || token.length < 16) {
+        return res.status(400).send("Token de confirmação inválido ou ausente.");
+      }
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Referrer-Policy", "no-referrer");
+      return res.redirect(302, `/book?verifyEmailToken=${encodeURIComponent(token)}`);
     });
 
   router.post("/api/passenger/auth/verify-email", (req, res) => {
@@ -167,11 +180,12 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
       }
       passengerAuthRateLimiter.recordFailure(rateKey);
       const token = String(req.body?.token ?? "").trim();
-      return handlePassengerEmailVerify(token, req, res, false);
+      return handlePassengerEmailVerifyPost(token, req, res);
     });
 
   router.post("/api/passenger/auth/login", (req, res) => {
       const email = String(req.body?.email ?? "");
+      const normEmailLower = email.trim().toLowerCase();
       const password = String(req.body?.password ?? "");
       const rememberMe = req.body?.rememberMe !== false;
       const ip = getClientIp(req);
@@ -183,7 +197,16 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
           error: `Muitas tentativas de login deste endereço. Aguarde ${Math.ceil(ipRate.retryAfterSeconds / 60)} min.`,
         });
       }
-      const rateKey = `paxlogin:${ip}:${email.trim().toLowerCase()}`;
+      // RT-P2-8: IP-independent per-email login bucket against distributed brute-force
+      const emailBucketKey = `paxloginemail:${normEmailLower || "empty"}`;
+      const emailRate = emailLoginRateLimiter.check(emailBucketKey);
+      if (!emailRate.allowed) {
+        res.setHeader("Retry-After", String(emailRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas inválidas para esta conta. Aguarde ${Math.ceil(emailRate.retryAfterSeconds / 60)} min.`,
+        });
+      }
+      const rateKey = `paxlogin:${ip}:${normEmailLower}`;
       const rate = passengerAuthRateLimiter.check(rateKey);
       if (!rate.allowed) {
         res.setHeader("Retry-After", String(rate.retryAfterSeconds));
@@ -195,6 +218,7 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
       if (password.length > 128) {
         passengerAuthRateLimiter.recordFailure(rateKey);
         paxLoginIpRateLimiter.recordFailure(ipKey);
+        emailLoginRateLimiter.recordFailure(emailBucketKey);
         return res.status(401).json({ error: "E-mail ou senha inválidos." });
       }
 
@@ -202,6 +226,7 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
       if (!pax) {
         passengerAuthRateLimiter.recordFailure(rateKey);
         paxLoginIpRateLimiter.recordFailure(ipKey);
+        emailLoginRateLimiter.recordFailure(emailBucketKey);
         return res.status(401).json({ error: "E-mail ou senha inválidos." });
       }
       if (!pax.emailVerified) {
@@ -212,6 +237,7 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
       }
 
       passengerAuthRateLimiter.reset(rateKey);
+      emailLoginRateLimiter.reset(emailBucketKey);
       const session = auth.createPassengerSession(pax.passengerId, rememberMe, nowFn().getTime());
       const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
       res.setHeader(
@@ -251,6 +277,17 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
         });
       }
       forgotPasswordRateLimiter.recordFailure(rateKey);
+      if (normEmail) {
+        const emailBucket = `paxresendemail:${normEmail}`;
+        const emailRate = emailResetRateLimiter.check(emailBucket);
+        if (!emailRate.allowed) {
+          res.setHeader("Retry-After", String(emailRate.retryAfterSeconds));
+          return res.status(429).json({
+            error: `Aguarde ${Math.ceil(emailRate.retryAfterSeconds / 60)} min antes de reenviar o link para este e-mail.`,
+          });
+        }
+        emailResetRateLimiter.recordFailure(emailBucket);
+      }
 
       if (!normEmail) {
         return res.status(400).json({ error: "Informe um e-mail válido." });
@@ -304,6 +341,17 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
         });
       }
       forgotPasswordRateLimiter.recordFailure(rateKey);
+      if (normEmail) {
+        const emailBucket = `paxforgotemail:${normEmail}`;
+        const emailRate = emailResetRateLimiter.check(emailBucket);
+        if (!emailRate.allowed) {
+          res.setHeader("Retry-After", String(emailRate.retryAfterSeconds));
+          return res.status(429).json({
+            error: `Muitas solicitações de redefinição para este e-mail. Aguarde ${Math.ceil(emailRate.retryAfterSeconds / 60)} min.`,
+          });
+        }
+        emailResetRateLimiter.recordFailure(emailBucket);
+      }
 
       if (!normEmail) {
         return res.status(400).json({ error: "Informe um e-mail válido." });
