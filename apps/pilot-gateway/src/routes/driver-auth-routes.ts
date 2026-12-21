@@ -651,7 +651,7 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
       const parts = rawCookie.split(".");
       if (!code || !state || parts.length !== 2) {
         res.setHeader("Set-Cookie", buildClearOAuthStateCookieHeader());
-        return res.status(400).send("Sessão OAuth inválida ou expirada. Tente entrar novamente.");
+        return res.status(400).type("text/plain; charset=utf-8").send("Sessão OAuth inválida ou expirada. Tente entrar novamente.");
       }
 
       const nowMs = nowFn().getTime();
@@ -692,7 +692,7 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
         }
       } catch {
         res.setHeader("Set-Cookie", buildClearOAuthStateCookieHeader());
-        return res.status(400).send("Falha na validação de segurança OAuth (state). Tente novamente.");
+        return res.status(400).type("text/plain; charset=utf-8").send("Falha na validação de segurança OAuth (state). Tente novamente.");
       }
 
       try {
@@ -713,10 +713,12 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
             : "/meu-painel",
         );
         const nowIso = new Date(nowMs).toISOString();
-        const grantedDrive =
-          Boolean(identity.refreshToken) &&
-          (Boolean(identity.grantedScopes?.includes(GOOGLE_DRIVE_FILE_SCOPE)) ||
-            Boolean(parsedState.includeDrive));
+        // P3: Strictly verify that Google actually granted drive.file scope when grantedScopes is returned
+        const driveScopeGranted =
+          identity.grantedScopes !== undefined
+            ? identity.grantedScopes.includes(GOOGLE_DRIVE_FILE_SCOPE)
+            : Boolean(parsedState.includeDrive);
+        const grantedDrive = Boolean(identity.refreshToken) && driveScopeGranted;
 
         if (parsedState.role === "passenger_drive") {
           const paxSession = resolveSessionPassenger(req);
@@ -726,9 +728,9 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
             !parsedState.passengerId ||
             paxSession.passengerId !== parsedState.passengerId
           ) {
-            return res.status(401).send("Sessão de passageiro inválida para conectar Google Drive.");
+            return res.status(401).type("text/plain; charset=utf-8").send("Sessão de passageiro inválida para conectar Google Drive.");
           }
-          if (identity.refreshToken) {
+          if (grantedDrive && identity.refreshToken) {
             auth.setPassengerGoogleDriveTokens(paxSession.passengerId, {
               refreshToken: identity.refreshToken,
               nowIso,
@@ -737,7 +739,7 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
           const sep = safeRedirect.includes("?") ? "&" : "?";
           return res.redirect(
             302,
-            `${safeRedirect}${sep}${identity.refreshToken ? "driveConnected=1" : "driveConnectError=1"}`,
+            `${safeRedirect}${sep}${grantedDrive ? "driveConnected=1" : "driveConnectError=1"}`,
           );
         }
 
@@ -745,9 +747,9 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
           const ownSession = resolveSessionDriver(req);
           res.setHeader("Set-Cookie", buildClearOAuthStateCookieHeader());
           if (!ownSession || !parsedState.driverId || ownSession.driverId !== parsedState.driverId) {
-            return res.status(401).send("Sessão de motorista inválida para conectar Google Drive.");
+            return res.status(401).type("text/plain; charset=utf-8").send("Sessão de motorista inválida para conectar Google Drive.");
           }
-          if (identity.refreshToken) {
+          if (grantedDrive && identity.refreshToken) {
             auth.setDriverGoogleDriveTokens(ownSession.driverId, {
               refreshToken: identity.refreshToken,
               nowIso,
@@ -756,7 +758,7 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
           const sep = safeRedirect.includes("?") ? "&" : "?";
           return res.redirect(
             302,
-            `${safeRedirect}${sep}${identity.refreshToken ? "driveConnected=1" : "driveConnectError=1"}`,
+            `${safeRedirect}${sep}${grantedDrive ? "driveConnected=1" : "driveConnectError=1"}`,
           );
         }
 

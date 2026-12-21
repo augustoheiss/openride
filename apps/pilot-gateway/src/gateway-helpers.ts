@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import type express from "express";
 import { z } from "zod";
 import { ServiceRoleSchema } from "@openride/protocol";
@@ -40,6 +42,13 @@ export function validateRealModeSecrets(cfg: {
   }
   if (isWeakOrPlaceholderSecret(cfg.kycVaultKey, 32)) {
     issues.push("OPENRIDE_KYC_VAULT_KEY (>= 32 chars ou 64 hex, sem placeholder)");
+  }
+  if (
+    cfg.kycVaultKey &&
+    cfg.networkSecret &&
+    cfg.kycVaultKey.trim() === cfg.networkSecret.trim()
+  ) {
+    issues.push("OPENRIDE_KYC_VAULT_KEY não pode ser igual a OPENRIDE_NETWORK_SECRET (separação criptográfica)");
   }
   if (issues.length > 0) {
     throw new Error(
@@ -85,11 +94,49 @@ export function pickEditablePolicyFields(rawBody: unknown): Record<string, unkno
   return picked;
 }
 
+// P3: Fixed-size SHA-256 digest comparison eliminates any length timing oracle
 export function timingSafeEqualString(a: string, b: string): boolean {
-  const bufA = Buffer.from(a, "utf-8");
-  const bufB = Buffer.from(b, "utf-8");
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
+  const hashA = crypto.createHash("sha256").update(a, "utf-8").digest();
+  const hashB = crypto.createHash("sha256").update(b, "utf-8").digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+/**
+ * RT-P1-10: Resolves an isolated vault directory (e.g. OPENRIDE_KYC_VAULT_DIR=/app/vaults/kyc-vault)
+ * and safely migrates any pending legacy `.enc` files on first boot without losing in-flight data.
+ */
+export function resolveIsolatedVaultDir(
+  envDir: string | undefined,
+  legacyDir: string,
+): string {
+  const trimmed = envDir?.trim();
+  if (!trimmed) return legacyDir;
+  const targetDir = path.resolve(trimmed);
+  fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+  const resolvedLegacy = path.resolve(legacyDir);
+  if (targetDir !== resolvedLegacy && fs.existsSync(resolvedLegacy)) {
+    try {
+      const targetFiles = fs.readdirSync(targetDir);
+      if (targetFiles.length === 0) {
+        for (const entry of fs.readdirSync(resolvedLegacy, { withFileTypes: true })) {
+          if (!entry.isFile() || !entry.name.endsWith(".enc")) continue;
+          const src = path.join(resolvedLegacy, entry.name);
+          const dst = path.join(targetDir, entry.name);
+          if (!fs.existsSync(dst)) {
+            fs.copyFileSync(src, dst);
+            try {
+              fs.chmodSync(dst, 0o600);
+            } catch {
+              // Windows best-effort
+            }
+          }
+        }
+      }
+    } catch {
+      // Best-effort non-destructive migration
+    }
+  }
+  return targetDir;
 }
 
 export function getClientIp(req: express.Request): string {

@@ -15,6 +15,7 @@ import {
   evaluateMerchantOrderPolicy,
   evaluatePolicyForRequest,
   evaluateTowTruckPolicy,
+  isRoleEnabled,
   isWithinWorkingHours,
   matchesServiceRoleFilter,
   validateProposedOffer,
@@ -106,6 +107,8 @@ export interface DriverAgentExecutorOptions {
   requirePassengerCancelToken?: boolean;
   /** Optional allowlist of trusted Ed25519 public JWKs for AP2 payment mandates */
   trustedMandatePublicKeys?: ReadonlyArray<Record<string, unknown>>;
+  /** P3: Optional OPENRIDE_ENABLED_ROLES rollout allowlist enforced on direct A2A quotes too */
+  enabledRoles?: ReadonlySet<string> | null;
   /** Private authenticated A2A finance handler (never exposed on public AgentCard) */
   financeActionHandler?: DriverFinanceActionHandler;
   /** Optional gateway hook invoked after A2A confirm_booking to attach boarding PIN & share URL */
@@ -708,12 +711,18 @@ export class DriverAgentExecutor implements AgentExecutor {
     return `${kty}:${crv}:${x}`;
   }
 
-  private isTrustedMandatePublicKey(jwk: Record<string, unknown>): boolean {
+  /**
+   * P3: Resolves the canonical allowlisted JWK (never passing untrusted extra JWK fields from
+   * client payload into `verifyPaymentMandate` when an explicit allowlist is configured).
+   */
+  private resolveTrustedMandatePublicKey(
+    jwk: Record<string, unknown>,
+  ): Record<string, unknown> | null {
     const trusted = this.opts.trustedMandatePublicKeys;
-    if (!trusted || trusted.length === 0) return true;
+    if (!trusted || trusted.length === 0) return jwk;
     const candidate = DriverAgentExecutor.jwkThumbprintKey(jwk);
-    if (!candidate) return false;
-    return trusted.some((k) => DriverAgentExecutor.jwkThumbprintKey(k) === candidate);
+    if (!candidate) return null;
+    return trusted.find((k) => DriverAgentExecutor.jwkThumbprintKey(k) === candidate) ?? null;
   }
 
   private async evaluateLocalQuote(
@@ -758,6 +767,16 @@ export class DriverAgentExecutor implements AgentExecutor {
         ? policy.serviceRoles
         : [policy.primaryRole ?? "mobility.passenger.private"];
     const effectiveRole = request.serviceRole ?? policy.primaryRole ?? "mobility.passenger.private";
+
+    // P3: Enforce OPENRIDE_ENABLED_ROLES rollout gate on direct A2A JSON-RPC quotes as well
+    if (this.opts.enabledRoles && !isRoleEnabled(effectiveRole, this.opts.enabledRoles)) {
+      return {
+        ok: false,
+        busy: false,
+        code: "CAPABILITY_MISMATCH",
+        reason: `O papel '${effectiveRole}' ainda não está habilitado nesta instância (OPENRIDE_ENABLED_ROLES).`,
+      };
+    }
 
     if (request.serviceRole && !matchesServiceRoleFilter(agentRoles, request.serviceRole)) {
       return {
@@ -1391,7 +1410,8 @@ export class DriverAgentExecutor implements AgentExecutor {
         return;
       }
 
-      if (!this.isTrustedMandatePublicKey(cmd.passengerPublicKeyJwk)) {
+      const canonicalTrustedJwk = this.resolveTrustedMandatePublicKey(cmd.passengerPublicKeyJwk);
+      if (!canonicalTrustedJwk) {
         this.publishRejection(ctx, eventBus, {
           kind: "openride.rejection",
           requestId: stored.request.requestId,
@@ -1407,7 +1427,7 @@ export class DriverAgentExecutor implements AgentExecutor {
       try {
         const verified = await verifyPaymentMandate(
           cmd.paymentMandateJws,
-          cmd.passengerPublicKeyJwk,
+          canonicalTrustedJwk,
           {
             quoteId: cmd.quoteId,
             providerDriverId: this.opts.policy.driverId,

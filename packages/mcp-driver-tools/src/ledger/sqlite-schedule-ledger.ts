@@ -2690,6 +2690,35 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
     });
   }
 
+  /**
+   * P3 (LGPD GPS breadcrumb retention): Purges stale route breadcrumbs older than
+   * `guestMaxAgeDays` (default 30d) for anonymous `guest_*` bookings and `defaultMaxAgeDays` (default 90d) overall.
+   */
+  purgeOldRouteBreadcrumbs(
+    nowMs: number = Date.now(),
+    guestMaxAgeDays = 30,
+    defaultMaxAgeDays = 90,
+  ): number {
+    const guestCutoffIso = new Date(nowMs - Math.max(1, guestMaxAgeDays) * 86_400_000).toISOString();
+    const generalCutoffIso = new Date(nowMs - Math.max(1, defaultMaxAgeDays) * 86_400_000).toISOString();
+    return this.withImmediateTx(() => {
+      const r1 = this.db
+        .prepare(
+          `DELETE FROM booking_route_breadcrumbs
+           WHERE (passenger_id IS NULL OR passenger_id LIKE 'guest_%')
+             AND recorded_at_iso < ?`,
+        )
+        .run(guestCutoffIso);
+      const r2 = this.db
+        .prepare(
+          `DELETE FROM booking_route_breadcrumbs
+           WHERE recorded_at_iso < ?`,
+        )
+        .run(generalCutoffIso);
+      return Number(r1.changes ?? 0) + Number(r2.changes ?? 0);
+    });
+  }
+
   close(): void {
     this.db.close();
   }

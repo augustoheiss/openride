@@ -100,6 +100,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
     nowFn,
     nudgeRateLimiter,
     onTrace,
+    openRequestRateLimiter,
     openRideBoard,
     passenger,
     paymentAdapter,
@@ -1015,10 +1016,12 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       // Issue compliant attestations for newly added roles when account is already active/approved
       if (srv && (!requireKyc || isApprovedKyc)) {
         const attestedRoles = agentIdentities.listActiveAttestedRoles(session.driverId, nowMs);
+        // P3: Respect the earliest valid expiration across CNH and CRLV-e when reissuing attestations
+        const candidateExpiries = [verification.cnhExpiresAtIso, verification.crlvExpiresAtIso]
+          .filter((iso): iso is string => Boolean(iso) && Number.isFinite(Date.parse(iso!)) && Date.parse(iso!) > nowMs)
+          .sort((a, b) => Date.parse(a) - Date.parse(b));
         const expiresAtIso =
-          verification.cnhExpiresAtIso && Date.parse(verification.cnhExpiresAtIso) > nowMs
-            ? verification.cnhExpiresAtIso
-            : new Date(nowMs + 365 * 86_400_000).toISOString();
+          candidateExpiries[0] ?? new Date(nowMs + 365 * 86_400_000).toISOString();
         const hasVerifiedCnhFact = Boolean(
           verification.cnhCategory &&
             verification.cnhExpiresAtIso &&
@@ -1318,6 +1321,15 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
 
   router.post("/api/me/peers", requireOwnDriverSession, async (req, res) => {
       const session = (req as express.Request & { driverSession: AuthenticatedDriver }).driverSession;
+      const peerRateKey = `peers:${session.driverId}`;
+      const peerRate = openRequestRateLimiter.check(peerRateKey);
+      if (!peerRate.allowed) {
+        res.setHeader("Retry-After", String(peerRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas alterações de colegas em sequência. Aguarde ${peerRate.retryAfterSeconds}s.`,
+        });
+      }
+      openRequestRateLimiter.recordFailure(peerRateKey);
       const srv = drivers.get(session.driverId);
       if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
 

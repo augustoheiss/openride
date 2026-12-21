@@ -132,6 +132,7 @@ import {
   buildAvatarScopedToken as signAvatarScopedToken,
   computeDynamicEtaKmMin,
   getClientIp,
+  resolveIsolatedVaultDir,
   safeWriteSse,
   sweepExpiredShareTrackingStreams,
   timingSafeEqualString,
@@ -343,10 +344,15 @@ export async function startPilotGateway(
     initialIssuerDisplayName,
   );
   await agentIdentities.ensureIssuerIdentity(deriveIssuerDidFromBaseUrl(initialIssuerBase));
-  const kycVault = new EncryptedKycVault(path.join(dataDir, "kyc-vault"), kycVaultKey);
-  const safetyVault = new SafetyRecordingVault(path.join(dataDir, "safety-vault"), kycVaultKey, {
-    maxTotalBytes: options.safetyVaultMaxTotalBytes,
-  });
+  const kycVault = new EncryptedKycVault(
+    resolveIsolatedVaultDir(process.env.OPENRIDE_KYC_VAULT_DIR, path.join(dataDir, "kyc-vault")),
+    kycVaultKey,
+  );
+  const safetyVault = new SafetyRecordingVault(
+    resolveIsolatedVaultDir(process.env.OPENRIDE_SAFETY_VAULT_DIR, path.join(dataDir, "safety-vault")),
+    kycVaultKey,
+    { maxTotalBytes: options.safetyVaultMaxTotalBytes },
+  );
   const avatarStore = new DriverAvatarStore(path.join(dataDir, "avatars"));
   const rideChat = new RideChatService(path.join(dataDir, "db", "chat.sqlite"));
   const recommendations = new RecommendationService(
@@ -561,6 +567,14 @@ export async function startPilotGateway(
       buildBookingTrackingSnapshot(dId, bId, opts),
   });
 
+  const rawEnabledRoles: string | null | undefined =
+    options.enabledRoles === undefined
+      ? process.env.OPENRIDE_ENABLED_ROLES
+      : options.enabledRoles === null || typeof options.enabledRoles === "string"
+        ? options.enabledRoles
+        : [...options.enabledRoles].join(",");
+  const enabledRoles: ReadonlySet<string> | null = parseEnabledRolesEnv(rawEnabledRoles);
+
   // Wave 3 — Single-router A2A driver multiplexer + shared SQLite ledger (db/drivers-ledger.sqlite)
   const multiplexer = new DriverAgentMultiplexer({
     dataDir,
@@ -571,6 +585,7 @@ export async function startPilotGateway(
     now: nowFn,
     requirePassengerCancelToken: true,
     trustedMandatePublicKeys: [gatewayMandateKeys.publicKeyJwk as Record<string, unknown>],
+    enabledRoles,
     getPeerNetworkSecurity: () => ({
       allowLoopback: mode !== "real",
       allowedOrigins: getLocalDriverOrigins,
@@ -633,14 +648,6 @@ export async function startPilotGateway(
       }
     }
   };
-
-  const rawEnabledRoles: string | null | undefined =
-    options.enabledRoles === undefined
-      ? process.env.OPENRIDE_ENABLED_ROLES
-      : options.enabledRoles === null || typeof options.enabledRoles === "string"
-        ? options.enabledRoles
-        : [...options.enabledRoles].join(",");
-  const enabledRoles: ReadonlySet<string> | null = parseEnabledRolesEnv(rawEnabledRoles);
 
   const getRequiredKycKindsForDriver = (driverId: string): KycDocumentKind[] => {
     const srv = drivers.get(driverId);
@@ -1755,11 +1762,9 @@ export async function startPilotGateway(
     const protectedIds = multiplexer.sharedLedger.listLegalHoldVaultFileIds();
     const purgedIds = safetyVault.purgeExpiredFiles(SAFETY_VAULT_DEFAULT_TTL_MS, nowMs, protectedIds);
     if (purgedIds.length > 0) {
-      multiplexer.sharedLedger.reconcilePurgedSafetyVaultFiles(
-        purgedIds,
-        new Date(nowMs).toISOString(),
-      );
+      multiplexer.sharedLedger.reconcilePurgedSafetyVaultFiles(purgedIds, new Date(nowMs).toISOString());
     }
+    multiplexer.sharedLedger.purgeOldRouteBreadcrumbs(nowMs);
   };
   runSafetyVaultPurgeSync();
   const safetyVaultPurgeTimer = setInterval(() => {
@@ -1831,7 +1836,7 @@ export async function startPilotGateway(
     res.setHeader("X-Frame-Options", "DENY");
     res.setHeader(
       "Content-Security-Policy",
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https://*.tile.openstreetmap.org https://tile.openstreetmap.org; media-src 'self' blob:; connect-src 'self'; font-src 'self' data: https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https://*.tile.openstreetmap.org https://tile.openstreetmap.org; media-src 'self' blob:; connect-src 'self'; font-src 'self' data: https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
     );
     res.setHeader(
       "Permissions-Policy",
@@ -2921,23 +2926,10 @@ if (isDirectEntry) {
   loadLocalDotEnvIfPresent();
   const cliModeArg = process.argv.find((a) => a.startsWith("--mode="))?.slice("--mode=".length);
   const effectiveMode = (cliModeArg ?? process.env.OPENRIDE_MODE)?.toLowerCase() === "real" ? "real" : "demo";
-  const isProdReal = effectiveMode === "real" && process.env.NODE_ENV === "production";
-  if (effectiveMode === "real" && !isProdReal) {
-    try {
-      validateRealModeSecrets({
-        networkSecret: process.env.OPENRIDE_NETWORK_SECRET,
-        pixWebhookSecret: process.env.OPENRIDE_PIX_WEBHOOK_SECRET,
-        reviewerPassword: process.env.OPENRIDE_REVIEWER_PASSWORD,
-        kycVaultKey: process.env.OPENRIDE_KYC_VAULT_KEY ?? process.env.OPENRIDE_NETWORK_SECRET,
-      });
-    } catch (err) {
-      console.warn(
-        `[OpenRide Warning] ${err instanceof Error ? err.message : String(err)} (em NODE_ENV=production o boot será bloqueado).`,
-      );
-    }
-  }
+  const allowInsecureDev = process.argv.includes("--allow-insecure-dev-secrets");
+  const strictRealBoot = effectiveMode === "real" && !allowInsecureDev;
   startPilotGateway({
-    strictProductionSecrets: isProdReal,
+    strictProductionSecrets: strictRealBoot,
     requirePassengerAuth:
       process.env.OPENRIDE_REQUIRE_PASSENGER_AUTH !== undefined
         ? process.env.OPENRIDE_REQUIRE_PASSENGER_AUTH.toLowerCase() === "true"

@@ -195,34 +195,76 @@ function hashSessionToken(rawToken: string): string {
   return crypto.createHash("sha256").update(rawToken).digest("hex");
 }
 
-function deriveTokenKey32(secret: string): Buffer {
+function deriveTokenKey32V1(secret: string): Buffer {
   if (/^[0-9a-f]{64}$/i.test(secret.trim())) {
     return Buffer.from(secret.trim(), "hex");
   }
   return crypto.scryptSync(secret, "openride-pix-token-v1", 32);
 }
 
-const ENC_TOKEN_PREFIX = "enc:v1:";
-
-function encryptSecretToken(plain: string, key: Buffer): string {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
-  const encrypted = Buffer.concat([cipher.update(plain, "utf-8"), cipher.final()]);
-  const authTag = cipher.getAuthTag();
-  return `${ENC_TOKEN_PREFIX}${iv.toString("hex")}:${authTag.toString("hex")}:${encrypted.toString("hex")}`;
+/**
+ * RT-P1-10: Always derives an isolated 32-byte subkey via HKDF-SHA256 even when the master
+ * secret is 64-hex (prevents key reuse across driver-auth, kyc-vault and safety-vault).
+ */
+export function deriveDriverAuthTokenKeyV2(secret: string): Buffer {
+  const trimmed = secret.trim();
+  const ikm = /^[0-9a-f]{64}$/i.test(trimmed)
+    ? Buffer.from(trimmed, "hex")
+    : Buffer.from(secret, "utf-8");
+  return Buffer.from(
+    crypto.hkdfSync(
+      "sha256",
+      ikm,
+      Buffer.from("openride:driver-auth-salt:v2", "utf-8"),
+      Buffer.from("openride:driver-auth-secrets:v2", "utf-8"),
+      32,
+    ),
+  );
 }
 
-function decryptSecretToken(stored: string, key: Buffer): string | undefined {
-  if (!stored.startsWith(ENC_TOKEN_PREFIX)) {
+const ENC_TOKEN_V1_PREFIX = "enc:v1:";
+const ENC_TOKEN_V2_PREFIX = "enc:v2:";
+
+export function encryptSecretTokenV2(plain: string, keyV2: Buffer, aadContext: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", keyV2, iv);
+  cipher.setAAD(Buffer.from(`openride:${aadContext}`, "utf-8"));
+  const encrypted = Buffer.concat([cipher.update(plain, "utf-8"), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `${ENC_TOKEN_V2_PREFIX}${iv.toString("hex")}:${authTag.toString("hex")}:${encrypted.toString("hex")}`;
+}
+
+export function decryptSecretTokenDual(
+  stored: string,
+  keyV2: Buffer,
+  keyV1: Buffer,
+  aadContext: string,
+): string | undefined {
+  if (stored.startsWith(ENC_TOKEN_V2_PREFIX)) {
+    try {
+      const parts = stored.slice(ENC_TOKEN_V2_PREFIX.length).split(":");
+      if (parts.length !== 3) return undefined;
+      const iv = Buffer.from(parts[0]!, "hex");
+      const authTag = Buffer.from(parts[1]!, "hex");
+      const ciphertext = Buffer.from(parts[2]!, "hex");
+      const decipher = crypto.createDecipheriv("aes-256-gcm", keyV2, iv);
+      decipher.setAAD(Buffer.from(`openride:${aadContext}`, "utf-8"));
+      decipher.setAuthTag(authTag);
+      return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf-8");
+    } catch {
+      return undefined;
+    }
+  }
+  if (!stored.startsWith(ENC_TOKEN_V1_PREFIX)) {
     return stored;
   }
   try {
-    const parts = stored.slice(ENC_TOKEN_PREFIX.length).split(":");
+    const parts = stored.slice(ENC_TOKEN_V1_PREFIX.length).split(":");
     if (parts.length !== 3) return undefined;
     const iv = Buffer.from(parts[0]!, "hex");
     const authTag = Buffer.from(parts[1]!, "hex");
     const ciphertext = Buffer.from(parts[2]!, "hex");
-    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    const decipher = crypto.createDecipheriv("aes-256-gcm", keyV1, iv);
     decipher.setAuthTag(authTag);
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf-8");
   } catch {
@@ -610,15 +652,19 @@ function rowToDocMeta(row: VerificationDocRow): KycDocumentMetadata {
 
 export class DriverAuthService {
   private readonly db: DatabaseSync;
-  private readonly tokenEncryptionKey?: Buffer;
+  private readonly tokenEncryptionKeyV1?: Buffer;
+  private readonly tokenEncryptionKeyV2?: Buffer;
   private readonly twofaHmacKey?: Buffer;
 
   constructor(dbPath = ":memory:", tokenEncryptionSecret?: string) {
     if (dbPath !== ":memory:") {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
-    this.tokenEncryptionKey = tokenEncryptionSecret
-      ? deriveTokenKey32(tokenEncryptionSecret)
+    this.tokenEncryptionKeyV1 = tokenEncryptionSecret
+      ? deriveTokenKey32V1(tokenEncryptionSecret)
+      : undefined;
+    this.tokenEncryptionKeyV2 = tokenEncryptionSecret
+      ? deriveDriverAuthTokenKeyV2(tokenEncryptionSecret)
       : undefined;
     this.twofaHmacKey = tokenEncryptionSecret
       ? Buffer.from(
@@ -1016,17 +1062,15 @@ export class DriverAuthService {
     const { salt, hash } = hashPassword(input.password);
     const now = new Date().toISOString();
     const cleanPix = input.pixKey?.trim() || null;
-    const storedPix =
-      cleanPix && this.tokenEncryptionKey
-        ? encryptSecretToken(cleanPix, this.tokenEncryptionKey)
-        : cleanPix;
+    const storedPix = cleanPix
+      ? this.encodeFieldSecret(cleanPix, `driver_accounts:pix_key:${driverId}`)
+      : null;
     const cleanModel = input.vehicleModel?.trim().slice(0, 60) || null;
     const cleanColor = input.vehicleColor?.trim().slice(0, 30) || null;
     const normPlate = normalizeBrazilLicensePlate(input.vehiclePlate) ?? null;
-    const storedPlate =
-      normPlate && this.tokenEncryptionKey
-        ? encryptSecretToken(normPlate, this.tokenEncryptionKey)
-        : normPlate;
+    const storedPlate = normPlate
+      ? this.encodeFieldSecret(normPlate, `driver_accounts:vehicle_plate_enc:${driverId}`)
+      : null;
     const cleanYear =
       typeof input.vehicleYear === "number" &&
       Number.isInteger(input.vehicleYear) &&
@@ -1090,7 +1134,10 @@ export class DriverAuthService {
         }
       | undefined;
     if (!row) return {};
-    const plate = this.decodeStoredPixKey(row.vehicle_plate_enc);
+    const plate = this.decodeFieldSecret(
+      row.vehicle_plate_enc,
+      `driver_accounts:vehicle_plate_enc:${driverId}`,
+    );
     let features: VehicleFeatureCode[] | undefined;
     if (row.vehicle_features_json) {
       try {
@@ -1171,10 +1218,9 @@ export class DriverAuthService {
     }
     const nextFeaturesJson = nextFeatures.length > 0 ? JSON.stringify(nextFeatures) : null;
 
-    const storedPlate =
-      nextPlate && this.tokenEncryptionKey
-        ? encryptSecretToken(nextPlate, this.tokenEncryptionKey)
-        : nextPlate;
+    const storedPlate = nextPlate
+      ? this.encodeFieldSecret(nextPlate, `driver_accounts:vehicle_plate_enc:${driverId}`)
+      : null;
 
     this.db
       .prepare(
@@ -1404,12 +1450,26 @@ export class DriverAuthService {
     };
   }
 
-  private decodeStoredPixKey(stored: string | null): string | undefined {
-    if (!stored) return undefined;
-    if (this.tokenEncryptionKey) {
-      return decryptSecretToken(stored, this.tokenEncryptionKey);
+  private encodeFieldSecret(plain: string, aadContext: string): string {
+    if (this.tokenEncryptionKeyV2) {
+      return encryptSecretTokenV2(plain, this.tokenEncryptionKeyV2, aadContext);
     }
-    return stored.startsWith(ENC_TOKEN_PREFIX) ? undefined : stored;
+    return plain;
+  }
+
+  private decodeFieldSecret(stored: string | null, aadContext: string): string | undefined {
+    if (!stored) return undefined;
+    if (this.tokenEncryptionKeyV2 && this.tokenEncryptionKeyV1) {
+      return decryptSecretTokenDual(
+        stored,
+        this.tokenEncryptionKeyV2,
+        this.tokenEncryptionKeyV1,
+        aadContext,
+      );
+    }
+    return stored.startsWith(ENC_TOKEN_V1_PREFIX) || stored.startsWith(ENC_TOKEN_V2_PREFIX)
+      ? undefined
+      : stored;
   }
 
   updateAccountProfile(driverId: string, input: { displayName?: string; city?: string }): void {
@@ -1530,7 +1590,7 @@ export class DriverAuthService {
       email: r.email,
       displayName: r.display_name,
       city: r.city,
-      pixKey: this.decodeStoredPixKey(r.pix_key),
+      pixKey: this.decodeFieldSecret(r.pix_key, `driver_accounts:pix_key:${r.driver_id}`),
       publicSlug: r.public_slug ?? undefined,
     }));
   }
@@ -1622,7 +1682,10 @@ export class DriverAuthService {
       .prepare(`SELECT display_name, city, pix_key FROM driver_accounts WHERE driver_id = ?`)
       .get(driverId) as { display_name: string; city: string; pix_key: string | null } | undefined;
 
-    const plainPix = this.decodeStoredPixKey(row?.pix_key ?? null);
+    const plainPix = this.decodeFieldSecret(
+      row?.pix_key ?? null,
+      `driver_accounts:pix_key:${driverId}`,
+    );
     if (!row || !plainPix) return undefined;
     return {
       pixKey: plainPix,
@@ -1633,10 +1696,9 @@ export class DriverAuthService {
 
   updatePixKey(driverId: string, pixKey: string): void {
     const cleaned = pixKey.trim() || null;
-    const stored =
-      cleaned && this.tokenEncryptionKey
-        ? encryptSecretToken(cleaned, this.tokenEncryptionKey)
-        : cleaned;
+    const stored = cleaned
+      ? this.encodeFieldSecret(cleaned, `driver_accounts:pix_key:${driverId}`)
+      : null;
     this.db
       .prepare(`UPDATE driver_accounts SET pix_key = ? WHERE driver_id = ?`)
       .run(stored, driverId);
@@ -1656,13 +1718,10 @@ export class DriverAuthService {
     if (!row) {
       return { ...base, provider: "bcb_simulator" };
     }
-    const decryptedToken = row.api_token
-      ? this.tokenEncryptionKey
-        ? decryptSecretToken(row.api_token, this.tokenEncryptionKey)
-        : row.api_token.startsWith(ENC_TOKEN_PREFIX)
-          ? undefined
-          : row.api_token
-      : undefined;
+    const decryptedToken = this.decodeFieldSecret(
+      row.api_token,
+      `driver_pix_api_configs:api_token:${driverId}`,
+    );
     return {
       ...base,
       provider: row.provider,
@@ -1677,10 +1736,9 @@ export class DriverAuthService {
   ): void {
     const now = new Date().toISOString();
     const rawToken = input.apiToken?.trim() || null;
-    const storedToken =
-      rawToken && this.tokenEncryptionKey
-        ? encryptSecretToken(rawToken, this.tokenEncryptionKey)
-        : rawToken;
+    const storedToken = rawToken
+      ? this.encodeFieldSecret(rawToken, `driver_pix_api_configs:api_token:${driverId}`)
+      : null;
     this.db
       .prepare(
         `INSERT INTO driver_pix_api_configs (driver_id, provider, api_base_url, api_token, updated_at_iso)
@@ -2147,14 +2205,14 @@ export class DriverAuthService {
     updated_at_iso: string;
     account_email?: string | null;
   }): DriverAlertPreferences {
-    const plainPhone =
-      row.whatsapp_e164_enc && this.tokenEncryptionKey
-        ? decryptSecretToken(row.whatsapp_e164_enc, this.tokenEncryptionKey)
-        : (row.whatsapp_e164_enc ?? undefined);
-    const customAlertEmail =
-      row.alert_email_enc && this.tokenEncryptionKey
-        ? decryptSecretToken(row.alert_email_enc, this.tokenEncryptionKey)
-        : (row.alert_email_enc ?? undefined);
+    const plainPhone = this.decodeFieldSecret(
+      row.whatsapp_e164_enc,
+      `driver_alert_prefs:whatsapp_e164_enc:${row.driver_id}`,
+    );
+    const customAlertEmail = this.decodeFieldSecret(
+      row.alert_email_enc,
+      `driver_alert_prefs:alert_email_enc:${row.driver_id}`,
+    );
     const accountEmail = row.account_email
       ? row.account_email.trim().toLowerCase()
       : this.getAccountEmail(row.driver_id);
@@ -2237,9 +2295,7 @@ export class DriverAuthService {
           : input.whatsappE164.trim();
 
     const storedPhone = nextPhone
-      ? this.tokenEncryptionKey
-        ? encryptSecretToken(nextPhone, this.tokenEncryptionKey)
-        : nextPhone
+      ? this.encodeFieldSecret(nextPhone, `driver_alert_prefs:whatsapp_e164_enc:${driverId}`)
       : null;
 
     let nextCustomEmail: string | undefined;
@@ -2253,9 +2309,7 @@ export class DriverAuthService {
     }
 
     const storedEmail = nextCustomEmail
-      ? this.tokenEncryptionKey
-        ? encryptSecretToken(nextCustomEmail, this.tokenEncryptionKey)
-        : nextCustomEmail
+      ? this.encodeFieldSecret(nextCustomEmail, `driver_alert_prefs:alert_email_enc:${driverId}`)
       : null;
 
     const effectiveEmail = nextCustomEmail || accountEmail;
@@ -2392,9 +2446,10 @@ export class DriverAuthService {
   ): { secretBase32: string; otpAuthUri: string; expiresAtIso: string } {
     const email = this.getAccountEmail(driverId) ?? driverId;
     const secretBase32 = generateTotpSecret();
-    const storedPending = this.tokenEncryptionKey
-      ? encryptSecretToken(secretBase32, this.tokenEncryptionKey)
-      : secretBase32;
+    const storedPending = this.encodeFieldSecret(
+      secretBase32,
+      `driver_accounts:twofa_pending_secret_enc:${driverId}`,
+    );
     const expiresAtIso = new Date(nowMs + 10 * 60_000).toISOString();
     this.db
       .prepare(
@@ -2437,7 +2492,10 @@ export class DriverAuthService {
       };
     }
 
-    const cleanSecret = this.decodeStoredPixKey(row.twofa_pending_secret_enc);
+    const cleanSecret = this.decodeFieldSecret(
+      row.twofa_pending_secret_enc,
+      `driver_accounts:twofa_pending_secret_enc:${driverId}`,
+    );
     if (!cleanSecret || cleanSecret.length < 16) {
       return { ok: false, error: "Chave secreta TOTP pendente inválida." };
     }
@@ -2448,9 +2506,10 @@ export class DriverAuthService {
         error: "Código de 6 dígitos incorreto. Confira o horário do celular e tente novamente.",
       };
     }
-    const storedSecret = this.tokenEncryptionKey
-      ? encryptSecretToken(cleanSecret, this.tokenEncryptionKey)
-      : cleanSecret;
+    const storedSecret = this.encodeFieldSecret(
+      cleanSecret,
+      `driver_accounts:twofa_secret_enc:${driverId}`,
+    );
     const recoveryCodes = generateRecoveryCodes(8);
     const backupHashes = recoveryCodes.map((c) => hashTwoFactorCode(c, this.twofaHmacKey));
 
@@ -2662,7 +2721,10 @@ export class DriverAuthService {
     let replayedTotp = false;
 
     if (ch.method === "totp") {
-      const secret = this.decodeStoredPixKey(acc.twofa_secret_enc);
+      const secret = this.decodeFieldSecret(
+        acc.twofa_secret_enc,
+        `driver_accounts:twofa_secret_enc:${acc.driver_id}`,
+      );
       if (secret) {
         const check = verifyTotpCodeWithStep(secret, cleanCode, nowMs);
         if (check.valid) {
@@ -2909,7 +2971,10 @@ export class DriverAuthService {
     if (!acc || acc.twofa_method !== "totp" || !acc.twofa_secret_enc) {
       return { ok: true };
     }
-    const secret = this.decodeStoredPixKey(acc.twofa_secret_enc);
+    const secret = this.decodeFieldSecret(
+      acc.twofa_secret_enc,
+      `driver_accounts:twofa_secret_enc:${driverId}`,
+    );
     if (!secret) {
       return { ok: false, error: "Falha ao validar segredo 2FA da conta." };
     }
@@ -3162,13 +3227,25 @@ export class DriverAuthService {
 
     const byEmail = this.db
       .prepare(
-        `SELECT passenger_id, email, display_name, email_verified
+        `SELECT passenger_id, email, display_name, email_verified, google_sub
          FROM passenger_accounts WHERE email = ?`,
       )
       .get(emailNorm) as
-      | { passenger_id: string; email: string; display_name: string; email_verified: number }
+      | {
+          passenger_id: string;
+          email: string;
+          display_name: string;
+          email_verified: number;
+          google_sub: string | null;
+        }
       | undefined;
     if (byEmail) {
+      // P3: Never silently overwrite an existing distinct google_sub on a verified passenger account
+      if (byEmail.google_sub && byEmail.google_sub !== identity.sub) {
+        throw new Error(
+          "Esta conta de passageiro já está vinculada a outro identificador Google.",
+        );
+      }
       const cleanGoogleName =
         identity.name.trim().slice(0, 80) || byEmail.display_name || emailNorm.split("@")[0] || "Passageiro";
       if (byEmail.email_verified === 0) {
@@ -3408,11 +3485,18 @@ export class DriverAuthService {
       | undefined;
     if (!existing) return;
     const nextTokenEnc = input.refreshToken
-      ? this.tokenEncryptionKey
-        ? encryptSecretToken(input.refreshToken.trim(), this.tokenEncryptionKey)
-        : input.refreshToken.trim()
+      ? this.encodeFieldSecret(
+          input.refreshToken.trim(),
+          `passenger_accounts:google_drive_refresh_token_enc:${passengerId}`,
+        )
       : existing.google_drive_refresh_token_enc;
-    const nextFolderId = input.folderId ?? existing.google_drive_folder_id;
+    // P3: Clear cached folderId whenever switching/updating refresh token unless explicitly supplied
+    const nextFolderId =
+      input.folderId !== undefined
+        ? input.folderId
+        : input.refreshToken
+          ? null
+          : existing.google_drive_folder_id;
     this.db
       .prepare(
         `UPDATE passenger_accounts
@@ -3445,9 +3529,10 @@ export class DriverAuthService {
     if (!row?.google_drive_refresh_token_enc) {
       return { connected: false };
     }
-    const refreshToken = this.tokenEncryptionKey
-      ? decryptSecretToken(row.google_drive_refresh_token_enc, this.tokenEncryptionKey)
-      : row.google_drive_refresh_token_enc;
+    const refreshToken = this.decodeFieldSecret(
+      row.google_drive_refresh_token_enc,
+      `passenger_accounts:google_drive_refresh_token_enc:${passengerId}`,
+    );
     if (!refreshToken) return { connected: false };
     return {
       connected: true,
@@ -3484,11 +3569,18 @@ export class DriverAuthService {
       | undefined;
     if (!existing) return;
     const nextTokenEnc = input.refreshToken
-      ? this.tokenEncryptionKey
-        ? encryptSecretToken(input.refreshToken.trim(), this.tokenEncryptionKey)
-        : input.refreshToken.trim()
+      ? this.encodeFieldSecret(
+          input.refreshToken.trim(),
+          `driver_accounts:google_drive_refresh_token_enc:${driverId}`,
+        )
       : existing.google_drive_refresh_token_enc;
-    const nextFolderId = input.folderId ?? existing.google_drive_folder_id;
+    // P3: Clear cached folderId whenever switching/updating refresh token unless explicitly supplied
+    const nextFolderId =
+      input.folderId !== undefined
+        ? input.folderId
+        : input.refreshToken
+          ? null
+          : existing.google_drive_folder_id;
     this.db
       .prepare(
         `UPDATE driver_accounts
@@ -3521,9 +3613,10 @@ export class DriverAuthService {
     if (!row?.google_drive_refresh_token_enc) {
       return { connected: false };
     }
-    const refreshToken = this.tokenEncryptionKey
-      ? decryptSecretToken(row.google_drive_refresh_token_enc, this.tokenEncryptionKey)
-      : row.google_drive_refresh_token_enc;
+    const refreshToken = this.decodeFieldSecret(
+      row.google_drive_refresh_token_enc,
+      `driver_accounts:google_drive_refresh_token_enc:${driverId}`,
+    );
     if (!refreshToken) return { connected: false };
     return {
       connected: true,

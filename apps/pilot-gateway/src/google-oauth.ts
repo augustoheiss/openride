@@ -215,6 +215,27 @@ export async function refreshGoogleAccessToken(input: {
   };
 }
 
+export async function revokeGoogleTokenBestEffort(
+  token: string | undefined,
+  fetchImpl?: typeof fetch,
+): Promise<boolean> {
+  const clean = token?.trim();
+  if (!clean) return false;
+  try {
+    const fn = fetchImpl ?? fetch;
+    const res = await fn("https://oauth2.googleapis.com/revoke", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token: clean }),
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 export async function ensureOpenRideDriveFolder(input: {
   accessToken: string;
   existingFolderId?: string;

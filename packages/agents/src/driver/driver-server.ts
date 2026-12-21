@@ -339,6 +339,7 @@ export interface StartDriverAgentServerOptions {
   now?: () => Date;
   requirePassengerCancelToken?: boolean;
   trustedMandatePublicKeys?: ReadonlyArray<Record<string, unknown>>;
+  enabledRoles?: ReadonlySet<string> | null;
   peerNetworkSecurity?: SafeUrlOptions;
   maxTasksInMemory?: number;
   taskTtlMs?: number;
@@ -459,6 +460,7 @@ export async function createDriverAgentRuntime(
     now: options.now,
     requirePassengerCancelToken: options.requirePassengerCancelToken,
     trustedMandatePublicKeys: options.trustedMandatePublicKeys,
+    enabledRoles: options.enabledRoles,
     financeActionHandler: options.financeActionHandler,
     onBookingConfirmed: options.onBookingConfirmed,
     rideStatusHandler: options.rideStatusHandler,

@@ -57,7 +57,7 @@ export function detectAllowedKycMimeType(buffer: Buffer): AllowedKycMimeType | n
   return null;
 }
 
-function deriveVaultKey32(secret: string): Buffer {
+function deriveVaultKey32V1(secret: string): Buffer {
   if (/^[0-9a-f]{64}$/i.test(secret.trim())) {
     return Buffer.from(secret.trim(), "hex");
   }
@@ -65,20 +65,48 @@ function deriveVaultKey32(secret: string): Buffer {
 }
 
 /**
+ * RT-P1-10: Always derives a domain-separated 32-byte HKDF subkey even for 64-hex secrets.
+ */
+export function deriveKycVaultKeyV2(secret: string): Buffer {
+  const trimmed = secret.trim();
+  const ikm = /^[0-9a-f]{64}$/i.test(trimmed)
+    ? Buffer.from(trimmed, "hex")
+    : Buffer.from(secret, "utf-8");
+  return Buffer.from(
+    crypto.hkdfSync(
+      "sha256",
+      ikm,
+      Buffer.from("openride:kyc-vault-salt:v2", "utf-8"),
+      Buffer.from("openride:kyc-vault:v2", "utf-8"),
+      32,
+    ),
+  );
+}
+
+const KYC_VAULT_V2_MAGIC = Buffer.from("ORKV2", "ascii");
+
+/**
  * Ephemeral AES-256-GCM encrypted vault for driver CNH/EAR & Seguro APP review documents.
  * LGPD minimization by design:
- * - Stored strictly outside public/ in `<dataDir>/kyc-vault/<docId>.enc`.
+ * - Stored strictly outside public/ in isolated `<vaultDir>/<docId>.enc` (0700 dir, 0600 file).
  * - Never copied by `backup-sqlite.ts`.
  * - Zero-filled and unlinked immediately upon reviewer decision (APPROVED/REJECTED) or TTL expiry (7 days).
  */
 export class EncryptedKycVault {
   private readonly vaultDir: string;
-  private readonly key: Buffer;
+  private readonly keyV1: Buffer;
+  private readonly keyV2: Buffer;
 
   constructor(vaultDir: string, secret: string) {
     this.vaultDir = vaultDir;
-    this.key = deriveVaultKey32(secret);
-    fs.mkdirSync(this.vaultDir, { recursive: true });
+    this.keyV1 = deriveVaultKey32V1(secret);
+    this.keyV2 = deriveKycVaultKeyV2(secret);
+    fs.mkdirSync(this.vaultDir, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(this.vaultDir, 0o700);
+    } catch {
+      // Windows best-effort
+    }
   }
 
   private resolveSafeDocPath(docId: string): string {
@@ -113,12 +141,13 @@ export class EncryptedKycVault {
     const docId = `kyc_${crypto.randomBytes(12).toString("hex")}`;
     const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
     const iv = crypto.randomBytes(12);
-    const cipher = crypto.createCipheriv("aes-256-gcm", this.key, iv);
+    const cipher = crypto.createCipheriv("aes-256-gcm", this.keyV2, iv);
+    cipher.setAAD(Buffer.from(`openride:kyc-doc:v2:${docId}`, "utf-8"));
     const encrypted = Buffer.concat([cipher.update(buffer), cipher.final()]);
     const authTag = cipher.getAuthTag();
 
-    // Wire format: [12-byte IV][16-byte GCM AuthTag][ciphertext]
-    const packed = Buffer.concat([iv, authTag, encrypted]);
+    // Wire format v2: [5-byte "ORKV2"][12-byte IV][16-byte GCM AuthTag][ciphertext]
+    const packed = Buffer.concat([KYC_VAULT_V2_MAGIC, iv, authTag, encrypted]);
     const filePath = this.resolveSafeDocPath(docId);
     fs.writeFileSync(filePath, packed, { mode: 0o600 });
 
@@ -137,11 +166,26 @@ export class EncryptedKycVault {
     const packed = fs.readFileSync(filePath);
     if (packed.length < 29) return null;
 
+    if (
+      packed.length >= KYC_VAULT_V2_MAGIC.length + 29 &&
+      packed.subarray(0, KYC_VAULT_V2_MAGIC.length).equals(KYC_VAULT_V2_MAGIC)
+    ) {
+      const off = KYC_VAULT_V2_MAGIC.length;
+      const iv = packed.subarray(off, off + 12);
+      const authTag = packed.subarray(off + 12, off + 28);
+      const ciphertext = packed.subarray(off + 28);
+      const decipher = crypto.createDecipheriv("aes-256-gcm", this.keyV2, iv);
+      decipher.setAAD(Buffer.from(`openride:kyc-doc:v2:${docId}`, "utf-8"));
+      decipher.setAuthTag(authTag);
+      return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    }
+
+    // Legacy v1 compatibility for pending KYC docs stored before Wave 28
     const iv = packed.subarray(0, 12);
     const authTag = packed.subarray(12, 28);
     const ciphertext = packed.subarray(28);
 
-    const decipher = crypto.createDecipheriv("aes-256-gcm", this.key, iv);
+    const decipher = crypto.createDecipheriv("aes-256-gcm", this.keyV1, iv);
     decipher.setAuthTag(authTag);
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
   }

@@ -1227,6 +1227,15 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
 
   router.get("/api/public/track/:shareToken", (req, res) => {
     res.setHeader("Cache-Control", "no-store");
+    const trackRateKey = `track:${getClientIp(req)}`;
+    const trackRate = publicRouteRateLimiter.check(trackRateKey);
+    if (!trackRate.allowed) {
+      res.setHeader("Retry-After", String(trackRate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas consultas de acompanhamento. Aguarde ${trackRate.retryAfterSeconds}s.`,
+      });
+    }
+    publicRouteRateLimiter.recordFailure(trackRateKey);
     const resolved = resolvePublicShareTracking(String(req.params.shareToken ?? ""));
     if (!resolved.ok) {
       return res.status(resolved.status).json({ code: resolved.code, error: resolved.error });
@@ -1235,6 +1244,15 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
   });
 
   router.get("/api/public/track/:shareToken/stream", (req, res) => {
+    const trackRateKey = `track-sse:${getClientIp(req)}`;
+    const trackRate = publicRouteRateLimiter.check(trackRateKey);
+    if (!trackRate.allowed) {
+      res.setHeader("Retry-After", String(trackRate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas conexões de acompanhamento. Aguarde ${trackRate.retryAfterSeconds}s.`,
+      });
+    }
+    publicRouteRateLimiter.recordFailure(trackRateKey);
     const resolved = resolvePublicShareTracking(String(req.params.shareToken ?? ""));
     if (!resolved.ok) {
       return res.status(resolved.status).json({ code: resolved.code, error: resolved.error });
@@ -1452,8 +1470,8 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
       }
       chatRateLimiter.recordFailure(rateKey);
 
-      const srv = drivers.get(driverId);
-      const settlement = srv?.ledger.getBookingSettlement(driverId, bookingId);
+      const ledger = drivers.get(driverId)?.ledger ?? multiplexer.sharedLedger;
+      const settlement = ledger.getBookingSettlement(driverId, bookingId);
       if (settlement?.rideStatus === "CANCELLED") {
         return res.status(409).json({ error: "O chat foi encerrado porque esta corrida foi cancelada." });
       }
@@ -1527,8 +1545,8 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
       }
       pushSubRateLimiter.recordFailure(rateKey);
 
-      const srv = drivers.get(driverId);
-      const settlement = srv?.ledger.getBookingSettlement(driverId, bookingId);
+      const ledger = drivers.get(driverId)?.ledger ?? multiplexer.sharedLedger;
+      const settlement = ledger.getBookingSettlement(driverId, bookingId);
       if (settlement?.rideStatus === "COMPLETED" || settlement?.rideStatus === "CANCELLED") {
         return res.status(409).json({
           error: "Não é possível ativar alertas Push para uma corrida já concluída ou cancelada.",
@@ -1567,8 +1585,8 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
       if (!access.authorized) {
         return res.status(403).json({ error: "Token da reserva ou sessão de passageiro inválida." });
       }
-      const srv = drivers.get(driverId);
-      const settlement = srv?.ledger.getBookingSettlement(driverId, bookingId);
+      const ledger = drivers.get(driverId)?.ledger ?? multiplexer.sharedLedger;
+      const settlement = ledger.getBookingSettlement(driverId, bookingId);
       if (settlement?.rideStatus === "COMPLETED" || settlement?.rideStatus === "CANCELLED") {
         return res.status(409).json({
           error: "Não é possível enviar 'Chamar Atenção' para uma corrida já concluída ou cancelada.",
