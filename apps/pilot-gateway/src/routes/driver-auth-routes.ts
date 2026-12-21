@@ -41,7 +41,17 @@ import {
 } from "../google-oauth.js";
 import { AvatarValidationError, MAX_AVATAR_BYTES } from "../avatar-store.js";
 import { renderPixQrSvgDataUri } from "../support-pix.js";
-import { getClientIp, sanitizeInternalRedirectPath, timingSafeEqualString } from "../gateway-helpers.js";
+import {
+  GOOGLE_LINK_INTENT_COOKIE_NAME,
+  GOOGLE_LINK_INTENT_TTL_SECONDS,
+  buildClearGoogleLinkIntentCookieHeader,
+  buildGoogleLinkIntentCookieHeader,
+  getClientIp,
+  sanitizeInternalRedirectPath,
+  signGoogleLinkIntentToken,
+  timingSafeEqualString,
+  verifyGoogleLinkIntentToken,
+} from "../gateway-helpers.js";
 import { type GatewayRouteContext } from "./gateway-context.js";
 
 export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router {
@@ -52,11 +62,14 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
     avatarStore,
     avatarUploadRateLimiter,
     bootAndRegisterDriver,
+    broadcastTelemetrySnapshot,
     clearDriverLivePresence,
     closeDriverSseStreams,
     dataDir,
     dispatchPendingOpenRidesForDriver,
     emailAlertNotifier,
+    emailLoginRateLimiter,
+    emailResetRateLimiter,
     enabledRoles,
     forgotIpRateLimiter,
     forgotPasswordRateLimiter,
@@ -69,6 +82,7 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
     loginIpRateLimiter,
     loginRateLimiter,
     mode,
+    multiplexer,
     networkSecret,
     nowFn,
     oauthRateLimiter,
@@ -78,6 +92,7 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
     requireOwnDriverSession,
     resolveSessionDriver,
     resolveSessionPassenger,
+    telemetry,
     twoFaRateLimiter,
   } = ctx;
 
@@ -320,6 +335,7 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
 
   router.post("/api/auth/login", (req, res) => {
       const email = String(req.body?.email ?? "");
+      const normEmailLower = email.trim().toLowerCase();
       const password = String(req.body?.password ?? "");
       const rememberMe = req.body?.rememberMe !== false;
 
@@ -333,7 +349,17 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
         });
       }
 
-      const rateKey = `login:${ip}:${email.trim().toLowerCase()}`;
+      // RT-P2-8: IP-independent per-email bucket against distributed brute-force
+      const emailBucketKey = `loginemail:${normEmailLower || "empty"}`;
+      const emailRateCheck = emailLoginRateLimiter.check(emailBucketKey);
+      if (!emailRateCheck.allowed) {
+        res.setHeader("Retry-After", String(emailRateCheck.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas de login inválidas para esta conta. Aguarde ${Math.ceil(emailRateCheck.retryAfterSeconds / 60)} minuto(s) e tente novamente.`,
+        });
+      }
+
+      const rateKey = `login:${ip}:${normEmailLower}`;
       const rateCheck = loginRateLimiter.check(rateKey);
       if (!rateCheck.allowed) {
         res.setHeader("Retry-After", String(rateCheck.retryAfterSeconds));
@@ -346,6 +372,7 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
       if (password.length > 128) {
         loginRateLimiter.recordFailure(rateKey);
         loginIpRateLimiter.recordFailure(ipBucketKey);
+        emailLoginRateLimiter.recordFailure(emailBucketKey);
         return res.status(401).json({ error: "E-mail ou senha inválidos." });
       }
 
@@ -353,11 +380,13 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
       if (!driver) {
         const afterFail = loginRateLimiter.recordFailure(rateKey);
         loginIpRateLimiter.recordFailure(ipBucketKey);
+        emailLoginRateLimiter.recordFailure(emailBucketKey);
         if (!afterFail.allowed) {
           res.setHeader("Retry-After", String(afterFail.retryAfterSeconds));
         }
         return res.status(401).json({ error: "E-mail ou senha inválidos." });
       }
+      emailLoginRateLimiter.reset(emailBucketKey);
 
       loginRateLimiter.reset(rateKey);
       const nowMs = nowFn().getTime();
@@ -523,6 +552,29 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
           return res.status(401).json({
             error: "Faça login na sua conta de motorista antes de conectar sua conta Google.",
           });
+        }
+        if (role === "driver_link") {
+          // RT-P2-5: Require fresh step-up auth intent cookie (password + TOTP if enabled) before linking Google account
+          const linkCookies = parseCookieHeader(req.headers.cookie);
+          const intentValid = verifyGoogleLinkIntentToken(
+            linkCookies[GOOGLE_LINK_INTENT_COOKIE_NAME],
+            ownSession.driverId,
+            networkSecret,
+            nowFn().getTime(),
+          );
+          if (!intentValid) {
+            return res.status(403).json({
+              code: "STEP_UP_REQUIRED",
+              error:
+                "Confirme sua senha atual (e código 2FA, se ativo) em POST /api/me/google-link/intent antes de vincular sua conta Google.",
+            });
+          }
+          if (auth.hasDriverGoogleLinked(ownSession.driverId)) {
+            return res.status(409).json({
+              code: "GOOGLE_ALREADY_LINKED",
+              error: "Já existe uma conta Google vinculada. Desvincule a atual antes de vincular outra.",
+            });
+          }
         }
         linkDriverId = ownSession.driverId;
       }
@@ -710,7 +762,10 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
 
         if (parsedState.role === "driver_link") {
           const ownSession = resolveSessionDriver(req);
-          res.setHeader("Set-Cookie", buildClearOAuthStateCookieHeader());
+          res.setHeader("Set-Cookie", [
+            buildClearOAuthStateCookieHeader(),
+            buildClearGoogleLinkIntentCookieHeader(),
+          ]);
           if (!ownSession || !parsedState.driverId || ownSession.driverId !== parsedState.driverId) {
             return res.status(401).send("Sessão de motorista inválida para vincular conta Google.");
           }
@@ -738,12 +793,8 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
               buildClearOAuthStateCookieHeader(),
               buildGoogleSignupCookieHeader(googleSignupToken, GOOGLE_SIGNUP_TTL_SECONDS, isHttps),
             ]);
-            const qs = new URLSearchParams({
-              googleEmail: identity.email,
-              googleName: identity.name,
-              googleNotice: "1",
-            });
-            return res.redirect(302, `/cadastro?${qs.toString()}`);
+            // RT-P2-11: Never pass googleEmail/googleName/googleNotice in spoofable query params; /cadastro reads signed HttpOnly cookie via /api/auth/google/pending-signup
+            return res.redirect(302, `/cadastro?googleSignup=1`);
           }
 
           // Enforce 2FA on Google OAuth driver sign-in (prevents 2FA bypass!)
@@ -834,12 +885,127 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
       return res.json({ ok: true });
     });
 
+  // RT-P2-11: Server-authenticated state for /cadastro Google signup banner (replaces spoofable query params)
+  router.get("/api/auth/google/pending-signup", (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      const cookies = parseCookieHeader(req.headers.cookie);
+      const rawGoogleSignup = cookies[GOOGLE_SIGNUP_COOKIE_NAME];
+      if (!rawGoogleSignup) {
+        return res.json({ pending: false });
+      }
+      const verified = verifyGoogleSignupToken(rawGoogleSignup, networkSecret, nowFn().getTime());
+      if (!verified) {
+        return res.json({ pending: false });
+      }
+      return res.json({
+        pending: true,
+        email: verified.email,
+        name: verified.name,
+      });
+    });
+
   router.get("/api/auth/me", (req, res) => {
       const session = resolveSessionDriver(req);
       if (!session) {
         return res.status(401).json({ authenticated: false, mode });
       }
       return res.json({ authenticated: true, mode, driver: session });
+    });
+
+  // RT-P2-5: Step-up authentication (current password + TOTP when enabled) required before linking Google to driver account
+  router.post("/api/me/google-link/intent", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const rateKey = `glink:${session.driverId}`;
+      const rate = loginRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas inválidas. Aguarde ${Math.ceil(rate.retryAfterSeconds / 60)} min.`,
+        });
+      }
+      if (auth.hasDriverGoogleLinked(session.driverId)) {
+        return res.status(409).json({
+          code: "GOOGLE_ALREADY_LINKED",
+          error: "Já existe uma conta Google vinculada. Desvincule a atual antes de vincular outra.",
+        });
+      }
+      const currentPassword = String(req.body?.currentPassword ?? "");
+      if (
+        !currentPassword ||
+        currentPassword.length > 128 ||
+        !auth.verifyDriverPassword(session.driverId, currentPassword)
+      ) {
+        loginRateLimiter.recordFailure(rateKey);
+        return res.status(403).json({ error: "Senha atual incorreta." });
+      }
+      const nowMs = nowFn().getTime();
+      const twoFa = auth.getTwoFactorStatus(session.driverId, nowMs);
+      if (twoFa.enabled && twoFa.method === "totp") {
+        const totpCode = String(req.body?.totpCode ?? "").trim();
+        const check = auth.verifyDriverTotpStepUp(session.driverId, totpCode, nowMs);
+        if (!check.ok) {
+          loginRateLimiter.recordFailure(rateKey);
+          return res.status(403).json({ code: "TWO_FACTOR_STEP_UP_REQUIRED", error: check.error });
+        }
+      }
+      loginRateLimiter.reset(rateKey);
+      const token = signGoogleLinkIntentToken(
+        session.driverId,
+        networkSecret,
+        nowMs,
+        GOOGLE_LINK_INTENT_TTL_SECONDS,
+      );
+      const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+      res.setHeader(
+        "Set-Cookie",
+        buildGoogleLinkIntentCookieHeader(token, GOOGLE_LINK_INTENT_TTL_SECONDS, isHttps),
+      );
+      return res.json({
+        ok: true,
+        startUrl: "/api/auth/google/start?role=driver_link&next=/meu-painel",
+      });
+    });
+
+  // RT-P2-5: Explicit Google account unlink with step-up verification (password + TOTP if enabled)
+  router.delete("/api/me/google-link", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const rateKey = `gunlink:${session.driverId}`;
+      const rate = loginRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas inválidas. Aguarde ${Math.ceil(rate.retryAfterSeconds / 60)} min.`,
+        });
+      }
+      const currentPassword = String(req.body?.currentPassword ?? "");
+      if (
+        !currentPassword ||
+        currentPassword.length > 128 ||
+        !auth.verifyDriverPassword(session.driverId, currentPassword)
+      ) {
+        loginRateLimiter.recordFailure(rateKey);
+        return res.status(403).json({ error: "Senha atual incorreta." });
+      }
+      const nowMs = nowFn().getTime();
+      const twoFa = auth.getTwoFactorStatus(session.driverId, nowMs);
+      if (twoFa.enabled && twoFa.method === "totp") {
+        const totpCode = String(req.body?.totpCode ?? "").trim();
+        const check = auth.verifyDriverTotpStepUp(session.driverId, totpCode, nowMs);
+        if (!check.ok) {
+          loginRateLimiter.recordFailure(rateKey);
+          return res.status(403).json({ code: "TWO_FACTOR_STEP_UP_REQUIRED", error: check.error });
+        }
+      }
+      loginRateLimiter.reset(rateKey);
+      const result = auth.unlinkDriverGoogleSub(session.driverId);
+      res.setHeader("Set-Cookie", buildClearGoogleLinkIntentCookieHeader());
+      return res.json({
+        ok: true,
+        unlinked: result.unlinked,
+        message: result.unlinked
+          ? "Conta Google desvinculada com sucesso. Seu login segue protegido por senha."
+          : "Nenhuma conta Google estava vinculada.",
+      });
     });
 
   router.post("/api/auth/forgot-password", async (req, res) => {
@@ -864,6 +1030,18 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
         });
       }
       forgotPasswordRateLimiter.recordFailure(rateKey);
+      if (normEmail) {
+        // RT-P2-8: IP-independent per-email rate limit prevents distributed reset email flooding
+        const emailBucket = `forgotemail:${normEmail}`;
+        const emailRate = emailResetRateLimiter.check(emailBucket);
+        if (!emailRate.allowed) {
+          res.setHeader("Retry-After", String(emailRate.retryAfterSeconds));
+          return res.status(429).json({
+            error: `Muitas solicitações de redefinição para este e-mail. Aguarde ${Math.ceil(emailRate.retryAfterSeconds / 60)} minuto(s).`,
+          });
+        }
+        emailResetRateLimiter.recordFailure(emailBucket);
+      }
 
       if (!normEmail) {
         return res.status(400).json({ error: "Informe um endereço de e-mail válido." });
@@ -924,8 +1102,12 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
         forgotPasswordRateLimiter.recordFailure(rateKey);
         return res.status(400).json({ error: consumed.error });
       }
-      // SEC-A6: Immediately close any open SSE alert/live-feed streams for this driver on password reset
+      // SEC-A6 + RT-P2-5: Close open SSE streams AND revoke all finance API keys (`orfk_...`) on password reset
       closeDriverSseStreams(consumed.driverId);
+      multiplexer.sharedFinanceStore.revokeAllFinanceApiKeys(
+        consumed.driverId,
+        nowFn().toISOString(),
+      );
       forgotPasswordRateLimiter.reset(rateKey);
       return res.json({
         ok: true,
@@ -959,8 +1141,12 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
 
       loginRateLimiter.reset(rateKey);
       auth.updatePassword(session.driverId, newPassword, true);
-      // SEC-A6: Close open SSE streams on other devices immediately
+      // SEC-A6 + RT-P2-5: Close open SSE streams AND revoke all finance API keys (`orfk_...`) on password change
       closeDriverSseStreams(session.driverId);
+      multiplexer.sharedFinanceStore.revokeAllFinanceApiKeys(
+        session.driverId,
+        nowFn().toISOString(),
+      );
       const freshSession = auth.createSession(session.driverId, true, nowFn().getTime());
       const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
       res.setHeader(
@@ -1057,7 +1243,15 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
           typeof req.body?.showAvatarPublicly === "boolean"
             ? req.body.showAvatarPublicly
             : undefined,
+        showLiveOnPublicMap:
+          typeof req.body?.showLiveOnPublicMap === "boolean"
+            ? req.body.showLiveOnPublicMap
+            : undefined,
       });
+      if (!updated.showLiveOnPublicMap) {
+        telemetry.removeVehicle(`drv-live-${session.driverId}`);
+        broadcastTelemetrySnapshot();
+      }
       return res.json({ ok: true, profilePrivacy: updated });
     });
 

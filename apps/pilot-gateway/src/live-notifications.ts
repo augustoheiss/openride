@@ -19,6 +19,7 @@ export type LiveActivityCategory =
   | "ride_gps_stale"
   | "safety_sos"
   | "safety_recording"
+  | "security_alert"
   | "chat_message"
   | "nudge"
   | "kyc_update"

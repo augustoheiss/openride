@@ -50,6 +50,9 @@ export interface CarpoolCostCapEvaluation {
   occupantsDivisor: number;
   maxAllowedSeatCents: number;
   requestedSeatCents: number;
+  directOriginToDestKm?: number;
+  waypointChainKm?: number;
+  detourCapped?: boolean;
   violations: Array<{ code: RejectionCode; reason: string }>;
 }
 
@@ -72,6 +75,45 @@ function computeWaypointChainKm(waypoints: ReadonlyArray<CarpoolWaypoint>): numb
     totalKm += haversineKm(prev.lat, prev.lng, curr.lat, curr.lng);
   }
   return totalKm;
+}
+
+/**
+ * RT-P2-2: Computes the proportional non-profit cost-share per seat for a passenger
+ * boarding at `pickupIdx` and alighting at `dropoffIdx` along a carpool waypoint list.
+ * Full origin->destination reservations preserve `fullRouteSeatCents`; partial segments
+ * are strictly capped proportionally to the contracted segment distance.
+ */
+export function computeCarpoolSegmentSeatCents(input: {
+  waypoints: ReadonlyArray<CarpoolWaypoint>;
+  pickupIdx: number;
+  dropoffIdx: number;
+  fullRouteSeatCents: number;
+}): number {
+  const { waypoints, pickupIdx, dropoffIdx, fullRouteSeatCents } = input;
+  if (
+    pickupIdx <= 0 &&
+    dropoffIdx >= waypoints.length - 1
+  ) {
+    return fullRouteSeatCents;
+  }
+  const first = waypoints[0];
+  const last = waypoints[waypoints.length - 1];
+  const pickup = waypoints[pickupIdx];
+  const dropoff = waypoints[dropoffIdx];
+  if (!first || !last || !pickup || !dropoff) return fullRouteSeatCents;
+
+  const fullDirectKm = haversineKm(first.lat, first.lng, last.lat, last.lng);
+  const fullChainKm = Math.min(
+    computeWaypointChainKm(waypoints),
+    Math.max(fullDirectKm * 1.35 + 10, 2),
+  );
+  const segDirectKm = haversineKm(pickup.lat, pickup.lng, dropoff.lat, dropoff.lng);
+  const segChainKm = Math.min(
+    computeWaypointChainKm(waypoints.slice(pickupIdx, dropoffIdx + 1)),
+    Math.max(segDirectKm * 1.35 + 10, 1),
+  );
+  const ratio = Math.max(0.1, Math.min(1, segChainKm / Math.max(fullChainKm, 1)));
+  return Math.min(fullRouteSeatCents, Math.max(500, Math.round(fullRouteSeatCents * ratio)));
 }
 
 /**
@@ -112,21 +154,34 @@ export function evaluateCarpoolCostCap(
     });
   }
 
-  // SEC-P1-3: Anchor self-reported distance & tolls to physical Haversine waypoint chain distance
-  // so a driver cannot inflate estimatedDistanceKm=3500 / estimatedTollsCents=200000 on a short route.
+  // SEC-P1-3 + RT-P2-2: Anchor self-reported distance & tolls to physical Haversine distance
+  // AND enforce anti-zig-zag detour cap against direct origin->destination distance so a driver
+  // cannot insert ping-pong intermediate waypoints to inflate cost-share ceiling up to R$ 2.000/seat.
+  const firstWp = input.waypoints[0]!;
+  const lastWp = input.waypoints[input.waypoints.length - 1]!;
+  const directOriginToDestKm = haversineKm(firstWp.lat, firstWp.lng, lastWp.lat, lastWp.lng);
   const waypointChainKm = computeWaypointChainKm(input.waypoints);
-  if (waypointChainKm < 2) {
+  if (waypointChainKm < 2 || directOriginToDestKm < 2) {
     violations.push({
       code: "INVALID_ACTION",
       reason:
-        "Os pontos fixos da carona devem percorrer distância física mínima de 2 km entre embarque e desembarque.",
+        "Os pontos fixos da carona devem percorrer distância física mínima de 2 km entre origem e destino.",
     });
   }
-  const maxPlausibleRoadKm = Math.max(10, Math.ceil(waypointChainKm * 1.6 + 15));
+  const maxAllowedDetourChainKm = Math.max(5, directOriginToDestKm * 1.35 + 10);
+  const detourCapped = waypointChainKm > maxAllowedDetourChainKm;
+  if (detourCapped) {
+    violations.push({
+      code: "CARPOOL_COST_CAP_EXCEEDED",
+      reason: `Desvio excessivo entre pontos intermediários (${waypointChainKm.toFixed(1)} km para ${directOriginToDestKm.toFixed(1)} km diretos; máximo permitido: ${maxAllowedDetourChainKm.toFixed(1)} km). Waypoints em zig-zag não podem inflar o teto legal de carona solidária.`,
+    });
+  }
+  const boundedChainKm = Math.min(waypointChainKm, maxAllowedDetourChainKm);
+  const maxPlausibleRoadKm = Math.max(10, Math.ceil(boundedChainKm * 1.6 + 15));
   if (input.estimatedDistanceKm > maxPlausibleRoadKm) {
     violations.push({
       code: "CARPOOL_COST_CAP_EXCEEDED",
-      reason: `Distância informada (${input.estimatedDistanceKm} km) excede o máximo plausível (${maxPlausibleRoadKm} km) para os pontos físicos da rota (${waypointChainKm.toFixed(1)} km em linha reta).`,
+      reason: `Distância informada (${input.estimatedDistanceKm} km) excede o máximo plausível (${maxPlausibleRoadKm} km) para os pontos físicos da rota (${boundedChainKm.toFixed(1)} km em linha reta).`,
     });
   }
   const effectiveDistanceKm = Math.min(input.estimatedDistanceKm, maxPlausibleRoadKm);
@@ -162,6 +217,9 @@ export function evaluateCarpoolCostCap(
     occupantsDivisor,
     maxAllowedSeatCents,
     requestedSeatCents: input.costSharePerSeatCents,
+    directOriginToDestKm: Number(directOriginToDestKm.toFixed(2)),
+    waypointChainKm: Number(waypointChainKm.toFixed(2)),
+    detourCapped,
     violations,
   };
 }

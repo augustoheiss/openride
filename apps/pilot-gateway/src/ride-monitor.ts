@@ -23,6 +23,7 @@ export function startRideLifecycleMonitor(input: {
   sharedLedger: SqliteScheduleLedger;
   liveNotifications: LiveNotificationService;
   onTrackingChanged: (driverId: string, bookingId: string) => void;
+  onSweepExpiredShareStreams?: (nowMs: number) => void;
   nowFn?: () => Date;
   intervalMs?: number;
 }): RideLifecycleMonitorHandle {
@@ -128,6 +129,13 @@ export function startRideLifecycleMonitor(input: {
     // Bound memory of dedupe sets
     if (sentReminders.size > 5000) sentReminders.clear();
     if (alertedStaleGps.size > 2000) alertedStaleGps.clear();
+
+    // RT-P2-3: Actively close expired `/track/:shareToken/stream` SSE connections (>30m post-terminal without SOS)
+    try {
+      input.onSweepExpiredShareStreams?.(nowMs);
+    } catch {
+      // Best-effort SSE housekeeping
+    }
 
     return report;
   };

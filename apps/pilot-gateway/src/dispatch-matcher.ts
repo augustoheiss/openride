@@ -6,6 +6,7 @@ import {
 import type { OpenRidePoint, OpenRideRequestPublic, OpenRideVisibility } from "./open-ride-board.js";
 import { normalizeVehicleModelKey, type VehicleFeatureCode } from "./vehicle-catalog.js";
 import type { ModelMatchAlertScope } from "./driver-auth.js";
+import { sanitizeExternalAlertField } from "./gateway-helpers.js";
 
 export type DispatchAnchorSource = "active_ride_dropoff" | "live_gps" | "base_location";
 
@@ -582,16 +583,21 @@ export function formatOpenRideAlertMessage(
           ? "🚘 *Passageiro pediu o modelo/perfil do seu veículo no OpenRide (0% taxa)*"
           : "🚗 *Nova viagem avulsa no OpenRide (0% taxa)*";
 
+  const safePickupLabel = sanitizeExternalAlertField(request.pickup.zoneLabel, 120) || "Embarque";
+  const safeDropoffLabel = sanitizeExternalAlertField(request.dropoff.zoneLabel, 120) || "Destino";
+  const safePrefModel = request.preferredVehicleModel
+    ? sanitizeExternalAlertField(request.preferredVehicleModel, 60)
+    : "";
   const prefParts: string[] = [];
-  if (request.preferredVehicleModel) prefParts.push(request.preferredVehicleModel);
+  if (safePrefModel) prefParts.push(safePrefModel);
   if (request.preferredVehicleClass) prefParts.push(request.preferredVehicleClass.toUpperCase());
   const prefLine = prefParts.length > 0 ? [`🚘 *Preferência de veículo:* ${prefParts.join(" · ")}`] : [];
 
   return [
     headerLine,
     `📍 *Distância até o embarque:* ${anchorLine}`,
-    `🟢 *Origem:* ${request.pickup.zoneLabel}`,
-    `🏁 *Destino:* ${request.dropoff.zoneLabel}`,
+    `🟢 *Origem:* ${safePickupLabel}`,
+    `🏁 *Destino:* ${safeDropoffLabel}`,
     `🛣️ *Trajeto:* ~${request.estimatedDistanceKm.toFixed(1).replace(".", ",")} km (${request.estimatedDurationMin} min)`,
     `💰 *Faixa do passageiro:* ${priceRange} (100% seu)`,
     ...prefLine,
@@ -649,8 +655,10 @@ export function formatOpenRidesDigestMessage(
       minute: "2-digit",
     });
     const newBadge = item.isNew ? "🆕 " : "";
+    const safePickup = sanitizeExternalAlertField(req.pickup.zoneLabel, 120) || "Embarque";
+    const safeDropoff = sanitizeExternalAlertField(req.dropoff.zoneLabel, 120) || "Destino";
     lines.push(
-      `*${idx + 1}. ${newBadge}${req.pickup.zoneLabel} → ${req.dropoff.zoneLabel}*`,
+      `*${idx + 1}. ${newBadge}${safePickup} → ${safeDropoff}*`,
       `📍 ${anchorLine} · ~${req.estimatedDistanceKm.toFixed(1).replace(".", ",")} km (${req.estimatedDurationMin} min)`,
       `💰 ${priceRange} (100% seu) · 🕒 ${when}`,
       `👉 ${claimUrl}`,
@@ -681,7 +689,9 @@ export function formatBookingConfirmedDriverMessage(input: {
 }): string {
   const links = buildRideNavigationLinks(input.pickup, input.dropoff);
   const base = input.publicBaseUrl.replace(/\/+$/, "");
-  const cleanLine = (s: string) => s.replace(/[\r\n]+/g, " ").trim();
+  const cleanLine = (s: string) => sanitizeExternalAlertField(s, 120);
+  const safePickup = sanitizeExternalAlertField(input.pickup.zoneLabel, 120) || "Embarque";
+  const safeDropoff = sanitizeExternalAlertField(input.dropoff.zoneLabel, 120) || "Destino";
   const when = new Date(input.scheduledAtIso).toLocaleString("pt-BR", {
     timeZone: "America/Sao_Paulo",
     day: "2-digit",
@@ -706,8 +716,8 @@ export function formatBookingConfirmedDriverMessage(input: {
 
   lines.push(
     `💰 *Valor fechado:* ${formatBrlCents(input.fareCents)} (100% seu)`,
-    `🟢 *Embarque:* ${cleanLine(input.pickup.zoneLabel)} (${input.pickup.lat.toFixed(5)}, ${input.pickup.lng.toFixed(5)})`,
-    `🏁 *Destino:* ${cleanLine(input.dropoff.zoneLabel)}`,
+    `🟢 *Embarque:* ${safePickup} (${input.pickup.lat.toFixed(5)}, ${input.pickup.lng.toFixed(5)})`,
+    `🏁 *Destino:* ${safeDropoff}`,
     "",
     `📍 *1. Ir até o embarque / GPS do cliente (Maps):*`,
     links.pickupNavigationUrl,

@@ -3,6 +3,8 @@
   const DB_NAME = "openride_safety_recordings_v1";
   const STORE_CHUNKS = "chunks";
   const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+  const activeDbHandles = new Set();
+  const activeControllers = new Set();
 
   function esc(str) {
     return String(str ?? "")
@@ -27,8 +29,66 @@
           store.createIndex("byRecording", "recordingId", { unique: false });
         }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        activeDbHandles.add(db);
+        db.onversionchange = () => {
+          try {
+            db.close();
+          } catch {
+            // ignore
+          }
+          activeDbHandles.delete(db);
+        };
+        resolve(db);
+      };
       req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function wipeAllSafetyLocalCache() {
+    for (const ctrl of [...activeControllers]) {
+      try {
+        ctrl.wipeMemory?.();
+      } catch {
+        // ignore
+      }
+    }
+    for (const db of [...activeDbHandles]) {
+      try {
+        db.close();
+      } catch {
+        // ignore
+      }
+      activeDbHandles.delete(db);
+    }
+    if (!("indexedDB" in window)) return;
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      const timer = setTimeout(finish, 1500);
+      try {
+        const req = indexedDB.deleteDatabase(DB_NAME);
+        req.onsuccess = () => {
+          clearTimeout(timer);
+          finish();
+        };
+        req.onerror = () => {
+          clearTimeout(timer);
+          finish();
+        };
+        req.onblocked = () => {
+          clearTimeout(timer);
+          finish();
+        };
+      } catch {
+        clearTimeout(timer);
+        finish();
+      }
     });
   }
 
@@ -486,7 +546,10 @@
           setMsg(esc(data.error || "Falha ao enviar para o cofre."), true);
           return;
         }
-        setMsg(`<span class="ok">✓ Cópia criptografada salva no Cofre de Emergência por 7 dias!</span>`);
+        // RT-P1-9 (LGPD): Purge plaintext IndexedDB chunks immediately once encrypted vault upload succeeds
+        await clearChunksFromIdb(recordingId);
+        state.orphanChunkCounts.delete(recordingId);
+        setMsg(`<span class="ok">✓ Cópia criptografada salva no Cofre de Emergência por 7 dias (cache local limpo)!</span>`);
         await refreshFromServer();
       } finally {
         if (btn) btn.disabled = false;
@@ -526,11 +589,57 @@
           setMsg(esc(data.error || "Falha ao enviar ao Google Drive."), true);
           return;
         }
+        // RT-P1-9 (LGPD): Purge plaintext IndexedDB chunks immediately once Google Drive upload succeeds
+        await clearChunksFromIdb(recordingId);
+        state.orphanChunkCounts.delete(recordingId);
         const linkHtml = data.driveWebUrl
           ? ` <a href="${esc(data.driveWebUrl)}" target="_blank" rel="noopener">Abrir no Google Drive ↗</a>`
           : "";
         setMsg(`<span class="ok">✓ Gravação salva na sua pasta "OpenRide Seguranca" no Google Drive!${linkHtml}</span>`);
         await refreshFromServer();
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    // RT-P2-11: Download encrypted vault recording via fetch() + header + Blob (never put ?token= in URL/history!)
+    async function downloadFromVault(recordingId, btn) {
+      if (btn) btn.disabled = true;
+      try {
+        const dlUrl = `${apiBase()}/${encodeURIComponent(recordingId)}/download?role=${encodeURIComponent(config.role)}`;
+        const headers = {};
+        if (!config.useSessionCookie && config.role !== "driver" && config.cancelToken) {
+          headers["x-openride-booking-token"] = config.cancelToken;
+        }
+        const res = await fetch(dlUrl, {
+          method: "GET",
+          credentials: "same-origin",
+          headers,
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          setMsg(esc(errData.error || "Não foi possível baixar a gravação do cofre."), true);
+          return;
+        }
+        const blob = await res.blob();
+        const mime = res.headers.get("content-type") || blob.type || "application/octet-stream";
+        const ext = mime.includes("mp4")
+          ? mime.startsWith("video/")
+            ? "mp4"
+            : "m4a"
+          : mime.includes("ogg")
+            ? "ogg"
+            : "webm";
+        const objUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = objUrl;
+        a.download = `openride-${config.bookingId}-${recordingId}.${ext}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(objUrl), 2500);
+      } catch {
+        setMsg("Erro de rede ao baixar gravação do cofre.", true);
       } finally {
         if (btn) btn.disabled = false;
       }
@@ -633,9 +742,7 @@
                   }
                 }
                 if (r.hasVaultCopy && r.status !== "PURGED") {
-                  const includeQueryToken = !config.useSessionCookie && config.role !== "driver" && config.cancelToken;
-                  const dlUrl = `${apiBase()}/${encodeURIComponent(r.recordingId)}/download?role=${encodeURIComponent(config.role)}${includeQueryToken ? `&token=${encodeURIComponent(config.cancelToken)}` : ""}`;
-                  btns.push(`<a class="btn secondary small" style="width:auto;margin:0;" href="${esc(dlUrl)}">⬇️ Baixar do Cofre</a>`);
+                  btns.push(`<button type="button" class="secondary small" style="width:auto;margin:0;" data-srec-op="download-vault" data-rec-id="${esc(r.recordingId)}">⬇️ Baixar do Cofre</button>`);
                 }
                 if (state.googleOAuthEnabled && !r.driveFileId && r.status !== "PURGED" && (local?.blob || r.hasVaultCopy)) {
                   btns.push(`<button type="button" class="green small" style="width:auto;margin:0;" data-srec-op="upload-drive" data-rec-id="${esc(r.recordingId)}">☁️ Enviar p/ Drive</button>`);
@@ -695,6 +802,7 @@
         else if (op === "stop") stopRecording();
         else if (op === "recover-orphan" && recId) void recoverOrphanRecording(recId, btn);
         else if (op === "download-local" && recId) downloadLocal(recId);
+        else if (op === "download-vault" && recId) void downloadFromVault(recId, btn);
         else if (op === "upload-vault" && recId) void uploadToVault(recId, btn);
         else if (op === "upload-drive" && recId) void uploadToDrive(recId, btn);
         else if (op === "delete" && recId) void deleteRecording(recId, btn);
@@ -717,17 +825,29 @@
     renderBody();
     void refreshFromServer();
 
-    return {
+    const controller = {
       refresh: refreshFromServer,
+      wipeMemory: () => {
+        if (state.recording) stopRecording();
+        state.localBlobs.clear();
+        state.orphanChunkCounts.clear();
+        state.serverRecordings = [];
+      },
       destroy: () => {
+        activeControllers.delete(controller);
         listenerAbort.abort();
         if (state.recording) stopRecording();
+        state.localBlobs.clear();
       },
     };
+    activeControllers.add(controller);
+    return controller;
   }
 
+  window.openrideWipeSafetyLocalCache = wipeAllSafetyLocalCache;
   window.OpenRideSafetyRecorder = {
     mount: createSessionController,
     sha256Hex,
+    wipeLocalCache: wipeAllSafetyLocalCache,
   };
 })();

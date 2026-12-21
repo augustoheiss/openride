@@ -1,6 +1,6 @@
 import { deriveBoardingCode, escapeHtml, formatCents, formatLocalPtBr, formatPayStatus, initDefaultBlockInputs, isUserEditingInside, normalizeSlugPreview, normalizeWaDigits, state } from "./state.js";
 import { applyCpkToPolicyGuard, createFinanceApiKey, deleteFinanceEntry, downloadWalletCsv, importWalletCsv, issueFinanceA2aToken, loadWalletConfigAndKeys, loadWalletSummary, onFinanceTypeChange, renderWalletPrivacyBanner, revokeFinanceApiKey, saveVehicleAndGoals, setWalletPeriod, submitFinanceEntry, submitManualShift, toggleFinanceCloudOptIn } from "./wallet.js";
-import { addTrustedPeer, beginTotp2faSetup, cancelTwoFaLogin, changeDriverPassword, confirmTotp2faSetup, deleteDriverAvatar, deleteMyDriverAccount, disableDriver2fa, disconnectDriverGoogleDrive, enableEmail2fa, exportMyLgpdData, initAccountListeners, loadDashboard, loadDriverVehicleCatalogOnce, loadPeers, logout, removeTrustedPeer, renderAvatarAndPrivacy, renderDriverGoogleDriveStatus, renderGoogleLinkStatus, renderTwoFactorSection, renderWhatsAppAlertPrefs, revokeAllTrustedDevices, savePixKey, savePolicy, saveProfilePrivacy, saveVehicleInfo, saveWhatsAppAlertPrefs, sendEmailAlertTest, sendWhatsAppAlertTest, uploadDriverAvatar } from "./account.js";
+import { addTrustedPeer, beginTotp2faSetup, cancelTwoFaLogin, changeDriverPassword, confirmTotp2faSetup, deleteDriverAvatar, deleteMyDriverAccount, disableDriver2fa, disconnectDriverGoogleDrive, enableEmail2fa, exportMyLgpdData, initAccountListeners, loadDashboard, loadDriverVehicleCatalogOnce, loadPeers, logout, removeTrustedPeer, renderAvatarAndPrivacy, renderDriverGoogleDriveStatus, renderGoogleLinkStatus, renderTwoFactorSection, renderWhatsAppAlertPrefs, revokeAllTrustedDevices, savePixKey, savePolicy, saveProfilePrivacy, saveVehicleInfo, saveWhatsAppAlertPrefs, sendEmailAlertTest, sendWhatsAppAlertTest, startDriverGoogleLink, unlinkDriverGoogle, uploadDriverAvatar } from "./account.js";
 import { connectLiveAlerts, disableDriverWebPush, enableBrowserNotifications, enableDriverWebPush, initDriverGpsMap, initGpsPushListeners, openLiveCentralWindow, renderDriverPushButtonState, restorePersistedOnlineState, sendBasePositionOnline, sendDriverBookingNudge, toggleDriverLiveGps } from "./gps-push.js";
 import { renderKycCard, uploadKycDocument } from "./kyc.js";
 import { acceptOpenRequest, advanceOnRoute, blockWindow, cancelDriverBooking, closeDriverChat, closeDriverSafetyModal, completeBooking, declineDirectRequest, initRidesChatListeners, loadOpenRequests, openDriverChat, openDriverSafetyModal, retryRefund, sendRealGps, submitDriverPassengerRecommendation, triggerDriverSos, unblockWindow, updateRideStatus } from "./rides-chat.js";
@@ -510,6 +510,12 @@ export async function bootstrap() {
       hidden.value = resetToken;
       wrap.classList.remove("hidden");
     }
+    // RT-P2-11: Strip resetToken from browser URL/history/Referer immediately
+    if (window.history && window.history.replaceState) {
+      const cleanUrl = new URL(location.href);
+      cleanUrl.searchParams.delete("resetToken");
+      window.history.replaceState({}, "", cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+    }
   }
 
   const rawHash = location.hash.replace("#", "");
@@ -642,6 +648,8 @@ const DRIVER_CLICK_ACTIONS = {
   closeDriverChat: () => closeDriverChat(),
   closeDriverSafetyModal: () => closeDriverSafetyModal(),
   triggerDriverSos: () => triggerDriverSos(),
+  startDriverGoogleLink: () => startDriverGoogleLink(),
+  unlinkDriverGoogle: () => unlinkDriverGoogle(),
   disconnectDriverGoogleDrive: () => disconnectDriverGoogleDrive(),
   sendDriverBookingNudge: () => sendDriverBookingNudge(),
   copyAgentDid: () => copyAgentDid(),
@@ -654,6 +662,7 @@ document.getElementById("publicSlugInput")?.addEventListener("input", () => upda
 document.getElementById("walletAnchorDate")?.addEventListener("change", () => loadWalletSummary());
 document.getElementById("finEntryType")?.addEventListener("change", () => onFinanceTypeChange());
 document.getElementById("showAvatarPubliclyCheck")?.addEventListener("change", () => saveProfilePrivacy());
+document.getElementById("showLiveOnPublicMapCheck")?.addEventListener("change", () => saveProfilePrivacy());
 
 // Delegated click handlers (zero inline JS handlers — strict CSP script-src 'self')
 document.addEventListener("click", (ev) => {

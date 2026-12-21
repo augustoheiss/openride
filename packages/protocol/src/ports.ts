@@ -145,6 +145,7 @@ export interface BookingLiveTrackingRecord {
   boardingPinEnc?: string;
   boardingPinVerifiedAtIso?: string;
   boardingPinFailedAttempts?: number;
+  boardingPinTotalFailedAttempts?: number;
   boardingPinLockedUntilIso?: string;
   shareTokenHash?: string;
   shareTokenEnc?: string;
@@ -345,8 +346,26 @@ export interface ScheduleLedgerPort {
     bookingId: string;
     nowIso?: string;
     maxAttempts?: number;
+    maxLifetimeAttempts?: number;
     lockMinutes?: number;
-  }): { failedAttempts: number; lockedUntilIso?: string; locked: boolean } | null;
+  }): {
+    failedAttempts: number;
+    totalFailedAttempts: number;
+    lockedUntilIso?: string;
+    locked: boolean;
+    permanentlyLocked: boolean;
+    justTriggeredLockout: boolean;
+  } | null;
+  claimRefundRetry?(
+    driverId: string,
+    bookingId: string,
+    nowIso?: string,
+  ): BookingSettlementRecord | null;
+  releaseRefundRetryToPending?(
+    driverId: string,
+    bookingId: string,
+    nowIso?: string,
+  ): boolean;
   resetBoardingPinAttempts?(driverId: string, bookingId: string, nowIso?: string): void;
   recordEarlyTerminationAudit?(input: {
     driverId: string;

@@ -1196,13 +1196,17 @@ export class DriverAgentExecutor implements AgentExecutor {
 
     // SOVEREIGN DETERMINISTIC POLICY GUARD — never trusts LLM output blindly
     try {
+      // RT-P2-7: Include extraWaitMinutes surcharge in multi-service (tow/freight/delivery) counter-offer floor
+      const extraWaitSurchargeCents =
+        Math.max(0, counter.extraWaitMinutes) * this.opts.policy.extraWaitPerMinCents;
+      const minServiceRoleFloorCents = stored.offer.fareCents + extraWaitSurchargeCents;
       if (
         effectiveRole !== "mobility.passenger.private" &&
-        proposal.proposedFareCents < stored.offer.fareCents
+        proposal.proposedFareCents < minServiceRoleFloorCents
       ) {
         throw new PolicyViolationError(
           "POLICY_FLOOR_VIOLATION",
-          `Counter-offer R$ ${centsToBrl(proposal.proposedFareCents).toFixed(2)} cannot reduce deterministic service-role quote floor R$ ${stored.offer.fareBrl.toFixed(2)} for '${effectiveRole}'`,
+          `Counter-offer R$ ${centsToBrl(proposal.proposedFareCents).toFixed(2)} cannot fall below service-role quote floor + extra wait surcharge R$ ${centsToBrl(minServiceRoleFloorCents).toFixed(2)} for '${effectiveRole}'`,
         );
       }
       validateProposedOffer(

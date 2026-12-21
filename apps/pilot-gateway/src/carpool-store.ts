@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
   CARPOOL_MAX_DAILY_ROUTES_PER_DRIVER,
+  computeCarpoolSegmentSeatCents,
   evaluateCarpoolCostCap,
   normalizeZone,
   type CarpoolRoutePublishInput,
@@ -535,7 +536,14 @@ export class SqliteCarpoolStore {
       }
 
       const bookingId = `cpb_${crypto.randomBytes(8).toString("hex")}`;
-      const totalCostShareCents = route.costSharePerSeatCents * seats;
+      // RT-P2-2: Cap passenger seat cost-share proportionally to their actual pickup->dropoff segment
+      const perSeatCents = computeCarpoolSegmentSeatCents({
+        waypoints: route.waypoints,
+        pickupIdx,
+        dropoffIdx,
+        fullRouteSeatCents: route.costSharePerSeatCents,
+      });
+      const totalCostShareCents = perSeatCents * seats;
       const pixPayload = input.pixPayloadBuilder?.(totalCostShareCents, bookingId);
       const pickupPt = route.waypoints[pickupIdx]!;
       const dropoffPt = route.waypoints[dropoffIdx]!;

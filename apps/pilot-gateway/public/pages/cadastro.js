@@ -373,11 +373,24 @@ fetch("/api/public/vehicle-catalog")
   })
   .catch(() => {});
 
+// RT-P2-11: Only display Google prefill banner when authenticated by signed HttpOnly cookie on server (never trust spoofable URL query params!)
 const regParams = new URLSearchParams(location.search);
-if (regParams.get("googleEmail")) {
-  document.getElementById("email").value = regParams.get("googleEmail");
-  if (regParams.get("googleName")) {
-    document.getElementById("displayName").value = regParams.get("googleName");
+if (regParams.has("googleSignup") || regParams.has("googleEmail") || regParams.has("googleNotice")) {
+  if (window.history && window.history.replaceState) {
+    const cleanUrl = new URL(location.href);
+    cleanUrl.searchParams.delete("googleSignup");
+    cleanUrl.searchParams.delete("googleEmail");
+    cleanUrl.searchParams.delete("googleName");
+    cleanUrl.searchParams.delete("googleNotice");
+    window.history.replaceState({}, "", cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
   }
-  document.getElementById("googlePrefillBanner").classList.remove("hidden");
 }
+fetch("/api/auth/google/pending-signup", { credentials: "same-origin" })
+  .then((r) => (r.ok ? r.json() : null))
+  .then((pending) => {
+    if (!pending || pending.pending !== true) return;
+    if (pending.email) document.getElementById("email").value = pending.email;
+    if (pending.name) document.getElementById("displayName").value = pending.name;
+    document.getElementById("googlePrefillBanner").classList.remove("hidden");
+  })
+  .catch(() => {});

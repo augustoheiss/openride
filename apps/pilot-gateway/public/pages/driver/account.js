@@ -83,16 +83,130 @@ export function renderGoogleLinkStatus(linked) {
   const row = document.getElementById("googleLinkRow");
   const txt = document.getElementById("googleLinkStatusText");
   const btn = document.getElementById("googleLinkActionBtn");
+  const unlinkBtn = document.getElementById("googleUnlinkActionBtn");
   if (!row) return;
   row.classList.toggle("hidden", !state.driverGoogleOAuthEnabled);
   if (txt) {
     txt.textContent = state.lastGoogleLinkedState
       ? "🔑 Login com Google vinculado a esta conta."
-      : "Login com Google ainda não vinculado (vincule explicitamente estando logado).";
+      : "Login com Google ainda não vinculado (vincule explicitamente com confirmação de senha).";
   }
   if (btn) {
     btn.classList.toggle("hidden", state.lastGoogleLinkedState);
   }
+  if (unlinkBtn) {
+    unlinkBtn.classList.toggle("hidden", !state.lastGoogleLinkedState);
+  }
+}
+
+export async function startDriverGoogleLink() {
+  const msg = document.getElementById("twofaCardMsg");
+  const currentPassword = window.openridePromptModal
+    ? await window.openridePromptModal({
+        title: "Confirmar vinculação de conta Google",
+        message: "Por segurança (step-up auth), digite sua senha atual antes de vincular sua conta Google.",
+        inputLabel: "Senha atual",
+        inputType: "password",
+        placeholder: "Sua senha atual",
+        confirmLabel: "Continuar",
+        cancelLabel: "Cancelar",
+        minLength: 4,
+      })
+    : window.prompt("Digite sua senha atual para vincular sua conta Google:");
+  if (!currentPassword) return;
+
+  let totpCode = "";
+  const sendIntent = async () =>
+    fetch("/api/me/google-link/intent", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ currentPassword, totpCode: totpCode || undefined }),
+    });
+
+  let res = await sendIntent();
+  let data = await res.json().catch(() => ({}));
+  if (res.status === 403 && data.code === "TWO_FACTOR_STEP_UP_REQUIRED") {
+    totpCode =
+      (window.openridePromptModal
+        ? await window.openridePromptModal({
+            title: "Código 2FA (Autenticador)",
+            message: "Digite o código de 6 dígitos do seu aplicativo autenticador (TOTP).",
+            inputLabel: "Código 2FA",
+            inputType: "text",
+            placeholder: "000000",
+            confirmLabel: "Confirmar",
+            cancelLabel: "Cancelar",
+            minLength: 6,
+          })
+        : window.prompt("Digite o código 2FA (6 dígitos):")) || "";
+    if (!totpCode.trim()) return;
+    res = await sendIntent();
+    data = await res.json().catch(() => ({}));
+  }
+
+  if (!res.ok || !data.startUrl) {
+    if (msg) msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível iniciar a vinculação Google.")}</span>`;
+    return;
+  }
+  location.href = data.startUrl;
+}
+
+export async function unlinkDriverGoogle() {
+  const msg = document.getElementById("twofaCardMsg");
+  const currentPassword = window.openridePromptModal
+    ? await window.openridePromptModal({
+        title: "Desvincular conta Google",
+        message: "Digite sua senha atual para desvincular o login com Google desta conta.",
+        inputLabel: "Senha atual",
+        inputType: "password",
+        placeholder: "Sua senha atual",
+        confirmLabel: "Desvincular",
+        cancelLabel: "Cancelar",
+        danger: true,
+        minLength: 4,
+      })
+    : window.prompt("Digite sua senha atual para desvincular sua conta Google:");
+  if (!currentPassword) return;
+
+  let totpCode = "";
+  const sendUnlink = async () =>
+    fetch("/api/me/google-link", {
+      method: "DELETE",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ currentPassword, totpCode: totpCode || undefined }),
+    });
+
+  let res = await sendUnlink();
+  let data = await res.json().catch(() => ({}));
+  if (res.status === 403 && data.code === "TWO_FACTOR_STEP_UP_REQUIRED") {
+    totpCode =
+      (window.openridePromptModal
+        ? await window.openridePromptModal({
+            title: "Código 2FA (Autenticador)",
+            message: "Digite o código de 6 dígitos do seu aplicativo autenticador (TOTP).",
+            inputLabel: "Código 2FA",
+            inputType: "text",
+            placeholder: "000000",
+            confirmLabel: "Desvincular",
+            cancelLabel: "Cancelar",
+            danger: true,
+            minLength: 6,
+          })
+        : window.prompt("Digite o código 2FA (6 dígitos):")) || "";
+    if (!totpCode.trim()) return;
+    res = await sendUnlink();
+    data = await res.json().catch(() => ({}));
+  }
+
+  if (!res.ok) {
+    if (msg) msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível desvincular conta Google.")}</span>`;
+    return;
+  }
+  renderGoogleLinkStatus(false);
+  if (msg) msg.innerHTML = `<span class="ok">${escapeHtml(data.message || "Conta Google desvinculada.")}</span>`;
+  if (window.openrideToast) window.openrideToast("Conta Google desvinculada!", "success");
 }
 
 export function renderDriverGoogleDriveStatus(connected) {
@@ -191,6 +305,13 @@ export async function logout() {
   } catch {
     // ignore
   }
+  try {
+    if (typeof window.openrideWipeSafetyLocalCache === "function") {
+      await window.openrideWipeSafetyLocalCache();
+    }
+  } catch {
+    // ignore
+  }
   sessionStorage.removeItem("openride_admin_token");
   state.legacyToken = "";
   state.authMode = "none";
@@ -233,6 +354,7 @@ export function renderAvatarAndPrivacy(data) {
   const img = document.getElementById("meAvatarPreview");
   const delBtn = document.getElementById("deleteAvatarBtn");
   const pubCheck = document.getElementById("showAvatarPubliclyCheck");
+  const liveMapCheck = document.getElementById("showLiveOnPublicMapCheck");
   if (img && delBtn) {
     if (data.hasAvatar && data.avatarUrl) {
       img.src = `${data.avatarUrl}?v=${Date.now()}`;
@@ -245,6 +367,9 @@ export function renderAvatarAndPrivacy(data) {
   }
   if (pubCheck && data.profilePrivacy) {
     pubCheck.checked = Boolean(data.profilePrivacy.showAvatarPublicly);
+  }
+  if (liveMapCheck && data.profilePrivacy) {
+    liveMapCheck.checked = data.profilePrivacy.showLiveOnPublicMap !== false;
   }
 }
 
@@ -300,14 +425,19 @@ export async function deleteDriverAvatar() {
 export async function saveProfilePrivacy() {
   const msg = document.getElementById("avatarPrivacyMsg");
   const showAvatarPublicly = document.getElementById("showAvatarPubliclyCheck").checked;
+  const liveMapEl = document.getElementById("showLiveOnPublicMapCheck");
+  const showLiveOnPublicMap = liveMapEl ? liveMapEl.checked : true;
   const res = await fetch("/api/me/profile-privacy", {
     method: "PUT",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ showAvatarPublicly, publicProfileDiscreet: true }),
+    body: JSON.stringify({ showAvatarPublicly, showLiveOnPublicMap, publicProfileDiscreet: true }),
   });
   if (res.ok) {
-    msg.innerHTML = `<span class="ok">${showAvatarPublicly ? "Foto visível também no seu link público." : "Modo discreto: foto revelada somente após você aceitar a corrida."}</span>`;
+    const mapTxt = showLiveOnPublicMap
+      ? "Região H3 (~460 m) visível no mapa quando Online."
+      : "Invisível no mapa público /map (alertas privados continuam ativos).";
+    msg.innerHTML = `<span class="ok">${showAvatarPublicly ? "Foto visível também no seu link público." : "Modo discreto: foto revelada somente após você aceitar a corrida."} ${mapTxt}</span>`;
   }
 }
 
@@ -754,6 +884,9 @@ export async function deleteMyDriverAccount() {
       if (pwInput) pwInput.value = "";
       try {
         localStorage.removeItem("openride_last_driver_v1");
+        if (typeof window.openrideWipeSafetyLocalCache === "function") {
+          await window.openrideWipeSafetyLocalCache();
+        }
         const lw = await waitForLocalWallet();
         if (lw && deletedDriverId && typeof lw.wipeDriverData === "function") {
           await lw.wipeDriverData(deletedDriverId);

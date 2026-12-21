@@ -129,9 +129,11 @@ import {
   type DriverFinanceContext,
 } from "./routes/wallet-routes.js";
 import {
+  buildAvatarScopedToken as signAvatarScopedToken,
   computeDynamicEtaKmMin,
   getClientIp,
   safeWriteSse,
+  sweepExpiredShareTrackingStreams,
   timingSafeEqualString,
   validateRealModeSecrets,
 } from "./gateway-helpers.js";
@@ -383,15 +385,12 @@ export async function startPilotGateway(
   }, 6 * 3_600_000);
   kycPurgeTimer.unref();
 
-  const loginRateLimiter = new SlidingWindowRateLimiter(
-    options.loginRateLimitMax ?? 5,
-    options.loginRateLimitWindowMs ?? 15 * 60_000,
-  );
+  const loginRateLimiter = new SlidingWindowRateLimiter(options.loginRateLimitMax ?? 5, options.loginRateLimitWindowMs ?? 15 * 60_000);
   const loginIpRateLimiter = new SlidingWindowRateLimiter(25, 15 * 60_000);
-  const reviewerRateLimiter = new SlidingWindowRateLimiter(
-    options.loginRateLimitMax ?? 5,
-    options.loginRateLimitWindowMs ?? 15 * 60_000,
-  );
+  const reviewerRateLimiter = new SlidingWindowRateLimiter(options.loginRateLimitMax ?? 5, options.loginRateLimitWindowMs ?? 15 * 60_000);
+  const adminGlobalRateLimiter = new SlidingWindowRateLimiter(15, 15 * 60_000);
+  const emailLoginRateLimiter = new SlidingWindowRateLimiter(12, 15 * 60_000);
+  const emailResetRateLimiter = new SlidingWindowRateLimiter(3, 15 * 60_000);
   const registerRateLimiter = new SlidingWindowRateLimiter(10, 15 * 60_000);
   const openRequestRateLimiter = new SlidingWindowRateLimiter(10, 15 * 60_000);
   const telemetryPingRateLimiter = new SlidingWindowRateLimiter(60, 60_000);
@@ -1554,15 +1553,10 @@ export async function startPilotGateway(
     cancelTokensByIdempotency.set(idempotencyKey, token);
   };
 
-  // Live passenger booking tracking SSE clients (keyed by `${driverId}:${bookingId}`)
   const bookingTrackingClients = new Map<string, Set<express.Response>>();
   const shareTrackingClients = new Map<string, Set<express.Response>>();
-  const buildAvatarScopedToken = (driverId: string, bookingId: string, cancelToken: string): string => {
-    return crypto
-      .createHmac("sha256", networkSecret)
-      .update(`avatar:${driverId}:${bookingId}:${cancelToken}`)
-      .digest("base64url");
-  };
+  const buildAvatarScopedToken = (driverId: string, bookingId: string, cancelToken: string): string =>
+    signAvatarScopedToken(networkSecret, driverId, bookingId, cancelToken, Math.floor(nowFn().getTime() / 1000) + 4 * 3600);
 
   // SEC-P1-4 fix: ALWAYS derive scoped `?at=` from settlement.cancelTokenHash when bookingId is present (even on SSE without raw token)
   const buildDriverAvatarUrl = (
@@ -1781,6 +1775,13 @@ export async function startPilotGateway(
     sharedLedger: multiplexer.sharedLedger,
     liveNotifications,
     onTrackingChanged: pushBookingTrackingUpdate,
+    onSweepExpiredShareStreams: (nowMs) =>
+      sweepExpiredShareTrackingStreams({
+        shareTrackingClients,
+        getBookingSettlement: (d, b) => multiplexer.sharedLedger.getBookingSettlement(d, b),
+        getBookingTracking: (d, b) => multiplexer.sharedLedger.getBookingTracking(d, b),
+        nowMs,
+      }),
     nowFn,
     intervalMs: options.rideMonitorIntervalMs,
   });
@@ -2621,6 +2622,9 @@ export async function startPilotGateway(
     loginRateLimiter,
     loginIpRateLimiter,
     reviewerRateLimiter,
+    adminGlobalRateLimiter,
+    emailLoginRateLimiter,
+    emailResetRateLimiter,
     registerRateLimiter,
     openRequestRateLimiter,
     telemetryPingRateLimiter,
@@ -2739,19 +2743,12 @@ export async function startPilotGateway(
     createWalletAndMoedaRouter({
       requireDriverSession: (req, res) => {
         const session = resolveSessionDriver(req);
-        if (!session) {
-          res.status(401).json({ error: "Faça login com sua conta de motorista." });
-          return null;
-        }
+        if (!session) { res.status(401).json({ error: "Faça login com sua conta de motorista." }); return null; }
         return session;
       },
       getDriverFinanceContext: buildDriverFinanceContext,
       listAllDriverFinanceContexts: () => {
-        // Only inspect accounts that explicitly opted into Cloud Vault so unapproved / Local-First accounts never spawn empty SQLite files on disk!
-        const ids = new Set<string>([
-          ...drivers.keys(),
-          ...auth.listAccounts().map((a) => a.driverId),
-        ]);
+        const ids = new Set<string>([...drivers.keys(), ...auth.listAccounts().map((a) => a.driverId)]);
         const list: DriverFinanceContext[] = [];
         for (const id of ids) {
           if (!auth.getFinanceCloudSyncEnabled(id)) continue;
@@ -2763,10 +2760,8 @@ export async function startPilotGateway(
       isCloudSyncEnabled: (driverId) => auth.getFinanceCloudSyncEnabled(driverId),
       setCloudSyncEnabled: (driverId, enabled) => auth.setFinanceCloudSyncEnabled(driverId, enabled),
       isDriverActiveForA2a: (driverId) => !requireKyc || drivers.has(driverId),
-      peerAuth,
-      apiKeyRateLimiter: financeApiKeyRateLimiter,
-      getClientIp,
-      nowMs: () => nowFn().getTime(),
+      verifySharedFinanceApiKey: (rawKey, nowIso) => multiplexer.sharedFinanceStore.verifyFinanceApiKey(rawKey, nowIso),
+      peerAuth, apiKeyRateLimiter: financeApiKeyRateLimiter, getClientIp, nowMs: () => nowFn().getTime(),
     }),
   );
 

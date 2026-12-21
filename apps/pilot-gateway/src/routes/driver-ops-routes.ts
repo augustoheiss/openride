@@ -1556,8 +1556,16 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       const nowMs = nowFn().getTime();
       const nowIso = new Date(nowMs).toISOString();
       const rawPin = typeof req.body?.boardingPin === "string" ? req.body.boardingPin.trim() : "";
+      const MAX_LIFETIME_PIN_ATTEMPTS = 15;
       let pinVerifiedNow = false;
       if (rawPin) {
+        if ((existing?.boardingPinTotalFailedAttempts ?? 0) >= MAX_LIFETIME_PIN_ATTEMPTS) {
+          return res.status(423).json({
+            code: "BOARDING_PIN_EXHAUSTED",
+            error:
+              "PIN de embarque bloqueado permanentemente após excesso de tentativas incorretas. Peça ao passageiro para confirmar o embarque diretamente no app dele.",
+          });
+        }
         if (
           existing?.boardingPinLockedUntilIso &&
           Date.parse(existing.boardingPinLockedUntilIso) > nowMs
@@ -1581,8 +1589,41 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
             bookingId,
             nowIso,
             maxAttempts: 5,
+            maxLifetimeAttempts: MAX_LIFETIME_PIN_ATTEMPTS,
             lockMinutes: 15,
           });
+          if (attempt?.justTriggeredLockout) {
+            void liveNotifications
+              .publish({
+                ownerType: "passenger_booking",
+                ownerId: `${session.driverId}:${bookingId}`,
+                category: "security_alert",
+                title: attempt.permanentlyLocked
+                  ? "Alerta de segurança: PIN de embarque bloqueado"
+                  : "Alerta: múltiplas tentativas incorretas de PIN",
+                body: attempt.permanentlyLocked
+                  ? "O PIN de embarque atingiu o limite máximo de erros e foi desativado. Caso esteja no veículo, confirme o embarque manualmente no seu app."
+                  : "Foram detectadas 5 tentativas incorretas do seu PIN de embarque. Só forneça o código presencialmente ao embarcar.",
+                url: "/book",
+                badge: "SEGURANCA",
+                pushTag: `openride-pin-lock-${bookingId}-${attempt.totalFailedAttempts}`,
+                metadata: {
+                  bookingId,
+                  driverId: session.driverId,
+                  totalFailedAttempts: attempt.totalFailedAttempts,
+                  permanentlyLocked: attempt.permanentlyLocked,
+                },
+              })
+              .catch(() => undefined);
+          }
+          if (attempt?.permanentlyLocked) {
+            return res.status(423).json({
+              code: "BOARDING_PIN_EXHAUSTED",
+              totalFailedAttempts: attempt.totalFailedAttempts,
+              error:
+                "PIN de embarque bloqueado permanentemente após 15 tentativas incorretas. O passageiro foi notificado e precisa confirmar o embarque no app dele.",
+            });
+          }
           if (attempt?.locked) {
             const retryAfterSeconds = attempt.lockedUntilIso
               ? Math.max(1, Math.ceil((Date.parse(attempt.lockedUntilIso) - nowMs) / 1000))
@@ -1590,12 +1631,14 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
             res.setHeader("Retry-After", String(retryAfterSeconds));
             return res.status(429).json({
               code: "BOARDING_PIN_LOCKED",
-              error: `PIN bloqueado temporariamente após 5 tentativas incorretas. Aguarde ${retryAfterSeconds}s ou peça ao passageiro para confirmar o embarque no app dele.`,
+              totalFailedAttempts: attempt.totalFailedAttempts,
+              error: `PIN bloqueado temporariamente após 5 tentativas incorretas (${attempt.totalFailedAttempts}/${MAX_LIFETIME_PIN_ATTEMPTS}). Aguarde ${retryAfterSeconds}s ou peça ao passageiro para confirmar o embarque no app dele.`,
             });
           }
           return res.status(422).json({
             code: "INVALID_BOARDING_PIN",
             remainingAttempts: Math.max(0, 5 - (attempt?.failedAttempts ?? 1)),
+            totalFailedAttempts: attempt?.totalFailedAttempts ?? 1,
             error: "PIN de embarque incorreto. Peça ao passageiro o código de 4 dígitos exibido na tela dele.",
           });
         }
@@ -1604,10 +1647,11 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       }
 
       if (nextStatus === "IN_PROGRESS" && strictRideLifecycle) {
+        const hasPassengerExplicitConfirm = Boolean(existing?.passengerBoardingConfirmedAtIso);
         const hasBoardingProof =
           pinVerifiedNow ||
           Boolean(existing?.boardingPinVerifiedAtIso) ||
-          Boolean(existing?.passengerBoardingConfirmedAtIso);
+          hasPassengerExplicitConfirm;
         if (existing?.boardingPinHash && !hasBoardingProof) {
           return res.status(422).json({
             code: "BOARDING_PIN_REQUIRED",
@@ -1615,9 +1659,21 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
               "Informe o PIN de embarque de 4 dígitos do passageiro (ou aguarde o passageiro confirmar o embarque no app) para iniciar a corrida.",
           });
         }
-        if (slot && !hasBoardingProof) {
+        if (slot) {
           const schedMs = Date.parse(slot.startAtIso);
-          if (Number.isFinite(schedMs) && nowMs < schedMs - 60 * 60_000) {
+          // RT-P2-1: Hard >3h early-start block even with PIN unless passenger explicitly confirms boarding in their app
+          if (
+            Number.isFinite(schedMs) &&
+            nowMs < schedMs - 180 * 60_000 &&
+            !hasPassengerExplicitConfirm
+          ) {
+            return res.status(409).json({
+              code: "TOO_EARLY_TO_START",
+              error:
+                "Faltam mais de 3 horas para o horário agendado. Para iniciar tão adiantado, o passageiro precisa confirmar o embarque explicitamente no app dele.",
+            });
+          }
+          if (Number.isFinite(schedMs) && nowMs < schedMs - 60 * 60_000 && !hasBoardingProof) {
             return res.status(409).json({
               code: "TOO_EARLY_TO_START",
               error:
@@ -2386,6 +2442,18 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
 
       const bookingId = String(req.params.bookingId);
+      // RT-P2-6: Rate-limit refund retries per driver+booking to prevent PSP flooding
+      const retryRateKey = `retry-refund:${session.driverId}:${bookingId}`;
+      const retryRate = alertTestRateLimiter.check(retryRateKey);
+      if (!retryRate.allowed) {
+        res.setHeader("Retry-After", String(retryRate.retryAfterSeconds));
+        return res.status(429).json({
+          code: "RETRY_REFUND_RATE_LIMITED",
+          error: `Muitas tentativas de reenvio de estorno. Aguarde ${retryRate.retryAfterSeconds}s.`,
+        });
+      }
+      alertTestRateLimiter.recordFailure(retryRateKey);
+
       const settlement = srv.ledger.getBookingSettlement(session.driverId, bookingId);
       if (!settlement) {
         return res.status(404).json({ error: "Reserva não encontrada." });
@@ -2403,20 +2471,52 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         settlement.refundedCents <= 0
       ) {
         return res.status(409).json({
+          code: "REFUND_ALREADY_IN_PROGRESS_OR_NOT_PENDING",
           error: `Esta reserva não possui estorno pendente (status atual: ${settlement.paymentStatus}).`,
         });
       }
 
-      const retryRes = await paymentAdapter.refundPixPayment({
-        providerDriverId: session.driverId,
+      // RT-P2-6: Atomic BEGIN IMMEDIATE claim (`refund_pending -> refunding`) BEFORE awaiting bank PSP HTTP
+      const claimed = srv.ledger.claimRefundRetry?.(
+        session.driverId,
         bookingId,
-        endToEndId: settlement.endToEndId,
-        refundId: settlement.refundId,
-        amountCents: settlement.refundedCents,
-        reason: settlement.cancelReason ?? "retry_refund",
-      });
+        nowFn().toISOString(),
+      );
+      if (srv.ledger.claimRefundRetry && !claimed) {
+        return res.status(409).json({
+          code: "REFUND_ALREADY_IN_PROGRESS_OR_NOT_PENDING",
+          error: "Estorno já está em processamento por outra requisição ou não está mais pendente.",
+        });
+      }
+
+      let retryRes;
+      try {
+        retryRes = await paymentAdapter.refundPixPayment({
+          providerDriverId: session.driverId,
+          bookingId,
+          endToEndId: settlement.endToEndId,
+          refundId: settlement.refundId,
+          amountCents: settlement.refundedCents,
+          reason: settlement.cancelReason ?? "retry_refund",
+        });
+      } catch (err) {
+        srv.ledger.releaseRefundRetryToPending?.(
+          session.driverId,
+          bookingId,
+          nowFn().toISOString(),
+        );
+        return res.status(502).json({
+          code: "PSP_NETWORK_ERROR",
+          error: err instanceof Error ? err.message : "Erro ao contatar PSP para reenvio do estorno.",
+        });
+      }
 
       if (!retryRes.ok) {
+        srv.ledger.releaseRefundRetryToPending?.(
+          session.driverId,
+          bookingId,
+          nowFn().toISOString(),
+        );
         return res.status(502).json({ code: retryRes.code, error: retryRes.reason });
       }
 
@@ -2584,17 +2684,26 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
             if (id !== directEphemeralId) telemetry.removeVehicle(id);
           }
         }
-        trackDriverEphemeralId(session.driverId, directEphemeralId);
-        vehicle = telemetry.ingestPing({
-          ephemeralId: directEphemeralId,
-          lat,
-          lng,
-          speedKmh,
-          headingDeg,
-          status: "available",
-          vehicleClass: srv.policy.vehicleClass,
-          bookableDriverId: session.driverId,
-        });
+        const profilePrivacy = auth.getDriverProfilePrivacy(session.driverId);
+        if (!profilePrivacy.showLiveOnPublicMap) {
+          // RT-P1-8: Discreet drivers stay online for private radius dispatch without appearing on public /map
+          telemetry.removeVehicle(directEphemeralId);
+          vehicle = undefined;
+        } else {
+          // RT-P1-8 (LGPD): Never publish exact home/garage GPS on public /map — snap available pins to H3 Res-8 (~460 m)
+          const snapped = snapToH3Center(lat, lng, 8);
+          trackDriverEphemeralId(session.driverId, directEphemeralId);
+          vehicle = telemetry.ingestPing({
+            ephemeralId: directEphemeralId,
+            lat: snapped.lat,
+            lng: snapped.lng,
+            speedKmh: 0,
+            headingDeg: undefined,
+            status: "available",
+            vehicleClass: srv.policy.vehicleClass,
+            bookableDriverId: session.driverId,
+          });
+        }
       }
       broadcastTelemetrySnapshot();
       void dispatchPendingOpenRidesForDriver(session.driverId, { ignoreCooldown: false });

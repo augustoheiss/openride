@@ -46,8 +46,8 @@ function detectImageType(buf: Buffer): { mimeType: AvatarMimeType; ext: string }
 
 /**
  * Strictly strips EXIF / XMP / IPTC / APP1..APP15 (except APP0 JFIF & APP2 ICC_PROFILE) and COM
- * segments from JPEG buffers so smartphone GPS coordinates & device serials NEVER leak publicly (LGPD!).
- * Rejects malformed/truncated pre-SOS headers instead of returning unstripped bytes.
+ * segments from JPEG buffers AND parses entropy-coded SOS scans through the first real EOI (0xFF 0xD9),
+ * truncating 100% of trailing bytes after EOI (blocks Android Motion Photo / Ultra HDR / polyglot EXIF leaks).
  */
 export function stripJpegMetadata(buf: Buffer): Buffer {
   if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) {
@@ -55,21 +55,65 @@ export function stripJpegMetadata(buf: Buffer): Buffer {
   }
   const parts: Buffer[] = [buf.subarray(0, 2)];
   let pos = 2;
-  let reachedScanOrEnd = false;
+  let sawSos = false;
+  let sawEoi = false;
   while (pos + 1 < buf.length) {
     if (buf[pos] !== 0xff) {
-      throw new AvatarValidationError("Imagem JPEG malformada (segmento inválido antes do scan).", 400);
+      throw new AvatarValidationError("Imagem JPEG malformada (segmento inválido).", 400);
     }
     let markerPos = pos + 1;
     while (markerPos < buf.length && buf[markerPos] === 0xff) markerPos += 1;
     if (markerPos >= buf.length) break;
     const marker = buf[markerPos]!;
-    // SOS (Start of Scan, 0xDA) or EOI (0xD9): keep remainder verbatim
-    if (marker === 0xda || marker === 0xd9) {
-      parts.push(buf.subarray(pos));
-      reachedScanOrEnd = true;
+
+    // EOI (0xD9): emit clean 2-byte EOI and discard ALL trailing bytes (Motion Photo / Ultra HDR / XMP trailers)
+    if (marker === 0xd9) {
+      parts.push(Buffer.from([0xff, 0xd9]));
+      sawEoi = true;
       break;
     }
+
+    // SOS (Start of Scan, 0xDA): validate header, copy scan entropy data, stop at next real marker (handles progressive JPEGs & post-EOI trailers)
+    if (marker === 0xda) {
+      if (markerPos + 2 >= buf.length) {
+        throw new AvatarValidationError("Imagem JPEG truncada no marcador SOS.", 400);
+      }
+      const sosLen = buf.readUInt16BE(markerPos + 1);
+      const sosHeaderEnd = markerPos + 1 + sosLen;
+      if (sosLen < 2 || sosHeaderEnd > buf.length) {
+        throw new AvatarValidationError("Cabeçalho SOS JPEG truncado ou corrompido.", 400);
+      }
+      sawSos = true;
+      let scanPos = sosHeaderEnd;
+      let nextMarkerStart = -1;
+      while (scanPos < buf.length) {
+        if (buf[scanPos] !== 0xff) {
+          scanPos += 1;
+          continue;
+        }
+        const ffStart = scanPos;
+        let mPos = scanPos + 1;
+        while (mPos < buf.length && buf[mPos] === 0xff) mPos += 1;
+        if (mPos >= buf.length) {
+          break;
+        }
+        const b = buf[mPos]!;
+        // 0x00 is byte-stuffed literal 0xFF; 0xD0..0xD7 are inline RST restart markers
+        if (b === 0x00 || (b >= 0xd0 && b <= 0xd7)) {
+          scanPos = mPos + 1;
+          continue;
+        }
+        nextMarkerStart = ffStart;
+        break;
+      }
+      if (nextMarkerStart < 0) {
+        throw new AvatarValidationError("Imagem JPEG incompleta (sem marcador EOI após SOS).", 400);
+      }
+      parts.push(buf.subarray(pos, nextMarkerStart));
+      pos = nextMarkerStart;
+      continue;
+    }
+
     // Standalone RST / TEM markers have no length field
     if ((marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) {
       parts.push(buf.subarray(pos, markerPos + 1));
@@ -95,7 +139,7 @@ export function stripJpegMetadata(buf: Buffer): Buffer {
     }
     pos = segEnd;
   }
-  if (!reachedScanOrEnd) {
+  if (!sawSos || !sawEoi) {
     throw new AvatarValidationError("Imagem JPEG incompleta (sem marcador SOS/EOI).", 400);
   }
   return Buffer.concat(parts);
@@ -135,26 +179,40 @@ export function stripPngMetadata(buf: Buffer): Buffer {
   return Buffer.concat(parts);
 }
 
+const ALLOWED_WEBP_CHUNKS = new Set(["VP8 ", "VP8L", "VP8X", "ALPH", "ANIM", "ANMF", "ICCP"]);
+const WEBP_IMAGE_PAYLOAD_CHUNKS = new Set(["VP8 ", "VP8L", "ANMF"]);
+
 /**
- * Strictly strips EXIF and XMP RIFF chunks from WebP buffers, clears EXIF/XMP flags in VP8X,
- * and updates RIFF container length. Rejects truncated/malformed chunks instead of falling back.
+ * Strictly allows only safe WebP visual chunks (`VP8 `, `VP8L`, `VP8X`, `ALPH`, `ANIM`, `ANMF`, `ICCP`),
+ * strips EXIF, XMP and any unknown/proprietary chunks, clears EXIF/XMP flags in VP8X, requires an image
+ * payload chunk, rejects trailing bytes past RIFF length, and updates RIFF container length.
  */
 export function stripWebpMetadata(buf: Buffer): Buffer {
   if (buf.length < 16) {
     throw new AvatarValidationError("Imagem WebP inválida ou corrompida.", 400);
   }
+  const declaredRiffSize = buf.readUInt32LE(4);
+  const declaredRiffEnd = 8 + declaredRiffSize;
+  if (declaredRiffSize < 4 || declaredRiffEnd > buf.length) {
+    throw new AvatarValidationError("Cabeçalho RIFF WebP truncado ou corrompido.", 400);
+  }
+  if (declaredRiffEnd !== buf.length) {
+    throw new AvatarValidationError("Imagem WebP rejeitada: bytes extras após o container RIFF.", 400);
+  }
+
   const chunks: Buffer[] = [];
   let pos = 12;
   let modified = false;
-  while (pos + 8 <= buf.length) {
+  let hasImagePayload = false;
+  while (pos + 8 <= declaredRiffEnd) {
     const fourcc = buf.subarray(pos, pos + 4).toString("ascii");
     const chunkSize = buf.readUInt32LE(pos + 4);
     const paddedSize = chunkSize + (chunkSize % 2);
     const chunkEnd = pos + 8 + paddedSize;
-    if (chunkEnd > buf.length) {
+    if (chunkEnd > declaredRiffEnd) {
       throw new AvatarValidationError("Imagem WebP truncada ou corrompida.", 400);
     }
-    if (fourcc === "EXIF" || fourcc === "XMP ") {
+    if (!ALLOWED_WEBP_CHUNKS.has(fourcc)) {
       modified = true;
     } else if (fourcc === "VP8X" && chunkSize >= 10) {
       const vp8xCopy = Buffer.from(buf.subarray(pos, chunkEnd));
@@ -166,9 +224,16 @@ export function stripWebpMetadata(buf: Buffer): Buffer {
       }
       chunks.push(vp8xCopy);
     } else {
+      if (WEBP_IMAGE_PAYLOAD_CHUNKS.has(fourcc)) hasImagePayload = true;
       chunks.push(buf.subarray(pos, chunkEnd));
     }
     pos = chunkEnd;
+  }
+  if (pos !== declaredRiffEnd) {
+    throw new AvatarValidationError("Imagem WebP com bytes remanescentes inválidos.", 400);
+  }
+  if (!hasImagePayload) {
+    throw new AvatarValidationError("Imagem WebP sem bloco visual (VP8/VP8L/ANMF).", 400);
   }
   if (!modified) return buf;
   const body = Buffer.concat(chunks);

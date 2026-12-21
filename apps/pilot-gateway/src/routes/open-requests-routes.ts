@@ -8,6 +8,7 @@ import {
   type RideBookingReceipt,
 } from "@openride/protocol";
 import crypto from "node:crypto";
+import { snapToH3Center } from "@openride/telemetry";
 import { sanitizeVehicleFeatures, type VehicleFeatureCode } from "../vehicle-catalog.js";
 import { type OpenRideRequestPublic } from "../open-ride-board.js";
 import { renderPixQrSvgDataUri } from "../support-pix.js";
@@ -95,10 +96,16 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
         srv.policy.serviceRoles && srv.policy.serviceRoles.length > 0
           ? srv.policy.serviceRoles
           : [srv.policy.primaryRole ?? "mobility.passenger.private"];
+      const maxBoardKm = Math.min(150, Math.max(alertPrefs.alertRadiusKm * 2, 60));
       const openRequests = openRideBoard
         .listOpenRequestsForDriver(session.driverId, nowIso, driverRoles)
         .map((r) => {
-        const deadheadKm = Number(haversineKm(resolvedAnchor, r.pickup).toFixed(2));
+          const deadheadKm = Number(haversineKm(resolvedAnchor, r.pickup).toFixed(2));
+          return { r, deadheadKm };
+        })
+        // RT-P1-8: Enforce server-side metro geographic filter on open_board rides (direct_only addressed to this driver always passes)
+        .filter(({ r, deadheadKm }) => r.visibility === "direct_only" || deadheadKm <= maxBoardKm)
+        .map(({ r, deadheadKm }) => {
         const prof = calculateProfitability(
           {
             tripKm: Math.max(0.5, r.estimatedDistanceKm),
@@ -136,8 +143,25 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
           recommendations,
           maxRecommendations: 3,
         });
+        // RT-P1-8 (LGPD): Before atomic accept, approximate pickup/dropoff to H3 Res-8 (~460 m) and withhold free-text notes
+        const pickupApprox = snapToH3Center(r.pickup.lat, r.pickup.lng, 8);
+        const dropoffApprox = snapToH3Center(r.dropoff.lat, r.dropoff.lng, 8);
+        const hasNotes = Boolean(r.notes && r.notes.trim().length > 0);
         return {
           ...r,
+          pickup: {
+            ...r.pickup,
+            lat: pickupApprox.lat,
+            lng: pickupApprox.lng,
+          },
+          dropoff: {
+            ...r.dropoff,
+            lat: dropoffApprox.lat,
+            lng: dropoffApprox.lng,
+          },
+          coordinatesApproximate: true,
+          notes: undefined,
+          hasNotes,
           passengerId: maskedPassengerId,
           passengerRequestedRidesCount: paxProfile.totalRequestedRides,
           passengerProfile: {

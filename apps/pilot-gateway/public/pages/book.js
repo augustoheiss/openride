@@ -2322,11 +2322,64 @@ document.getElementById("paxResetForm")?.addEventListener("submit", async (e) =>
   }
 });
 
+// RT-P1-9 (LGPD): Wipe active booking/request tokens, SSE streams, and plaintext IndexedDB safety recordings on logout/delete
+async function clearAllPassengerLocalState() {
+  clearActiveBookingFromStorage();
+  clearOpenRequestFromStorage();
+  try {
+    localStorage.removeItem(PAX_SID_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  if (liveBookingEvt) {
+    liveBookingEvt.close();
+    liveBookingEvt = null;
+  }
+  if (openRequestEvt) {
+    openRequestEvt.close();
+    openRequestEvt = null;
+  }
+  if (passengerGpsWatchId !== null && navigator.geolocation) {
+    navigator.geolocation.clearWatch(passengerGpsWatchId);
+    passengerGpsWatchId = null;
+  }
+  if (passengerSafetyRecorderCtrl) {
+    try {
+      passengerSafetyRecorderCtrl.destroy();
+    } catch {
+      // ignore
+    }
+    passengerSafetyRecorderCtrl = null;
+  }
+  currentOffer = null;
+  currentReceipt = null;
+  currentCancelToken = null;
+  currentBoardingPin = null;
+  currentShareTrackingUrl = null;
+  currentOpenRequest = null;
+  currentOpenRequestToken = null;
+  currentLiveStatus = null;
+  prevLiveStatus = null;
+  passengerRidesCache = [];
+  chatMessagesCache = [];
+  document.getElementById("receiptCard")?.classList.add("hidden");
+  document.getElementById("openRequestCard")?.classList.add("hidden");
+  document.getElementById("quoteCard")?.classList.add("hidden");
+  try {
+    if (typeof window.openrideWipeSafetyLocalCache === "function") {
+      await window.openrideWipeSafetyLocalCache();
+    }
+  } catch {
+    // ignore
+  }
+}
+
 async function passengerLogout() {
   await fetch("/api/passenger/auth/logout", { method: "POST", credentials: "same-origin" });
   loggedInPassenger = null;
+  await clearAllPassengerLocalState();
   await refreshPassengerAuthState();
-  if (window.openrideToast) window.openrideToast("Sessão encerrada.", "success");
+  if (window.openrideToast) window.openrideToast("Sessão encerrada e dados locais limpos.", "success");
 }
 
 async function deletePassengerAccountUi() {
@@ -2380,6 +2433,7 @@ async function deletePassengerAccountUi() {
     return;
   }
   loggedInPassenger = null;
+  await clearAllPassengerLocalState();
   await refreshPassengerAuthState();
   if (window.openrideToast) window.openrideToast("Conta de passageiro excluída e dados purgados (LGPD).", "success");
 }
@@ -2530,6 +2584,49 @@ async function init() {
   document.getElementById("maxPriceBrl").addEventListener("input", () => { userEditedPrice = true; });
 
   const params = new URLSearchParams(location.search);
+  const verifyEmailTokenParam = params.get("verifyEmailToken");
+  if (verifyEmailTokenParam && verifyEmailTokenParam.length >= 16) {
+    // RT-P2-4: Strip token from URL immediately and require explicit user confirmation via CSRF-protected POST
+    if (window.history && window.history.replaceState) {
+      const cleanUrl = new URL(location.href);
+      cleanUrl.searchParams.delete("verifyEmailToken");
+      window.history.replaceState({}, "", cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+    }
+    const okConfirm = window.openrideConfirmModal
+      ? await window.openrideConfirmModal({
+          title: "Confirmar e-mail da conta OpenRide",
+          message:
+            "Clique no botão abaixo para confirmar seu endereço de e-mail com segurança e ativar sua conta de passageiro.",
+          confirmLabel: "Confirmar meu e-mail",
+          cancelLabel: "Cancelar",
+        })
+      : window.confirm("Deseja confirmar seu endereço de e-mail da conta OpenRide agora?");
+    if (okConfirm) {
+      try {
+        const verRes = await fetch("/api/passenger/auth/verify-email", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: verifyEmailTokenParam }),
+        });
+        const verData = await verRes.json().catch(() => ({}));
+        if (verRes.ok && verData.ok) {
+          if (window.openrideToast) {
+            window.openrideToast(
+              verData.message || "E-mail confirmado com sucesso! Sua conta está ativa.",
+              "success",
+            );
+          }
+        } else if (window.openrideToast) {
+          window.openrideToast(verData.error || "Link de confirmação inválido ou expirado.", "error");
+        }
+      } catch {
+        if (window.openrideToast) {
+          window.openrideToast("Erro de rede ao confirmar seu e-mail.", "error");
+        }
+      }
+    }
+  }
   if (params.get("emailVerified") === "1" && window.openrideToast) {
     window.openrideToast("E-mail confirmado com sucesso! Sua conta está ativa.", "success");
   }
