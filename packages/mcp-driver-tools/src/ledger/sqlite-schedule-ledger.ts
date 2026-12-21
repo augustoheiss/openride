@@ -1650,12 +1650,26 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
       const slot = this.db
         .prepare(`SELECT status FROM schedule_slots WHERE driver_id = ? AND booking_id = ?`)
         .get(driverId, bookingId) as { status?: string } | undefined;
-      if (!slot || slot.status === "CANCELLED" || slot.status === "EXPIRED") {
+      if (
+        !slot ||
+        slot.status === "CANCELLED" ||
+        slot.status === "EXPIRED" ||
+        slot.status === "COMPLETED"
+      ) {
+        return null;
+      }
+      const settlement = this.db
+        .prepare(`SELECT ride_status FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+        .get(driverId, bookingId) as { ride_status?: string } | undefined;
+      if (settlement?.ride_status === "COMPLETED" || settlement?.ride_status === "CANCELLED") {
         return null;
       }
       const existing = this.db
         .prepare(`SELECT * FROM booking_live_tracking WHERE driver_id = ? AND booking_id = ?`)
         .get(driverId, bookingId) as unknown as TrackingRow | undefined;
+      if (existing?.live_status === "COMPLETED" || existing?.live_status === "CANCELLED") {
+        return null;
+      }
       if (!existing) {
         this.db
           .prepare(
@@ -2001,7 +2015,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
            ON t.booking_id = s.booking_id AND t.driver_id = s.driver_id
          WHERE s.passenger_id = ?
            AND s.ride_status = 'CONFIRMED'
-           AND t.live_status = 'IN_PROGRESS'
+           AND t.live_status IN ('EN_ROUTE_PICKUP', 'ARRIVED_PICKUP', 'IN_PROGRESS')
          LIMIT 1`,
       )
       .get(passengerId);

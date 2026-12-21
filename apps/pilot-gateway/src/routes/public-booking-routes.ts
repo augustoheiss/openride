@@ -640,6 +640,13 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
               "Faça login com sua conta de passageiro verificada (e-mail ou Google) antes de solicitar uma cotação.",
           });
         }
+        // Wave-29 anti-self-farming: block driver self-booking via matching email/Google identity
+        if (paxSession && localSrv && auth.isSameIdentityAsDriver(localSrv.driverId, paxSession.passengerId)) {
+          return res.status(403).json({
+            code: "SELF_BOOKING_FORBIDDEN",
+            error: "Não é permitido solicitar cotação ou agendar corridas com a sua própria conta de motorista.",
+          });
+        }
 
         // SEC-A3: Always issue server-side guest_<random> for unauthenticated callers (never trust client pax_*)
         const effectiveQuotePassengerId = paxSession
@@ -781,6 +788,13 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
           return res.status(403).json({
             code: "QUOTE_PASSENGER_MISMATCH",
             error: "Esta cotação pertence a outro passageiro.",
+          });
+        }
+        // Wave-29 anti-self-farming: also guard after handoff in case providerDriverId resolves to caller's own driver account
+        if (auth.isSameIdentityAsDriver(offer.providerDriverId, passengerId)) {
+          return res.status(403).json({
+            code: "SELF_BOOKING_FORBIDDEN",
+            error: "Não é permitido confirmar corridas com a sua própria conta de motorista.",
           });
         }
 
@@ -1313,6 +1327,22 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
               "O SOS só pode ser acionado quando a corrida está ativa ou dentro de 60 minutos do horário agendado.",
           });
         }
+      } else if (liveStatus === "EN_ROUTE_PICKUP" || liveStatus === "ARRIVED_PICKUP") {
+        const startMs = slot?.startAtIso ? Date.parse(slot.startAtIso) : Number.NaN;
+        const hasPassengerExplicitConfirm = Boolean(
+          existingBefore?.passengerBoardingConfirmedAtIso,
+        );
+        if (
+          Number.isFinite(startMs) &&
+          ((startMs - nowMs > 180 * 60_000 && !hasPassengerExplicitConfirm) ||
+            nowMs - startMs > 24 * 3_600_000)
+        ) {
+          return res.status(409).json({
+            code: "SOS_RIDE_NOT_ACTIVE",
+            error:
+              "O SOS não pode ser acionado fora da janela válida da corrida agendada.",
+          });
+        }
       } else if (liveStatus === "COMPLETED" || liveStatus === "CANCELLED") {
         const endedRef =
           settlement?.completedAtIso ?? settlement?.cancelledAtIso ?? existingBefore?.updatedAtIso;
@@ -1404,34 +1434,51 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
       publicConfirmRateLimiter.recordFailure(boardRateKey);
       const srv = drivers.get(driverId);
       if (!srv) return res.status(404).json({ error: "Motorista não encontrado." });
+      const existingBefore = srv.ledger.getBookingTracking(driverId, bookingId);
+      const settlementBefore = srv.ledger.getBookingSettlement(driverId, bookingId);
+      if (
+        settlementBefore?.rideStatus === "COMPLETED" ||
+        settlementBefore?.rideStatus === "CANCELLED" ||
+        existingBefore?.liveStatus === "COMPLETED" ||
+        existingBefore?.liveStatus === "CANCELLED"
+      ) {
+        return res.status(409).json({
+          code: "RIDE_ALREADY_ENDED",
+          error: "Não é possível confirmar o embarque em uma corrida já concluída ou cancelada.",
+        });
+      }
+      const wasAlreadyConfirmed = Boolean(existingBefore?.passengerBoardingConfirmedAtIso);
       const nowIso = nowFn().toISOString();
       const updated = srv.ledger.confirmPassengerBoarding?.(driverId, bookingId, nowIso);
       if (!updated) {
         return res.status(409).json({
-          error: "Não foi possível confirmar o embarque (reserva cancelada ou não encontrada).",
+          error: "Não foi possível confirmar o embarque (reserva concluída, cancelada ou não encontrada).",
         });
       }
-      pushBookingTrackingUpdate(driverId, bookingId);
-      pushDriverAlert({
-        timestampIso: nowIso,
-        agentId: driverId,
-        phase: "booking_confirmed",
-        summary: `✅ Passageiro confirmou embarque e dados do veículo na reserva ${bookingId} — pronto para Pix no início da viagem.`,
-        data: { bookingId, passengerBoardingConfirmedAtIso: updated.passengerBoardingConfirmedAtIso },
-      });
-      void liveNotifications.publish({
-        ownerType: "driver",
-        ownerId: driverId,
-        category: "boarding_confirmed",
-        title: "✅ Passageiro Confirmou Embarque!",
-        body: `Dados do veículo e motorista conferidos na reserva ${bookingId}. Pronto para Pix e início da viagem.`,
-        url: "/meu-painel",
-        badge: "EMBARQUE",
-        pushTag: `boarding-${bookingId}`,
-        metadata: { bookingId },
-      });
+      if (!wasAlreadyConfirmed) {
+        pushBookingTrackingUpdate(driverId, bookingId);
+        pushDriverAlert({
+          timestampIso: nowIso,
+          agentId: driverId,
+          phase: "booking_confirmed",
+          summary: `✅ Passageiro confirmou embarque e dados do veículo na reserva ${bookingId} — pronto para Pix no início da viagem.`,
+          data: { bookingId, passengerBoardingConfirmedAtIso: updated.passengerBoardingConfirmedAtIso },
+        });
+        void liveNotifications.publish({
+          ownerType: "driver",
+          ownerId: driverId,
+          category: "boarding_confirmed",
+          title: "✅ Passageiro Confirmou Embarque!",
+          body: `Dados do veículo e motorista conferidos na reserva ${bookingId}. Pronto para Pix e início da viagem.`,
+          url: "/meu-painel",
+          badge: "EMBARQUE",
+          pushTag: `boarding-${bookingId}`,
+          metadata: { bookingId },
+        });
+      }
       return res.json({
         ok: true,
+        alreadyConfirmed: wasAlreadyConfirmed,
         passengerBoardingConfirmedAtIso: updated.passengerBoardingConfirmedAtIso,
         tracking: buildBookingTrackingSnapshot(driverId, bookingId, {
           passengerToken: access.token,

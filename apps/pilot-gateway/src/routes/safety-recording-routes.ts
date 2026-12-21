@@ -203,6 +203,75 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
 
   const lastRecordingNotifyAtMs = new Map<string, number>();
 
+  /**
+   * Wave-29: Enforces bounded recording/upload windows so old COMPLETED or far-future CONFIRMED
+   * rides cannot be abused for post-hoc disk exhaustion, fake notifications or permanent legal_hold stuffing.
+   */
+  const checkRecordingTimeWindow = (input: {
+    driverId: string;
+    bookingId: string;
+    settlement: { rideStatus: string; completedAtIso?: string };
+    storageMode: SafetyRecordingStorageMode;
+    action: "start" | "upload";
+    recStartedAtIso?: string;
+    nowMs: number;
+  }): { ok: true } | { ok: false; code: string; error: string } => {
+    const { driverId, bookingId, settlement, storageMode, action, recStartedAtIso, nowMs } = input;
+    if (settlement.rideStatus === "CANCELLED") {
+      return {
+        ok: false,
+        code: "RECORDING_RIDE_CANCELLED",
+        error: "Não é possível iniciar ou enviar gravação em uma corrida já cancelada.",
+      };
+    }
+
+    const tracking = multiplexer.sharedLedger.getBookingTracking(driverId, bookingId);
+    if (settlement.rideStatus === "COMPLETED" || tracking?.liveStatus === "COMPLETED") {
+      const endedRef = settlement.completedAtIso ?? tracking?.updatedAtIso;
+      const endedMs = endedRef ? Date.parse(endedRef) : Number.NaN;
+      if (Number.isFinite(endedMs)) {
+        let maxGraceMs = 30 * 60_000;
+        if (action === "start" && storageMode === "external_seal") {
+          maxGraceMs = 24 * 3_600_000;
+        } else if (action === "upload" && recStartedAtIso) {
+          const startedMs = Date.parse(recStartedAtIso);
+          if (Number.isFinite(startedMs) && startedMs <= endedMs + 30 * 60_000) {
+            maxGraceMs = 60 * 60_000;
+          }
+        }
+        if (nowMs - endedMs > maxGraceMs) {
+          return {
+            ok: false,
+            code: "RECORDING_WINDOW_EXPIRED",
+            error:
+              storageMode === "external_seal"
+                ? "A janela de 24 horas após a conclusão da corrida para registrar selo externo expirou."
+                : "A janela de gravação/envio após o encerramento da corrida expirou.",
+          };
+        }
+      }
+      return { ok: true };
+    }
+
+    const liveStatus = tracking?.liveStatus ?? "CONFIRMED";
+    if (
+      liveStatus === "CONFIRMED" &&
+      !tracking?.passengerBoardingConfirmedAtIso
+    ) {
+      const slot = multiplexer.sharedLedger.getBookingById(driverId, bookingId);
+      const startMs = slot?.startAtIso ? Date.parse(slot.startAtIso) : Number.NaN;
+      if (Number.isFinite(startMs) && startMs - nowMs > 180 * 60_000) {
+        return {
+          ok: false,
+          code: "RECORDING_RIDE_NOT_ACTIVE",
+          error:
+            "Gravações de segurança só podem ser iniciadas com a corrida ativa ou dentro de 3 horas do horário agendado.",
+        };
+      }
+    }
+    return { ok: true };
+  };
+
   // Start a new safety recording session (notifies transparency indicator on tracking snapshot)
   router.post("/api/bookings/:driverId/:bookingId/recordings/start", (req, res) => {
     const driverId = String(req.params.driverId ?? "").trim();
@@ -220,29 +289,6 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
       });
     }
     chatRateLimiter.recordFailure(actorRateKey);
-
-    if (settlement.rideStatus === "CANCELLED") {
-      return res.status(409).json({
-        error: "Não é possível iniciar gravação em uma corrida já cancelada.",
-      });
-    }
-
-    const allRoleRecordings = multiplexer.sharedLedger
-      .listSafetyRecordingsForBooking(driverId, bookingId)
-      .filter((r) => r.recordedByRole === actor.role);
-    // RT-P1-6: Cap total lifetime recordings per role/booking (INCLUDING PURGED) to block start->delete flooding
-    if (allRoleRecordings.length >= MAX_TOTAL_RECORDINGS_PER_ROLE_PER_BOOKING) {
-      return res.status(429).json({
-        code: "RECORDING_TOTAL_LIMIT_REACHED",
-        error: `Limite total de ${MAX_TOTAL_RECORDINGS_PER_ROLE_PER_BOOKING} gravações criadas nesta corrida atingido.`,
-      });
-    }
-    const existing = allRoleRecordings.filter((r) => r.status !== "PURGED");
-    if (existing.length >= MAX_RECORDINGS_PER_ROLE_PER_BOOKING) {
-      return res.status(429).json({
-        error: `Limite máximo de ${MAX_RECORDINGS_PER_ROLE_PER_BOOKING} gravações por corrida atingido.`,
-      });
-    }
 
     const mediaKind: SafetyRecordingMediaKind =
       req.body?.mediaKind === "video"
@@ -274,6 +320,38 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
     }
 
     const nowMs = nowFn().getTime();
+    const windowCheck = checkRecordingTimeWindow({
+      driverId,
+      bookingId,
+      settlement,
+      storageMode,
+      action: "start",
+      nowMs,
+    });
+    if (!windowCheck.ok) {
+      return res.status(409).json({
+        code: windowCheck.code,
+        error: windowCheck.error,
+      });
+    }
+
+    const allRoleRecordings = multiplexer.sharedLedger
+      .listSafetyRecordingsForBooking(driverId, bookingId)
+      .filter((r) => r.recordedByRole === actor.role);
+    // RT-P1-6: Cap total lifetime recordings per role/booking (INCLUDING PURGED) to block start->delete flooding
+    if (allRoleRecordings.length >= MAX_TOTAL_RECORDINGS_PER_ROLE_PER_BOOKING) {
+      return res.status(429).json({
+        code: "RECORDING_TOTAL_LIMIT_REACHED",
+        error: `Limite total de ${MAX_TOTAL_RECORDINGS_PER_ROLE_PER_BOOKING} gravações criadas nesta corrida atingido.`,
+      });
+    }
+    const existing = allRoleRecordings.filter((r) => r.status !== "PURGED");
+    if (existing.length >= MAX_RECORDINGS_PER_ROLE_PER_BOOKING) {
+      return res.status(429).json({
+        error: `Limite máximo de ${MAX_RECORDINGS_PER_ROLE_PER_BOOKING} gravações por corrida atingido.`,
+      });
+    }
+
     const nowIso = new Date(nowMs).toISOString();
     const recordingId = `rec_${crypto.randomBytes(10).toString("hex")}`;
     const created = multiplexer.sharedLedger.createSafetyRecording({
@@ -446,6 +524,21 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
             "Esta gravação já possui cópia imutável no cofre de emergência. Inicie um novo registro para enviar outra mídia.",
         });
       }
+      const uploadWindowCheck = checkRecordingTimeWindow({
+        driverId,
+        bookingId,
+        settlement: resolved.settlement,
+        storageMode: "emergency_vault",
+        action: "upload",
+        recStartedAtIso: rec.startedAtIso,
+        nowMs: nowFn().getTime(),
+      });
+      if (!uploadWindowCheck.ok) {
+        return res.status(409).json({
+          code: uploadWindowCheck.code,
+          error: uploadWindowCheck.error,
+        });
+      }
 
       const rawBase64 = String(req.body?.dataBase64 ?? "").trim();
       if (!rawBase64) {
@@ -600,6 +693,21 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
         });
       }
       if (rawBase64) {
+        const driveUploadWindow = checkRecordingTimeWindow({
+          driverId,
+          bookingId,
+          settlement: resolved.settlement,
+          storageMode: "google_drive",
+          action: "upload",
+          recStartedAtIso: rec.startedAtIso,
+          nowMs: nowFn().getTime(),
+        });
+        if (!driveUploadWindow.ok) {
+          return res.status(409).json({
+            code: driveUploadWindow.code,
+            error: driveUploadWindow.error,
+          });
+        }
         const cleanB64 = rawBase64.replace(/^data:[^;]+;base64,/i, "");
         const maxB64Chars = Math.ceil((MAX_SAFETY_RECORDING_BYTES * 4) / 3) + 128;
         if (cleanB64.length > maxB64Chars) {

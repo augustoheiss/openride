@@ -117,6 +117,7 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
   const getNowMs = () => (deps.nowMs ? deps.nowMs() : Date.now());
   const apiKeyLimiter = deps.apiKeyRateLimiter ?? new SlidingWindowRateLimiter(20, 15 * 60_000);
   const walletWriteRateLimiter = new SlidingWindowRateLimiter(10, 60_000);
+  const walletEntryWriteRateLimiter = new SlidingWindowRateLimiter(60, 60_000);
   const resolveIp = (req: express.Request): string =>
     deps.getClientIp ? deps.getClientIp(req) : req.ip || req.socket.remoteAddress || "unknown";
 
@@ -434,6 +435,16 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
     if (!ctx) return res.status(404).json({ error: "Agente do motorista não encontrado." });
     if (!requireCloudOptIn(ctx.driverId, res)) return;
 
+    const rateKey = `wallet-entry:${ctx.driverId}`;
+    const rate = walletEntryWriteRateLimiter.check(rateKey);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitos lançamentos financeiros em sequência. Aguarde ${rate.retryAfterSeconds}s.`,
+      });
+    }
+    walletEntryWriteRateLimiter.recordFailure(rateKey);
+
     const parsed = CreateFinanceEntryInputSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({
@@ -442,12 +453,19 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
       });
     }
 
-    const entry = ctx.financeStore.recordEntry(
-      ctx.driverId,
-      { ...parsed.data, source: parsed.data.source ?? "manual" },
-      new Date(getNowMs()).toISOString(),
-    );
-    return res.status(201).json({ ok: true, entry });
+    try {
+      const entry = ctx.financeStore.recordEntry(
+        ctx.driverId,
+        { ...parsed.data, source: parsed.data.source ?? "manual" },
+        new Date(getNowMs()).toISOString(),
+      );
+      return res.status(201).json({ ok: true, entry });
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("WALLET_QUOTA_EXCEEDED")) {
+        return res.status(429).json({ code: "WALLET_QUOTA_EXCEEDED", error: err.message });
+      }
+      throw err;
+    }
   });
 
   router.delete("/api/me/wallet/entries/:entryId", (req, res) => {
@@ -803,16 +821,33 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
   router.post("/api/v1/finance/transactions", (req, res) => {
     const auth = resolveApiKeyAuth(req, res, "openride:finance:write");
     if ("error" in auth) return res.status(auth.status).json({ error: auth.error });
+    const rateKey = `wallet-tx:${auth.ctx.driverId}`;
+    const rate = walletEntryWriteRateLimiter.check(rateKey);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas transações em sequência. Aguarde ${rate.retryAfterSeconds}s.`,
+      });
+    }
+    walletEntryWriteRateLimiter.recordFailure(rateKey);
+
     const parsed = CreateFinanceEntryInputSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: "Transação inválida.", details: parsed.error.issues });
     }
-    const entry = auth.ctx.financeStore.recordEntry(
-      auth.ctx.driverId,
-      { ...parsed.data, source: parsed.data.source ?? "a2a_agent" },
-      new Date(getNowMs()).toISOString(),
-    );
-    return res.status(201).json({ ok: true, transaction: entry });
+    try {
+      const entry = auth.ctx.financeStore.recordEntry(
+        auth.ctx.driverId,
+        { ...parsed.data, source: parsed.data.source ?? "a2a_agent" },
+        new Date(getNowMs()).toISOString(),
+      );
+      return res.status(201).json({ ok: true, transaction: entry });
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("WALLET_QUOTA_EXCEEDED")) {
+        return res.status(429).json({ code: "WALLET_QUOTA_EXCEEDED", error: err.message });
+      }
+      throw err;
+    }
   });
 
   router.post("/api/v1/finance/transactions/batch-sync", (req, res) => {

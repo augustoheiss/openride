@@ -43,6 +43,7 @@ import { RideChatService } from "../ride-chat.js";
 import { snapToH3Center } from "@openride/telemetry";
 import {
   getClientIp,
+  haversineKm,
   pickEditablePolicyFields,
   registerManagedSseClient,
   safeWriteSse,
@@ -1658,6 +1659,24 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         pinVerifiedNow = true;
       }
 
+      if (strictRideLifecycle && slot) {
+        const schedMs = Date.parse(slot.startAtIso);
+        const hasPassengerExplicitConfirm = Boolean(existing?.passengerBoardingConfirmedAtIso);
+        // Wave-29 / RT-P2-1: Block >3h early status escalation (EN_ROUTE_PICKUP, ARRIVED_PICKUP, IN_PROGRESS)
+        // unless passenger explicitly confirmed boarding in their app (prevents premature push spam & SOS gate bypass)
+        if (
+          Number.isFinite(schedMs) &&
+          nowMs < schedMs - 180 * 60_000 &&
+          !hasPassengerExplicitConfirm
+        ) {
+          return res.status(409).json({
+            code: "TOO_EARLY_TO_START",
+            error:
+              "Faltam mais de 3 horas para o horário agendado. Aguarde entrar na janela de 3 horas ou peça ao passageiro para confirmar o embarque adiantado no app dele.",
+          });
+        }
+      }
+
       if (nextStatus === "IN_PROGRESS" && strictRideLifecycle) {
         const hasPassengerExplicitConfirm = Boolean(existing?.passengerBoardingConfirmedAtIso);
         const hasBoardingProof =
@@ -1673,18 +1692,6 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         }
         if (slot) {
           const schedMs = Date.parse(slot.startAtIso);
-          // RT-P2-1: Hard >3h early-start block even with PIN unless passenger explicitly confirms boarding in their app
-          if (
-            Number.isFinite(schedMs) &&
-            nowMs < schedMs - 180 * 60_000 &&
-            !hasPassengerExplicitConfirm
-          ) {
-            return res.status(409).json({
-              code: "TOO_EARLY_TO_START",
-              error:
-                "Faltam mais de 3 horas para o horário agendado. Para iniciar tão adiantado, o passageiro precisa confirmar o embarque explicitamente no app dele.",
-            });
-          }
           if (Number.isFinite(schedMs) && nowMs < schedMs - 60 * 60_000 && !hasBoardingProof) {
             return res.status(409).json({
               code: "TOO_EARLY_TO_START",
@@ -1872,7 +1879,20 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           error: "Não é possível atualizar a localização de uma corrida já concluída ou cancelada.",
         });
       }
-      const liveStatus = existing?.liveStatus ?? "IN_PROGRESS";
+      // Wave-29: Never inject breadcrumbs while CONFIRMED or fabricate IN_PROGRESS when tracking is absent
+      if (
+        !existing ||
+        (existing.liveStatus !== "EN_ROUTE_PICKUP" &&
+          existing.liveStatus !== "ARRIVED_PICKUP" &&
+          existing.liveStatus !== "IN_PROGRESS")
+      ) {
+        return res.status(409).json({
+          code: "RIDE_NOT_ACTIVE_FOR_LOCATION",
+          error:
+            "Inicie o deslocamento (A caminho do embarque) antes de enviar a localização da corrida.",
+        });
+      }
+      const liveStatus = existing.liveStatus;
       const nowIso = nowFn().toISOString();
 
       const tracking = srv.ledger.upsertBookingTracking({
@@ -1946,6 +1966,22 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
               code: "SOS_RIDE_NOT_ACTIVE",
               error:
                 "O SOS só pode ser acionado quando a corrida está ativa ou dentro de 60 minutos do horário agendado.",
+            });
+          }
+        } else if (liveStatus === "EN_ROUTE_PICKUP" || liveStatus === "ARRIVED_PICKUP") {
+          const startMs = slot?.startAtIso ? Date.parse(slot.startAtIso) : Number.NaN;
+          const hasPassengerExplicitConfirm = Boolean(
+            existingBefore?.passengerBoardingConfirmedAtIso,
+          );
+          if (
+            Number.isFinite(startMs) &&
+            ((startMs - nowMs > 180 * 60_000 && !hasPassengerExplicitConfirm) ||
+              nowMs - startMs > 24 * 3_600_000)
+          ) {
+            return res.status(409).json({
+              code: "SOS_RIDE_NOT_ACTIVE",
+              error:
+                "O SOS não pode ser acionado fora da janela válida da corrida agendada.",
             });
           }
         } else if (liveStatus === "COMPLETED" || liveStatus === "CANCELLED") {
@@ -2598,9 +2634,28 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         ? ((rawHeading % 360) + 360) % 360
         : 0;
 
-      const nowIso = nowFn().toISOString();
+      const nowMs = nowFn().getTime();
+      const prevCoords = driverLastKnownCoords.get(session.driverId);
+      if (prevCoords) {
+        const deltaMs = nowMs - prevCoords.updatedAtMs;
+        if (deltaMs >= 0 && deltaMs < 60 * 60_000) {
+          const distKm = haversineKm(prevCoords, { lat, lng });
+          const impliedSpeedKmh =
+            deltaMs < 1000 ? Number.POSITIVE_INFINITY : distKm / (deltaMs / 3_600_000);
+          // Wave-29 anti-teleportation: reject physically impossible cross-region jumps (>80 km at >250 km/h)
+          if (distKm > 80 && impliedSpeedKmh > 250) {
+            return res.status(422).json({
+              code: "GPS_TELEPORT_REJECTED",
+              error:
+                "Deslocamento de GPS fisicamente incompatível detectado. Fique offline antes de mudar de cidade ou aguarde estabilizar o sinal.",
+            });
+          }
+        }
+      }
+
+      const nowIso = new Date(nowMs).toISOString();
       const wasOnlineBefore = auth.getDriverOnlineState(session.driverId).online;
-      driverLastKnownCoords.set(session.driverId, { lat, lng, updatedAtMs: nowFn().getTime() });
+      driverLastKnownCoords.set(session.driverId, { lat, lng, updatedAtMs: nowMs });
       const onlineState = auth.setDriverOnlineState(session.driverId, {
         online: true,
         lat,
@@ -2783,8 +2838,26 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
 
   router.post("/api/me/block", requireOwnDriverSession, (req, res) => {
       const session = (req as express.Request & { driverSession: AuthenticatedDriver }).driverSession;
+      const blockRateKey = `block:${session.driverId}`;
+      const blockRate = openRequestRateLimiter.check(blockRateKey);
+      if (!blockRate.allowed) {
+        res.setHeader("Retry-After", String(blockRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitos bloqueios de agenda em sequência. Aguarde ${blockRate.retryAfterSeconds}s.`,
+        });
+      }
+      openRequestRateLimiter.recordFailure(blockRateKey);
       const srv = drivers.get(session.driverId);
       if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
+      const activeManualBlocks = srv.ledger
+        .listActiveSlots(session.driverId)
+        .filter((s) => s.passengerId.startsWith("manual:")).length;
+      if (activeManualBlocks >= 50) {
+        return res.status(429).json({
+          code: "MANUAL_BLOCK_LIMIT_REACHED",
+          error: "Limite de 50 bloqueios manuais ativos na agenda atingido. Remova bloqueios antigos antes de criar novos.",
+        });
+      }
       try {
         const result = srv.ledger.blockSlot({
           driverId: session.driverId,
@@ -2919,8 +2992,26 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
 
   router.post("/api/driver/:driverId/block", requireDriverAccessForParam, (req, res) => {
       const driverId = String(req.params.driverId);
+      const blockRateKey = `block:${driverId}`;
+      const blockRate = openRequestRateLimiter.check(blockRateKey);
+      if (!blockRate.allowed) {
+        res.setHeader("Retry-After", String(blockRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitos bloqueios de agenda em sequência. Aguarde ${blockRate.retryAfterSeconds}s.`,
+        });
+      }
+      openRequestRateLimiter.recordFailure(blockRateKey);
       const srv = drivers.get(driverId);
       if (!srv) return res.status(404).json({ error: "Driver not found" });
+      const activeManualBlocks = srv.ledger
+        .listActiveSlots(driverId)
+        .filter((s) => s.passengerId.startsWith("manual:")).length;
+      if (activeManualBlocks >= 50) {
+        return res.status(429).json({
+          code: "MANUAL_BLOCK_LIMIT_REACHED",
+          error: "Limite de 50 bloqueios manuais ativos na agenda atingido. Remova bloqueios antigos antes de criar novos.",
+        });
+      }
       try {
         const result = srv.ledger.blockSlot({
           driverId,

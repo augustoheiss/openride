@@ -2998,6 +2998,96 @@ export class DriverAuthService {
     return { ok: true };
   }
 
+  /**
+   * Wave-29: Step-up verification for disabling TOTP 2FA.
+   * Accepts a fresh 6-digit TOTP code (with RFC 6238 anti-replay) OR a single-use recovery code.
+   */
+  verifyDriverTwoFactorStepUp(
+    driverId: string,
+    rawCode: string,
+    nowMs: number = Date.now(),
+  ): { ok: true; usedRecoveryCode: boolean } | { ok: false; error: string } {
+    const acc = this.db
+      .prepare(
+        `SELECT twofa_method, twofa_secret_enc, twofa_backup_codes_json
+         FROM driver_accounts WHERE driver_id = ?`,
+      )
+      .get(driverId) as
+      | {
+          twofa_method: string | null;
+          twofa_secret_enc: string | null;
+          twofa_backup_codes_json: string | null;
+        }
+      | undefined;
+    if (!acc || acc.twofa_method !== "totp" || !acc.twofa_secret_enc) {
+      return { ok: true, usedRecoveryCode: false };
+    }
+    const cleanCode = rawCode.replace(/\s+/g, "").trim();
+    if (!cleanCode) {
+      return {
+        ok: false,
+        error: "Informe o código TOTP de 6 dígitos do autenticador (ou um código de recuperação) para desativar o 2FA.",
+      };
+    }
+
+    const totpCheck = this.verifyDriverTotpStepUp(driverId, cleanCode, nowMs);
+    if (totpCheck.ok) {
+      return { ok: true, usedRecoveryCode: false };
+    }
+
+    // Fallback: single-use backup recovery code (checks keyed HMAC + legacy SHA-256)
+    const hashes = this.decodeBackupCodeHashes(acc.twofa_backup_codes_json);
+    const candidateBufs = [
+      Buffer.from(hashTwoFactorCode(cleanCode, this.twofaHmacKey), "hex"),
+      ...(this.twofaHmacKey ? [Buffer.from(hashTwoFactorCode(cleanCode), "hex")] : []),
+    ];
+    const matchIdx = hashes.findIndex((h) => {
+      const expectedBuf = Buffer.from(h, "hex");
+      return candidateBufs.some(
+        (buf) => expectedBuf.length === buf.length && crypto.timingSafeEqual(expectedBuf, buf),
+      );
+    });
+    if (matchIdx !== -1) {
+      const remaining = hashes.filter((_, idx) => idx !== matchIdx);
+      this.db
+        .prepare(`UPDATE driver_accounts SET twofa_backup_codes_json = ? WHERE driver_id = ?`)
+        .run(JSON.stringify(remaining), driverId);
+      return { ok: true, usedRecoveryCode: true };
+    }
+
+    return {
+      ok: false,
+      error: totpCheck.error,
+    };
+  }
+
+  /**
+   * Wave-29 anti-self-farming: returns true if a driver account and a passenger account
+   * share the same normalized email address or linked Google subject (`google_sub`).
+   */
+  isSameIdentityAsDriver(driverId: string, passengerId: string): boolean {
+    if (
+      !driverId ||
+      !passengerId ||
+      passengerId.startsWith("guest_") ||
+      passengerId.startsWith("wa_") ||
+      passengerId.startsWith("manual:")
+    ) {
+      return false;
+    }
+    const drv = this.db
+      .prepare(`SELECT LOWER(email) AS email, google_sub FROM driver_accounts WHERE driver_id = ?`)
+      .get(driverId) as { email: string | null; google_sub: string | null } | undefined;
+    if (!drv) return false;
+    const pax = this.db
+      .prepare(`SELECT LOWER(email) AS email, google_sub FROM passenger_accounts WHERE passenger_id = ?`)
+      .get(passengerId) as { email: string | null; google_sub: string | null } | undefined;
+    if (!pax) return false;
+    if (drv.email && pax.email && drv.email === pax.email) return true;
+    if (drv.google_sub && pax.google_sub && drv.google_sub === pax.google_sub) return true;
+    return false;
+  }
+
   linkDriverGoogleSub(driverId: string, sub: string): { ok: true } | { ok: false; error: string } {
     const current = this.db
       .prepare(`SELECT google_sub FROM driver_accounts WHERE driver_id = ?`)

@@ -70,11 +70,19 @@ export interface SearchCarpoolRoutesFilter {
   nowIso?: string;
 }
 
+export const CARPOOL_MAX_ACTIVE_FUTURE_ROUTES_PER_DRIVER = 10;
+export const CARPOOL_MAX_HORIZON_DAYS = 60;
+
 export type PublishCarpoolRouteResult =
   | { ok: true; route: CarpoolRouteRecord }
   | {
       ok: false;
-      code: "CARPOOL_COST_CAP_EXCEEDED" | "CARPOOL_DAILY_CAP_EXCEEDED" | "INVALID_ACTION";
+      code:
+        | "CARPOOL_COST_CAP_EXCEEDED"
+        | "CARPOOL_DAILY_CAP_EXCEEDED"
+        | "CARPOOL_ACTIVE_LIMIT_EXCEEDED"
+        | "CARPOOL_HORIZON_EXCEEDED"
+        | "INVALID_ACTION";
       reason: string;
       maxAllowedSeatCents?: number;
     };
@@ -281,6 +289,14 @@ export class SqliteCarpoolStore {
     }
 
     const departureIso = new Date(input.departureAtIso).toISOString();
+    const maxHorizonMs = Date.parse(nowIso) + CARPOOL_MAX_HORIZON_DAYS * 86_400_000;
+    if (Date.parse(departureIso) > maxHorizonMs) {
+      return {
+        ok: false,
+        code: "CARPOOL_HORIZON_EXCEEDED",
+        reason: `Caronas solidárias só podem ser publicadas com até ${CARPOOL_MAX_HORIZON_DAYS} dias de antecedência.`,
+      };
+    }
     // Use Brazil civil timezone (America/Sao_Paulo) so the 2 routes/day legal cap cannot be bypassed after 21:00 BRT
     const departureDay = formatSaoPauloDateYmd(departureIso);
     const corridorH3 = computeCorridorH3Cells(
@@ -300,6 +316,20 @@ export class SqliteCarpoolStore {
           ok: false,
           code: "CARPOOL_DAILY_CAP_EXCEEDED",
           reason: `Limite legal atingido: carona solidária permite no máximo ${CARPOOL_MAX_DAILY_ROUTES_PER_DRIVER} viagens publicadas por dia (${departureDay}) para evitar caracterização de transporte comercial sem EAR.`,
+        };
+      }
+
+      const activeFutureRow = this.db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM carpool_routes
+           WHERE driver_id = ? AND status IN ('OPEN', 'FULL') AND departure_at_iso > ?`,
+        )
+        .get(driverId, nowIso) as { cnt: number } | undefined;
+      if (Number(activeFutureRow?.cnt ?? 0) >= CARPOOL_MAX_ACTIVE_FUTURE_ROUTES_PER_DRIVER) {
+        return {
+          ok: false,
+          code: "CARPOOL_ACTIVE_LIMIT_EXCEEDED",
+          reason: `Limite de ${CARPOOL_MAX_ACTIVE_FUTURE_ROUTES_PER_DRIVER} rotas futuras de carona ativas simultaneamente atingido. Cancele ou conclua uma rota antes de publicar outra.`,
         };
       }
 
@@ -370,27 +400,60 @@ export class SqliteCarpoolStore {
     });
   }
 
-  cancelRoute(routeId: string, driverId: string, nowIso: string = new Date().toISOString()): boolean {
-    return this.withImmediateTx<boolean>(() => {
-      const res = this.db
+  cancelRouteWithAffectedBookings(
+    routeId: string,
+    driverId: string,
+    nowIso: string = new Date().toISOString(),
+  ): {
+    cancelled: boolean;
+    route?: CarpoolRouteRecord;
+    affectedBookings: CarpoolSeatBookingRecord[];
+  } {
+    return this.withImmediateTx(() => {
+      const routeRow = this.db
+        .prepare(
+          `SELECT * FROM carpool_routes
+           WHERE route_id = ? AND driver_id = ? AND status IN ('OPEN', 'FULL')`,
+        )
+        .get(routeId, driverId) as unknown as RawRouteRow | undefined;
+      if (!routeRow) {
+        return { cancelled: false, affectedBookings: [] };
+      }
+
+      const affectedBookings = (
+        this.db
+          .prepare(
+            `SELECT * FROM carpool_seat_bookings
+             WHERE route_id = ? AND driver_id = ? AND status = 'CONFIRMED'`,
+          )
+          .all(routeId, driverId) as unknown as RawBookingRow[]
+      ).map(rowToBooking);
+
+      this.db
         .prepare(
           `UPDATE carpool_routes
            SET status = 'CANCELLED', updated_at_iso = ?
            WHERE route_id = ? AND driver_id = ? AND status IN ('OPEN', 'FULL')`,
         )
         .run(nowIso, routeId, driverId);
-      const changed = Number(res.changes ?? 0) > 0;
-      if (changed) {
-        this.db
-          .prepare(
-            `UPDATE carpool_seat_bookings
-             SET status = 'CANCELLED'
-             WHERE route_id = ? AND driver_id = ? AND status = 'CONFIRMED'`,
-          )
-          .run(routeId, driverId);
-      }
-      return changed;
+      this.db
+        .prepare(
+          `UPDATE carpool_seat_bookings
+           SET status = 'CANCELLED'
+           WHERE route_id = ? AND driver_id = ? AND status = 'CONFIRMED'`,
+        )
+        .run(routeId, driverId);
+
+      return {
+        cancelled: true,
+        route: rowToRoute({ ...routeRow, status: "CANCELLED", updated_at_iso: nowIso }),
+        affectedBookings,
+      };
     });
+  }
+
+  cancelRoute(routeId: string, driverId: string, nowIso: string = new Date().toISOString()): boolean {
+    return this.cancelRouteWithAffectedBookings(routeId, driverId, nowIso).cancelled;
   }
 
   searchRoutes(filter: SearchCarpoolRoutesFilter = {}): CarpoolRouteRecord[] {
@@ -502,25 +565,23 @@ export class SqliteCarpoolStore {
         };
       }
 
-      // P3 anti-griefing: cap simultaneous active future carpool reservations per passenger (max 5)
-      if (!input.passengerId.startsWith("guest_")) {
-        const activeCountRow = this.db
-          .prepare(
-            `SELECT COUNT(*) AS cnt
-             FROM carpool_seat_bookings b
-             JOIN carpool_routes r ON r.route_id = b.route_id
-             WHERE b.passenger_id = ? AND b.status = 'CONFIRMED'
-               AND r.status IN ('OPEN', 'FULL') AND r.departure_at_iso > ?`,
-          )
-          .get(input.passengerId, nowIso) as { cnt: number } | undefined;
-        if (Number(activeCountRow?.cnt ?? 0) >= 5) {
-          return {
-            ok: false,
-            code: "SEATS_EXHAUSTED",
-            reason:
-              "Limite de 5 reservas ativas simultâneas de carona atingido. Cancele uma reserva anterior antes de reservar outra.",
-          };
-        }
+      // P3 / Wave-29 anti-griefing: cap simultaneous active future carpool reservations per passenger (max 5, including IP-scoped guests)
+      const activeCountRow = this.db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM carpool_seat_bookings b
+           JOIN carpool_routes r ON r.route_id = b.route_id
+           WHERE b.passenger_id = ? AND b.status = 'CONFIRMED'
+             AND r.status IN ('OPEN', 'FULL') AND r.departure_at_iso > ?`,
+        )
+        .get(input.passengerId, nowIso) as { cnt: number } | undefined;
+      if (Number(activeCountRow?.cnt ?? 0) >= 5) {
+        return {
+          ok: false,
+          code: "SEATS_EXHAUSTED",
+          reason:
+            "Limite de 5 reservas ativas simultâneas de carona atingido. Cancele uma reserva anterior antes de reservar outra.",
+        };
       }
 
       const pickupIdx = route.waypoints.findIndex(

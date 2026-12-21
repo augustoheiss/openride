@@ -540,6 +540,17 @@ describe("Wave 24 — A2A v1.0 Discovery, Public URLs, H3 Res-7 LGPD, Attestatio
     expect(afterRevoke.status).toBe(401);
 
     // 7. LGPD Art. 18 export includes sanitized tokens (zero rawToken) and deletion purges tokens cleanly
+    // Cancel active EN_ROUTE_PICKUP ride before passenger account deletion (Wave-29 safety gate)
+    expect(
+      (
+        await fetch(`${gw.url}/api/me/bookings/${bookingId}/cancel`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: driverCookie },
+          body: JSON.stringify({ reason: "ride_cancelled_before_lgpd_delete" }),
+        })
+      ).status,
+    ).toBe(200);
+
     const expJson = await jsonOf(
       await fetch(`${gw.url}/api/passenger/privacy/export`, { headers: { Cookie: alice.cookie } }),
     );

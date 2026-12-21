@@ -454,6 +454,10 @@ export function renderTwoFactorSection(status, devices) {
     : "Desativado";
   offBox.classList.toggle("hidden", enabled);
   onBox.classList.toggle("hidden", !enabled);
+  const disableCodeInput = document.getElementById("twofaDisableCodeInput");
+  if (disableCodeInput) {
+    disableCodeInput.classList.toggle("hidden", !(enabled && status?.method === "totp"));
+  }
   if (enabled && devInfo) {
     devInfo.textContent =
       `Códigos de recuperação restantes: ${status.remainingBackupCodes ?? 0} · Dispositivos confiáveis ativos (30 dias): ${(devices || []).length}`;
@@ -549,22 +553,29 @@ export async function enableEmail2fa() {
 export async function disableDriver2fa() {
   const msg = document.getElementById("twofaCardMsg");
   const currentPassword = document.getElementById("twofaDisablePwInput").value;
+  const codeInput = document.getElementById("twofaDisableCodeInput");
+  const totpCode = codeInput ? codeInput.value.trim() : "";
   if (!currentPassword) {
     msg.innerHTML = `<span class="err">Informe sua senha atual para desativar o 2FA.</span>`;
+    return;
+  }
+  if (codeInput && !codeInput.classList.contains("hidden") && !totpCode) {
+    msg.innerHTML = `<span class="err">Informe o código TOTP de 6 dígitos (ou um código de recuperação) para desativar o 2FA.</span>`;
     return;
   }
   const res = await fetch("/api/me/2fa/disable", {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ currentPassword }),
+    body: JSON.stringify({ currentPassword, ...(totpCode ? { totpCode } : {}) }),
   });
   const data = await res.json();
   if (!res.ok) {
-    msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Senha incorreta.")}</span>`;
+    msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Senha ou código 2FA incorreto.")}</span>`;
     return;
   }
   document.getElementById("twofaDisablePwInput").value = "";
+  if (codeInput) codeInput.value = "";
   document.getElementById("twofaRecoveryBox").classList.add("hidden");
   msg.innerHTML = `<span class="ok">2FA desativado e dispositivos confiáveis revogados.</span>`;
   await loadDashboard();

@@ -26,11 +26,14 @@ export function createCarpoolRouter(ctx: GatewayRouteContext): express.Router {
     auth,
     carpoolStore,
     drivers,
+    emailAlertNotifier,
     enabledRoles,
     enforceAllApprovedCnhValidity,
     getDriverSession,
     getPublicBaseUrl,
+    liveNotifications,
     nowFn,
+    openRequestRateLimiter,
     publicConfirmRateLimiter,
     requireOwnDriverSession,
     requirePassengerAuth,
@@ -45,8 +48,18 @@ export function createCarpoolRouter(ctx: GatewayRouteContext): express.Router {
         error: "Carona Solidária ainda não está habilitada nesta instância (OPENRIDE_ENABLED_ROLES).",
       });
     }
-    await enforceAllApprovedCnhValidity();
     const session = getDriverSession(req);
+    const pubRateKey = `carpool-pub:${session.driverId}`;
+    const pubRate = openRequestRateLimiter.check(pubRateKey);
+    if (!pubRate.allowed) {
+      res.setHeader("Retry-After", String(pubRate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas publicações de carona em sequência. Aguarde ${pubRate.retryAfterSeconds}s.`,
+      });
+    }
+    openRequestRateLimiter.recordFailure(pubRateKey);
+
+    await enforceAllApprovedCnhValidity();
     const srv = drivers.get(session.driverId);
     if (!srv) {
       return res.status(403).json({
@@ -84,7 +97,8 @@ export function createCarpoolRouter(ctx: GatewayRouteContext): express.Router {
       );
       if (!published.ok) {
         const status =
-          published.code === "CARPOOL_DAILY_CAP_EXCEEDED"
+          published.code === "CARPOOL_DAILY_CAP_EXCEEDED" ||
+          published.code === "CARPOOL_ACTIVE_LIMIT_EXCEEDED"
             ? 429
             : published.code === "CARPOOL_COST_CAP_EXCEEDED"
               ? 422
@@ -118,11 +132,53 @@ export function createCarpoolRouter(ctx: GatewayRouteContext): express.Router {
   router.delete("/api/me/carpool/routes/:routeId", requireOwnDriverSession, (req, res) => {
     const session = getDriverSession(req);
     const routeId = String(req.params.routeId ?? "").trim();
-    const ok = carpoolStore.cancelRoute(routeId, session.driverId, nowFn().toISOString());
-    if (!ok) {
+    const nowIso = nowFn().toISOString();
+    const result = carpoolStore.cancelRouteWithAffectedBookings(routeId, session.driverId, nowIso);
+    if (!result.cancelled) {
       return res.status(404).json({ error: "Rota de carona não encontrada ou já cancelada." });
     }
-    return res.json({ ok: true, routeId });
+    // Wave-29: Notify confirmed passengers whose carpool route was cancelled by the driver
+    const routeSummary = result.route
+      ? `${result.route.originCity} → ${result.route.destinationCity} (${result.route.departureAtIso})`
+      : routeId;
+    for (const bk of result.affectedBookings) {
+      void liveNotifications
+        .publish({
+          ownerType: "passenger_booking",
+          ownerId: `${session.driverId}:${bk.bookingId}`,
+          category: "ride_status",
+          title: "❌ Carona cancelada pelo motorista",
+          body: `A carona ${routeSummary} foi cancelada pelo condutor. Sua reserva (${bk.bookingId}) foi encerrada.`,
+          url: "/book",
+          badge: "CANCELADA",
+          pushTag: `carpool-cancel-${bk.bookingId}`,
+          metadata: { routeId, bookingId: bk.bookingId },
+        })
+        .catch(() => {});
+      if (emailAlertNotifier.providerName !== "disabled" && !bk.passengerId.startsWith("guest_")) {
+        const paxRec = auth.getPassengerPrivacyRecord(bk.passengerId);
+        if (paxRec?.email) {
+          void emailAlertNotifier
+            .sendEmailAlert({
+              toEmail: paxRec.email,
+              subject: `❌ [OpenRide Carona] Rota cancelada pelo motorista (${result.route?.originCity ?? ""} → ${result.route?.destinationCity ?? ""})`,
+              text: [
+                `Olá, ${paxRec.displayName}!`,
+                "",
+                `O motorista cancelou a carona solidária ${routeSummary}.`,
+                `Sua reserva ${bk.bookingId} (${bk.seatsReserved} vaga(s)) foi cancelada automaticamente.`,
+              ].join("\n"),
+              priority: "transactional",
+            })
+            .catch(() => {});
+        }
+      }
+    }
+    return res.json({
+      ok: true,
+      routeId,
+      notifiedPassengersCount: result.affectedBookings.length,
+    });
   });
 
   // Public H3 corridor + city carpool discovery (Zero PII)
@@ -209,22 +265,27 @@ export function createCarpoolRouter(ctx: GatewayRouteContext): express.Router {
       const parsed = ReserveCarpoolBodySchema.parse(req.body);
       const idempotencyKey =
         parsed.idempotencyKey?.trim() || `idem_cp_${crypto.randomBytes(12).toString("hex")}`;
-      // Scope guest idempotency replays to (clientIp + idempotencyKey) so retries from the same
-      // device succeed while preventing other IPs or guests from hijacking authenticated or foreign bookings.
+      // Wave-29: Bind unauthenticated guest IDs deterministically to client IP so guest reservations
+      // remain subject to the 5-active-reservations anti-griefing cap while preserving idempotent replays.
       const passengerId = paxSession
         ? paxSession.passengerId
-        : parsed.idempotencyKey?.trim()
-          ? `guest_${crypto
-              .createHash("sha256")
-              .update(`carpool-guest:${clientIp}:${idempotencyKey}`)
-              .digest("hex")
-              .slice(0, 16)}`
-          : `guest_${crypto.randomBytes(8).toString("hex")}`;
+        : `guest_ip_${crypto
+            .createHash("sha256")
+            .update(`carpool-guest-ip:${clientIp}`)
+            .digest("hex")
+            .slice(0, 16)}`;
       const passengerName = paxSession ? paxSession.displayName : parsed.passengerName;
 
       const targetRoute = carpoolStore.getRoute(routeId);
       if (!targetRoute || !drivers.has(targetRoute.driverId)) {
         return res.status(404).json({ code: "NOT_FOUND", error: "Rota de carona indisponível." });
+      }
+      // Wave-29 anti-self-farming: block driver reserving seats on their own carpool route
+      if (paxSession && auth.isSameIdentityAsDriver(targetRoute.driverId, paxSession.passengerId)) {
+        return res.status(403).json({
+          code: "SELF_BOOKING_FORBIDDEN",
+          error: "Não é permitido reservar vagas na sua própria carona.",
+        });
       }
       const pixCfg = auth.getPixConfig(targetRoute.driverId);
 

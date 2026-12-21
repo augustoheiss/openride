@@ -129,7 +129,12 @@ export type PromoteOpenRequestResult =
   | { ok: true; request: OpenRideRequestPublic }
   | {
       ok: false;
-      code: "NOT_FOUND" | "UNAUTHORIZED" | "ALREADY_OPEN" | "ALREADY_CLOSED";
+      code:
+        | "NOT_FOUND"
+        | "UNAUTHORIZED"
+        | "ALREADY_OPEN"
+        | "ALREADY_CLOSED"
+        | "TOO_MANY_OPEN_REQUESTS";
       reason: string;
     };
 
@@ -942,6 +947,13 @@ export class OpenRideBoardService {
     });
   }
 
+  getRequestPassengerId(requestId: string): string | null {
+    const row = this.db
+      .prepare(`SELECT passenger_id FROM open_ride_requests WHERE request_id = ?`)
+      .get(requestId) as { passenger_id?: string } | undefined;
+    return row?.passenger_id ?? null;
+  }
+
   beginClaim(
     requestId: string,
     driverId: string,
@@ -1141,6 +1153,23 @@ export class OpenRideBoardService {
           code: "ALREADY_CLOSED",
           reason: "O horário agendado desta proposta já passou e não pode ser reaberto no mural.",
         };
+      }
+
+      // Wave-29: Re-enforce MAX_OPEN_REQUESTS_PER_PASSENGER when transitioning DECLINED -> OPEN
+      if (row.status !== "OPEN") {
+        const activeRow = this.db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM open_ride_requests
+             WHERE passenger_id = ? AND status = 'OPEN' AND expires_at_iso > ?`,
+          )
+          .get(row.passenger_id, now) as { cnt: number };
+        if (activeRow.cnt >= MAX_OPEN_REQUESTS_PER_PASSENGER) {
+          return {
+            ok: false,
+            code: "TOO_MANY_OPEN_REQUESTS",
+            reason: `Limite de ${MAX_OPEN_REQUESTS_PER_PASSENGER} pedidos abertos simultâneos atingido. Cancele um pedido ativo antes de reabrir outro no mural.`,
+          };
+        }
       }
 
       const currentExpMs = Date.parse(row.expires_at_iso);

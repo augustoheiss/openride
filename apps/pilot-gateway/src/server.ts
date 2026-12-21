@@ -86,7 +86,7 @@ import {
 } from "./a2a-discovery-helpers.js";
 import { OpenRideBoardService, type OpenRideRequestPublic } from "./open-ride-board.js";
 import {
-  createPreParseLargeBodyGuardFactory,
+  createGatewayPreParseAuthGuard,
   enforceA2aJsonRpcRateLimit,
   isAuthorizedA2aPeerJwt,
 } from "./pre-parse-guards.js";
@@ -1963,12 +1963,14 @@ export async function startPilotGateway(
     }),
   );
 
-  // SEC-A2 / RT-P1-6 / RT-P1-7: Authenticate, rate-limit & enforce Content-Length BEFORE large JSON body parsers!
-  const createPreParseAuthGuard = createPreParseLargeBodyGuardFactory({
+  // SEC-A2 / RT-P1-6 / RT-P1-7 / Wave-29: Cryptographically authenticate, rate-limit & enforce Content-Length BEFORE large JSON body parsers!
+  const createPreParseAuthGuard = createGatewayPreParseAuthGuard({
     auth,
     nowFn,
     getClientIp,
     mediaUploadRateLimiter,
+    getLedgerForDriver: (driverId) => drivers.get(driverId)?.ledger ?? multiplexer.sharedLedger,
+    sharedFinanceStore: multiplexer.sharedFinanceStore,
   });
   const safetyMediaJsonParser = express.json({ limit: "22mb" });
   const safetyPreGuard = createPreParseAuthGuard("safety_media", 22 * 1024 * 1024);

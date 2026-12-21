@@ -630,7 +630,7 @@ describe("Wave 25 — QA, Security & UAT Audit Hardening", () => {
       email: "pax-sec-w25@example.com",
       displayName: "Passageiro Seguranca",
     });
-    const bk = await bookDirectRide(gw, drv.driverId, pax.cookie, 5);
+    const bk = await bookDirectRide(gw, drv.driverId, pax.cookie, 2);
 
     // 1. SEC-P1-5: OPENRIDE_ENABLED_ROLES blocks disabled serviceRole on open-requests AND quote
     const disabledOpen = await fetch(`${gw.url}/api/public/open-requests`, {
