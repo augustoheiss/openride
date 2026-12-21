@@ -1,0 +1,99 @@
+name: Ops — Brand Lookalike Monitor (openSquat)
+
+on:
+  schedule:
+    # Weekly Monday 12:00 UTC (09:00 America/Sao_Paulo)
+    - cron: "0 12 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  brand-monitor:
+    name: Weekly Typosquatting & Lookalike Domain Scan (openSquat)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: ops-brand-monitor
+      cancel-in-progress: false
+    steps:
+      - name: Run openSquat (Community NRD feed, pinned v2.3.1)
+        run: |
+          set -euo pipefail
+
+          python3 -m venv /tmp/opensquat-venv
+          /tmp/opensquat-venv/bin/pip install --quiet --no-cache-dir "opensquat==2.3.1"
+
+          cat > /tmp/keywords.txt <<'EOF'
+          openride
+          heisslab
+          EOF
+
+          /tmp/opensquat-venv/bin/opensquat \
+            -k /tmp/keywords.txt \
+            -c 1 \
+            -t json \
+            -o /tmp/opensquat-results.json
+
+          /tmp/opensquat-venv/bin/python - <<'PY'
+          import json
+          import os
+          import sys
+
+          owned = {
+              "openride.network",
+              "www.openride.network",
+              "heisslab.com.br",
+              "www.heisslab.com.br",
+          }
+
+          path = "/tmp/opensquat-results.json"
+          if not os.path.exists(path):
+              print("No results file produced by openSquat.")
+              sys.exit(0)
+
+          with open(path, "r", encoding="utf-8") as fh:
+              content = fh.read().strip()
+          raw = json.loads(content) if content else []
+
+          entries = raw if isinstance(raw, list) else [raw]
+          suspects = []
+          for group in entries:
+              if isinstance(group, str):
+                  dom = group.strip().lower()
+                  if dom and dom not in owned:
+                      suspects.append(("match", dom))
+                  continue
+              if not isinstance(group, dict):
+                  continue
+              kw = str(group.get("keyword", ""))
+              for item in group.get("domains", []) or []:
+                  dom = (item.get("domain") if isinstance(item, dict) else str(item)) or ""
+                  dom = dom.strip().lower()
+                  if dom and dom not in owned:
+                      suspects.append((kw, dom))
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          lines = ["## Brand Lookalike Monitor (openSquat v2.3.1)", ""]
+          if not suspects:
+              msg = "Nenhum domínio clone/typosquatting recém-registrado encontrado para `openride` ou `heisslab`."
+              print(msg)
+              lines.append(f"- ✅ {msg}")
+          else:
+              lines.append(f"- ⚠️ **{len(suspects)} domínio(s) parecido(s) encontrado(s) no feed NRD:**")
+              lines.append("")
+              lines.append("| Keyword | Domínio suspeito |")
+              lines.append("| :--- | :--- |")
+              for kw, dom in sorted(set(suspects)):
+                  print(f"::warning title=Lookalike domain ({kw})::Detected newly registered lookalike domain: {dom}")
+                  lines.append(f"| `{kw}` | `{dom}` |")
+
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as sf:
+                  sf.write("\n".join(lines) + "\n")
+
+          if suspects:
+              # Non-zero exit triggers GitHub Actions email alert for manual review
+              sys.exit(1)
+          PY
