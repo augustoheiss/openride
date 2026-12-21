@@ -14,7 +14,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@openride/finance-engine": "0.1.0",
     "@openride/protocol": "0.1.0",
     "zod": "^4.6.0"
