@@ -33,6 +33,7 @@ export function createCarpoolRouter(ctx: GatewayRouteContext): express.Router {
     nowFn,
     publicConfirmRateLimiter,
     requireOwnDriverSession,
+    requirePassengerAuth,
     resolveSessionPassenger,
   } = ctx;
 
@@ -196,9 +197,16 @@ export function createCarpoolRouter(ctx: GatewayRouteContext): express.Router {
 
     try {
       await enforceAllApprovedCnhValidity();
+      const paxSession = resolveSessionPassenger(req);
+      if (requirePassengerAuth && (!paxSession || !paxSession.emailVerified)) {
+        return res.status(401).json({
+          code: "PASSENGER_AUTH_REQUIRED",
+          error:
+            "Faça login com sua conta de passageiro verificada (e-mail ou Google) antes de reservar uma carona.",
+        });
+      }
       const routeId = String(req.params.routeId ?? "").trim();
       const parsed = ReserveCarpoolBodySchema.parse(req.body);
-      const paxSession = resolveSessionPassenger(req);
       const idempotencyKey =
         parsed.idempotencyKey?.trim() || `idem_cp_${crypto.randomBytes(12).toString("hex")}`;
       // Scope guest idempotency replays to (clientIp + idempotencyKey) so retries from the same

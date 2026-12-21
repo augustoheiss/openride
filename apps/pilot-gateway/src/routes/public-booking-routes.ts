@@ -31,7 +31,19 @@ import { assertSafeAgentUrlWithDns } from "@openride/directory";
 import { buildRideNavigationLinks } from "../dispatch-matcher.js";
 import { RideChatService } from "../ride-chat.js";
 import { formatNewRecommendationAdminEmail } from "../email-alerts.js";
-import { getClientIp, timingSafeEqualString } from "../gateway-helpers.js";
+import {
+  getClientIp,
+  registerManagedSseClient,
+  safeWriteSse,
+  timingSafeEqualString,
+} from "../gateway-helpers.js";
+import {
+  decryptBookingSecret,
+  encryptBookingSecret,
+  generateBoardingPin,
+  generateTrackingShareToken,
+  hashTrackingShareToken,
+} from "../passenger-reputation.js";
 import { type GatewayRouteContext } from "./gateway-context.js";
 
 export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Router {
@@ -39,6 +51,7 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
   const {
     agentIdentities,
     auth,
+    authorizePassengerBookingAccess,
     avatarStore,
     bookingTrackingClients,
     buildAvatarScopedToken,
@@ -59,11 +72,13 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
     googleOAuth,
     guardedGeocoder,
     inviteCode,
+    kycVaultKey,
     legalContactEmail,
     legalForum,
     legalOperatorName,
     liveNotifications,
     mode,
+    multiplexer,
     notifyDriverBooking,
     nowFn,
     nudgeRateLimiter,
@@ -92,6 +107,7 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
     reviewerAlertEmail,
     rideChat,
     routePreviewService,
+    shareTrackingClients,
     supportPixConfig,
     telemetry,
     verifyPassengerBookingToken,
@@ -769,6 +785,15 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
             ? req.body.passengerContact.trim().slice(0, 40)
             : undefined;
         const passengerContact = rawPassengerContact && rawPassengerContact.length > 0 ? rawPassengerContact : undefined;
+        const rawPassengerNotes =
+          typeof req.body?.notes === "string" ? req.body.notes.trim().slice(0, 280) : undefined;
+        const passengerNotes = rawPassengerNotes && rawPassengerNotes.length > 0 ? rawPassengerNotes : undefined;
+        const rawPassengerName =
+          typeof req.body?.passengerName === "string"
+            ? req.body.passengerName.trim().slice(0, 80)
+            : undefined;
+        const effectivePassengerDisplayName =
+          paxSession?.displayName || rawPassengerName || passengerId;
 
         const cmd = RideConfirmCommandSchema.parse({
           kind: "openride.confirm_booking",
@@ -792,6 +817,8 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
 
         let whatsappShareText: string | undefined;
         let passengerCancelToken: string | undefined;
+        let boardingPin: string | undefined;
+        let shareTrackingUrl: string | undefined;
         let cancellationPolicySummary: string | undefined;
         let pixQrSvgDataUri: string | undefined;
         let navigationLinks: ReturnType<typeof buildRideNavigationLinks> | undefined;
@@ -837,6 +864,15 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
             if (existingSettlement?.cancelTokenHash) {
               if (existingSettlement.passengerId === passengerId) {
                 passengerCancelToken = cancelTokensByIdempotency.get(cmd.idempotencyKey);
+                const existingTrk = targetSrv.ledger.getBookingTracking(
+                  r.providerDriverId,
+                  r.bookingId,
+                );
+                boardingPin = decryptBookingSecret(existingTrk?.boardingPinEnc, kycVaultKey);
+                const rawShare = decryptBookingSecret(existingTrk?.shareTokenEnc, kycVaultKey);
+                if (rawShare) {
+                  shareTrackingUrl = `${getPublicBaseUrl(req)}/track/${rawShare}`;
+                }
               }
             } else {
               passengerCancelToken = crypto.randomBytes(32).toString("hex");
@@ -844,6 +880,10 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
                 .createHash("sha256")
                 .update(passengerCancelToken)
                 .digest("hex");
+              const pin = generateBoardingPin();
+              const share = generateTrackingShareToken();
+              boardingPin = pin.rawPin;
+              shareTrackingUrl = `${getPublicBaseUrl(req)}/track/${share.rawToken}`;
 
               targetSrv.ledger.upsertBookingSettlement({
                 bookingId: r.bookingId,
@@ -863,6 +903,7 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
               });
               rememberCancelToken(cmd.idempotencyKey, passengerCancelToken);
 
+              // SEC-P0-3: Do NOT store/expose driver home baseLocation while booking is only CONFIRMED!
               targetSrv.ledger.upsertBookingTracking({
                 bookingId: r.bookingId,
                 driverId: r.providerDriverId,
@@ -873,11 +914,20 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
                 dropoffLat: cached?.dropoff?.lat,
                 dropoffLng: cached?.dropoff?.lng,
                 dropoffLabel: cached?.dropoff?.zoneLabel,
-                driverLat: targetSrv.policy.baseLocation.lat,
-                driverLng: targetSrv.policy.baseLocation.lng,
-                driverSpeedKmh: 0,
+                boardingPinHash: pin.pinHash,
+                boardingPinEnc: encryptBookingSecret(pin.rawPin, kycVaultKey),
+                shareTokenHash: share.tokenHash,
+                shareTokenEnc: encryptBookingSecret(share.rawToken, kycVaultKey),
+                passengerNotes,
+                passengerContactEnc: passengerContact
+                  ? encryptBookingSecret(passengerContact, kycVaultKey)
+                  : undefined,
                 updatedAtIso: r.confirmedAtIso,
               });
+            }
+
+            if (shareTrackingUrl && whatsappShareText) {
+              whatsappShareText = `${whatsappShareText}\n🛡️ Acompanhar ao vivo: ${shareTrackingUrl}`;
             }
 
             const effectivePayMode =
@@ -891,7 +941,7 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
               void notifyDriverBooking({
                 driverId: r.providerDriverId,
                 bookingId: r.bookingId,
-                passengerName: r.passengerId,
+                passengerName: effectivePassengerDisplayName,
                 passengerContact,
                 fareCents: r.fareCents,
                 pickup: {
@@ -911,7 +961,7 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
           }
         }
 
-        if (confirmed.response.kind === "openride.booking_receipt" && passengerCancelToken) {
+        if (confirmed.response.kind === "openride.booking_receipt") {
           driverAvatarUrl = buildDriverAvatarUrl(confirmed.response.providerDriverId, {
             bookingId: confirmed.response.bookingId,
             token: passengerCancelToken,
@@ -922,6 +972,8 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
           response: confirmed.response,
           whatsappShareText,
           passengerCancelToken,
+          boardingPin,
+          shareTrackingUrl,
           cancellationPolicySummary,
           pixQrSvgDataUri,
           navigationLinks,
@@ -940,9 +992,9 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
       const cancelToken = String(req.body?.cancelToken ?? "").trim();
       const reason = String(req.body?.reason ?? "passenger_requested").slice(0, 240);
 
-      if (!bookingId || !driverId || !cancelToken) {
+      if (!bookingId || !driverId) {
         return res.status(400).json({
-          error: "bookingId, driverId e cancelToken são obrigatórios para cancelar.",
+          error: "bookingId e driverId são obrigatórios para cancelar.",
         });
       }
 
@@ -952,15 +1004,24 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
       }
 
       const settlement = srv.ledger.getBookingSettlement(driverId, bookingId);
-      if (!settlement || !settlement.cancelTokenHash) {
+      if (!settlement) {
         return res.status(404).json({ error: "Reserva não encontrada." });
       }
 
-      const providedHash = crypto.createHash("sha256").update(cancelToken).digest("hex");
-      if (!timingSafeEqualString(providedHash, settlement.cancelTokenHash)) {
-        return res.status(403).json({
-          error: "Token de cancelamento inválido. Apenas o passageiro titular da reserva pode cancelar.",
-        });
+      const paxSession = resolveSessionPassenger(req);
+      const isOwnerBySession = Boolean(paxSession && settlement.passengerId === paxSession.passengerId);
+      if (!isOwnerBySession) {
+        if (!cancelToken || !settlement.cancelTokenHash) {
+          return res.status(400).json({
+            error: "bookingId, driverId e cancelToken (ou sessão de passageiro) são obrigatórios para cancelar.",
+          });
+        }
+        const providedHash = crypto.createHash("sha256").update(cancelToken).digest("hex");
+        if (!timingSafeEqualString(providedHash, settlement.cancelTokenHash)) {
+          return res.status(403).json({
+            error: "Token de cancelamento inválido. Apenas o passageiro titular da reserva pode cancelar.",
+          });
+        }
       }
 
       const result = await executeSafeCancellation({
@@ -979,11 +1040,14 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
   router.get("/api/public/booking-status/:driverId/:bookingId", (req, res) => {
       const driverId = String(req.params.driverId);
       const bookingId = String(req.params.bookingId);
-      const token = String(req.query.token ?? "").trim();
-      if (!verifyPassengerBookingToken(driverId, bookingId, token)) {
-        return res.status(403).json({ error: "Token da reserva inválido." });
+      const access = authorizePassengerBookingAccess(req, driverId, bookingId);
+      if (!access.authorized) {
+        return res.status(403).json({ error: "Token da reserva ou sessão de passageiro inválida." });
       }
-      const snap = buildBookingTrackingSnapshot(driverId, bookingId, token);
+      const snap = buildBookingTrackingSnapshot(driverId, bookingId, {
+        passengerToken: access.token,
+        includePrivateSecrets: true,
+      });
       if (!snap) return res.status(404).json({ error: "Reserva não encontrada." });
       return res.json(snap);
     });
@@ -991,43 +1055,186 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
   router.get("/api/public/booking-stream/:driverId/:bookingId", (req, res) => {
       const driverId = String(req.params.driverId);
       const bookingId = String(req.params.bookingId);
-      const token = String(req.query.token ?? "").trim();
-      if (!verifyPassengerBookingToken(driverId, bookingId, token)) {
-        return res.status(403).json({ error: "Token da reserva inválido." });
+      const access = authorizePassengerBookingAccess(req, driverId, bookingId);
+      if (!access.authorized) {
+        return res.status(403).json({ error: "Token da reserva ou sessão de passageiro inválida." });
       }
-
-      res.setHeader("Content-Type", "text/event-stream");
-      res.setHeader("Cache-Control", "no-cache");
-      res.setHeader("Connection", "keep-alive");
-      res.flushHeaders();
 
       const key = `${driverId}:${bookingId}`;
-      let bucket = bookingTrackingClients.get(key);
-      if (!bucket) {
-        bucket = new Set();
-        bookingTrackingClients.set(key, bucket);
-      }
-      bucket.add(res);
-
-      const initial = buildBookingTrackingSnapshot(driverId, bookingId, token);
-      if (initial) {
-        res.write(`data: ${JSON.stringify(initial)}\n\n`);
-      }
-
-      req.on("close", () => {
-        bucket?.delete(res);
-        if (bucket && bucket.size === 0) {
-          bookingTrackingClients.delete(key);
-        }
+      const sse = registerManagedSseClient({
+        req,
+        res,
+        bucketMap: bookingTrackingClients,
+        bucketKey: key,
+        maxPerBucket: 5,
+        maxTotalClients: 250,
       });
+      if (!sse.ok) {
+        return res.status(sse.status).json({ error: sse.error });
+      }
+
+      const initial = buildBookingTrackingSnapshot(driverId, bookingId, {
+        passengerToken: access.token,
+        includePrivateSecrets: true,
+      });
+      if (initial) {
+        safeWriteSse(res, `data: ${JSON.stringify(initial)}\n\n`, sse.cleanup);
+      }
     });
+
+  // Read-only trusted-contact live tracking link (zero PIN, zero chat, zero cancel, expires 30m after ride ends unless SOS)
+  const resolvePublicShareTracking = (shareToken: string) => {
+    const clean = shareToken.trim();
+    if (!/^[a-f0-9]{32,96}$/i.test(clean)) {
+      return { ok: false as const, status: 404, code: "TRACKING_NOT_FOUND", error: "Link de acompanhamento inválido." };
+    }
+    const tracking = multiplexer.sharedLedger.findBookingTrackingByShareTokenHash(
+      hashTrackingShareToken(clean),
+    );
+    if (!tracking) {
+      return { ok: false as const, status: 404, code: "TRACKING_NOT_FOUND", error: "Link de acompanhamento não encontrado." };
+    }
+    const settlement = multiplexer.sharedLedger.getBookingSettlement(
+      tracking.driverId,
+      tracking.bookingId,
+    );
+    const isTerminal =
+      tracking.liveStatus === "COMPLETED" ||
+      tracking.liveStatus === "CANCELLED" ||
+      settlement?.rideStatus === "COMPLETED" ||
+      settlement?.rideStatus === "CANCELLED";
+    if (isTerminal && !tracking.sosTriggeredAtIso) {
+      const endedAt =
+        settlement?.completedAtIso ?? settlement?.cancelledAtIso ?? tracking.updatedAtIso;
+      const endedMs = Date.parse(endedAt);
+      if (Number.isFinite(endedMs) && nowFn().getTime() - endedMs > 30 * 60_000) {
+        return {
+          ok: false as const,
+          status: 410,
+          code: "TRACKING_LINK_EXPIRED",
+          error: "Esta viagem já foi encerrada há mais de 30 minutos e o link de acompanhamento expirou por privacidade (LGPD).",
+        };
+      }
+    }
+    const snap = buildBookingTrackingSnapshot(tracking.driverId, tracking.bookingId, {
+      publicShareMode: true,
+      includePrivateSecrets: false,
+    });
+    if (!snap) {
+      return { ok: false as const, status: 404, code: "TRACKING_NOT_FOUND", error: "Corrida não encontrada." };
+    }
+    return {
+      ok: true as const,
+      driverId: tracking.driverId,
+      bookingId: tracking.bookingId,
+      snapshot: snap,
+    };
+  };
+
+  router.get("/api/public/track/:shareToken", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const resolved = resolvePublicShareTracking(String(req.params.shareToken ?? ""));
+    if (!resolved.ok) {
+      return res.status(resolved.status).json({ code: resolved.code, error: resolved.error });
+    }
+    return res.json({ ok: true, readOnly: true, tracking: resolved.snapshot });
+  });
+
+  router.get("/api/public/track/:shareToken/stream", (req, res) => {
+    const resolved = resolvePublicShareTracking(String(req.params.shareToken ?? ""));
+    if (!resolved.ok) {
+      return res.status(resolved.status).json({ code: resolved.code, error: resolved.error });
+    }
+    const key = `${resolved.driverId}:${resolved.bookingId}`;
+    const sse = registerManagedSseClient({
+      req,
+      res,
+      bucketMap: shareTrackingClients,
+      bucketKey: key,
+      maxPerBucket: 5,
+      maxTotalClients: 250,
+    });
+    if (!sse.ok) {
+      return res.status(sse.status).json({ error: sse.error });
+    }
+    safeWriteSse(res, `data: ${JSON.stringify(resolved.snapshot)}\n\n`, sse.cleanup);
+  });
+
+  router.post("/api/public/bookings/:driverId/:bookingId/sos", async (req, res) => {
+    const driverId = String(req.params.driverId);
+    const bookingId = String(req.params.bookingId);
+    const access = authorizePassengerBookingAccess(req, driverId, bookingId);
+    if (!access.authorized) {
+      return res.status(403).json({ error: "Token da reserva ou sessão de passageiro inválida." });
+    }
+    const srv = drivers.get(driverId);
+    if (!srv) return res.status(404).json({ error: "Motorista não encontrado." });
+    const lat = Number.isFinite(Number(req.body?.lat)) ? Number(req.body.lat) : undefined;
+    const lng = Number.isFinite(Number(req.body?.lng)) ? Number(req.body.lng) : undefined;
+    const nowIso = nowFn().toISOString();
+    const updated = srv.ledger.recordSosAlert?.({
+      driverId,
+      bookingId,
+      triggeredBy: "passenger",
+      lat,
+      lng,
+      nowIso,
+    });
+    if (!updated) {
+      return res.status(404).json({ error: "Reserva não encontrada para registro de SOS." });
+    }
+    const lockedRecordings = multiplexer.sharedLedger.setLegalHoldOnBookingRecordings(
+      driverId,
+      bookingId,
+      nowIso,
+    );
+    pushBookingTrackingUpdate(driverId, bookingId);
+    pushDriverAlert({
+      timestampIso: nowIso,
+      agentId: driverId,
+      phase: "booking_confirmed",
+      summary: `🚨 ALERTA SOS acionado pelo passageiro na corrida ${bookingId}!`,
+      data: { eventType: "safety_sos", bookingId, triggeredBy: "passenger", lat, lng },
+    });
+    await liveNotifications.publish({
+      ownerType: "driver",
+      ownerId: driverId,
+      category: "safety_sos",
+      title: "🚨 ALERTA SOS — Emergência na Corrida",
+      body: `O passageiro acionou o botão SOS na corrida ${bookingId}. Pare em local seguro imediatamente.`,
+      url: "/meu-painel",
+      badge: "SOS",
+      nudge: true,
+      pushTag: `sos-${bookingId}`,
+      metadata: { bookingId, triggeredBy: "passenger", lat, lng },
+    });
+    if (reviewerAlertEmail && emailAlertNotifier.providerName !== "disabled") {
+      void emailAlertNotifier
+        .sendEmailAlert({
+          toEmail: reviewerAlertEmail,
+          subject: `🚨 [OpenRide SOS] Emergência acionada na corrida ${bookingId}`,
+          text: `Alerta SOS acionado pelo PASSAGEIRO.\nCorrida: ${bookingId}\nMotorista: ${driverId}\nHorário: ${nowIso}\nCoordenadas: ${lat ?? "N/D"}, ${lng ?? "N/D"}\nGravações em retenção legal: ${lockedRecordings}`,
+          priority: "critical",
+        })
+        .catch(() => {});
+    }
+    return res.status(201).json({
+      ok: true,
+      sosTriggeredAtIso: updated.sosTriggeredAtIso,
+      lockedRecordingsCount: lockedRecordings,
+      tracking: buildBookingTrackingSnapshot(driverId, bookingId, {
+        passengerToken: access.token,
+        includePrivateSecrets: true,
+      }),
+    });
+  });
 
   router.post("/api/public/bookings/:driverId/:bookingId/confirm-boarding", (req, res) => {
       const driverId = String(req.params.driverId);
       const bookingId = String(req.params.bookingId);
-      const token = String(req.body?.cancelToken ?? req.body?.token ?? req.query.token ?? "").trim();
-      if (!verifyPassengerBookingToken(driverId, bookingId, token)) {
-        return res.status(403).json({ error: "Token da reserva inválido." });
+      const access = authorizePassengerBookingAccess(req, driverId, bookingId);
+      if (!access.authorized) {
+        return res.status(403).json({ error: "Token da reserva ou sessão de passageiro inválida." });
       }
       const srv = drivers.get(driverId);
       if (!srv) return res.status(404).json({ error: "Motorista não encontrado." });
@@ -1060,16 +1267,19 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
       return res.json({
         ok: true,
         passengerBoardingConfirmedAtIso: updated.passengerBoardingConfirmedAtIso,
-        tracking: buildBookingTrackingSnapshot(driverId, bookingId, token),
+        tracking: buildBookingTrackingSnapshot(driverId, bookingId, {
+          passengerToken: access.token,
+          includePrivateSecrets: true,
+        }),
       });
     });
 
   router.get("/api/public/bookings/:driverId/:bookingId/chat", (req, res) => {
       const driverId = String(req.params.driverId);
       const bookingId = String(req.params.bookingId);
-      const token = String(req.query.token ?? "").trim();
-      if (!verifyPassengerBookingToken(driverId, bookingId, token)) {
-        return res.status(403).json({ error: "Token da reserva inválido." });
+      const access = authorizePassengerBookingAccess(req, driverId, bookingId);
+      if (!access.authorized) {
+        return res.status(403).json({ error: "Token da reserva ou sessão de passageiro inválida." });
       }
       return res.json({
         bookingId,
@@ -1080,9 +1290,9 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
   router.post("/api/public/bookings/:driverId/:bookingId/chat", (req, res) => {
       const driverId = String(req.params.driverId);
       const bookingId = String(req.params.bookingId);
-      const token = String(req.body?.cancelToken ?? req.body?.token ?? req.query.token ?? "").trim();
-      if (!verifyPassengerBookingToken(driverId, bookingId, token)) {
-        return res.status(403).json({ error: "Token da reserva inválido." });
+      const access = authorizePassengerBookingAccess(req, driverId, bookingId);
+      if (!access.authorized) {
+        return res.status(403).json({ error: "Token da reserva ou sessão de passageiro inválida." });
       }
       const rateKey = `chat:pax:${getClientIp(req)}:${bookingId}`;
       const rate = chatRateLimiter.check(rateKey);
@@ -1155,9 +1365,9 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
   router.post("/api/public/bookings/:driverId/:bookingId/push/subscribe", async (req, res) => {
       const driverId = String(req.params.driverId);
       const bookingId = String(req.params.bookingId);
-      const token = String(req.body?.cancelToken ?? req.body?.token ?? req.query.token ?? "").trim();
-      if (!verifyPassengerBookingToken(driverId, bookingId, token)) {
-        return res.status(403).json({ error: "Token da reserva inválido." });
+      const access = authorizePassengerBookingAccess(req, driverId, bookingId);
+      if (!access.authorized) {
+        return res.status(403).json({ error: "Token da reserva ou sessão de passageiro inválida." });
       }
       const rateKey = `pushsub:pax:${getClientIp(req)}:${bookingId}`;
       const rate = pushSubRateLimiter.check(rateKey);
@@ -1205,9 +1415,9 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
   router.post("/api/public/bookings/:driverId/:bookingId/nudge", async (req, res) => {
       const driverId = String(req.params.driverId);
       const bookingId = String(req.params.bookingId);
-      const token = String(req.body?.cancelToken ?? req.body?.token ?? req.query.token ?? "").trim();
-      if (!verifyPassengerBookingToken(driverId, bookingId, token)) {
-        return res.status(403).json({ error: "Token da reserva inválido." });
+      const access = authorizePassengerBookingAccess(req, driverId, bookingId);
+      if (!access.authorized) {
+        return res.status(403).json({ error: "Token da reserva ou sessão de passageiro inválida." });
       }
       const srv = drivers.get(driverId);
       const settlement = srv?.ledger.getBookingSettlement(driverId, bookingId);
@@ -1276,9 +1486,9 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
   router.post("/api/public/bookings/:driverId/:bookingId/recommendation", (req, res) => {
       const driverId = String(req.params.driverId);
       const bookingId = String(req.params.bookingId);
-      const token = String(req.body?.cancelToken ?? req.body?.token ?? "").trim();
-      if (!verifyPassengerBookingToken(driverId, bookingId, token)) {
-        return res.status(403).json({ error: "Token da reserva inválido." });
+      const access = authorizePassengerBookingAccess(req, driverId, bookingId);
+      if (!access.authorized) {
+        return res.status(403).json({ error: "Token da reserva ou sessão de passageiro inválida." });
       }
       const rateKey = `rec:pax:${getClientIp(req)}`;
       const rate = recommendationRateLimiter.check(rateKey);

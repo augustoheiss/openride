@@ -33,7 +33,12 @@ import path from "node:path";
 import { saveDriverPolicyAtomic, type RunningDriverAgentServer } from "@openride/agents";
 import { formatPasswordResetEmail, formatTwoFactorOtpEmail, normalizeEmailAddress } from "../email-alerts.js";
 import crypto from "node:crypto";
-import { buildGoogleAuthUrl, createPkcePair, exchangeGoogleCodeForIdentity } from "../google-oauth.js";
+import {
+  GOOGLE_DRIVE_FILE_SCOPE,
+  buildGoogleAuthUrl,
+  createPkcePair,
+  exchangeGoogleCodeForIdentity,
+} from "../google-oauth.js";
 import { AvatarValidationError, MAX_AVATAR_BYTES } from "../avatar-store.js";
 import { renderPixQrSvgDataUri } from "../support-pix.js";
 import { getClientIp, sanitizeInternalRedirectPath, timingSafeEqualString } from "../gateway-helpers.js";
@@ -58,6 +63,7 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
     getDriverSession,
     getPublicBaseUrl,
     googleOAuth,
+    googleOAuthFetchImpl,
     inviteCode,
     liveNotifications,
     loginIpRateLimiter,
@@ -71,6 +77,7 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
     requireKyc,
     requireOwnDriverSession,
     resolveSessionDriver,
+    resolveSessionPassenger,
     twoFaRateLimiter,
   } = ctx;
 
@@ -488,19 +495,50 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
       oauthRateLimiter.recordFailure(oauthKey);
 
       const rawRole = String(req.query.role ?? "passenger");
-      const role: "driver" | "passenger" | "driver_link" =
-        rawRole === "driver_link" ? "driver_link" : rawRole === "driver" ? "driver" : "passenger";
+      const role:
+        | "driver"
+        | "passenger"
+        | "driver_link"
+        | "passenger_drive"
+        | "driver_drive" =
+        rawRole === "driver_link"
+          ? "driver_link"
+          : rawRole === "driver_drive"
+            ? "driver_drive"
+            : rawRole === "passenger_drive"
+              ? "passenger_drive"
+              : rawRole === "driver"
+                ? "driver"
+                : "passenger";
+      const includeDrive =
+        role === "passenger_drive" ||
+        role === "driver_drive" ||
+        (role === "passenger" && String(req.query.includeDrive ?? "") === "1");
+
       let linkDriverId: string | undefined;
-      if (role === "driver_link") {
+      let linkPassengerId: string | undefined;
+      if (role === "driver_link" || role === "driver_drive") {
         const ownSession = resolveSessionDriver(req);
         if (!ownSession) {
-          return res.status(401).json({ error: "Faça login com sua senha antes de vincular sua conta Google." });
+          return res.status(401).json({
+            error: "Faça login na sua conta de motorista antes de conectar sua conta Google.",
+          });
         }
         linkDriverId = ownSession.driverId;
       }
+      if (role === "passenger_drive") {
+        const paxSession = resolveSessionPassenger(req);
+        if (!paxSession) {
+          return res.status(401).json({
+            error: "Faça login como passageiro antes de conectar seu Google Drive.",
+          });
+        }
+        linkPassengerId = paxSession.passengerId;
+      }
 
       const rawNext = typeof req.query.next === "string" ? req.query.next : "";
-      const fallbackNext = role === "passenger" ? "/book" : "/meu-painel";
+      const fallbackNext =
+        role === "passenger" || role === "passenger_drive" ? "/book" : "/meu-painel";
       const safeNext = sanitizeInternalRedirectPath(rawNext, fallbackNext);
 
       const nowMs = nowFn().getTime();
@@ -512,7 +550,9 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
         oidcNonce,
         cv: pkce.codeVerifier,
         role,
+        includeDrive,
         driverId: linkDriverId,
+        passengerId: linkPassengerId,
         next: safeNext,
         exp: nowMs + 600_000,
       });
@@ -533,6 +573,9 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
           state: stateNonce,
           nonce: oidcNonce,
           codeChallenge: pkce.codeChallenge,
+          extraScopes: includeDrive ? [GOOGLE_DRIVE_FILE_SCOPE] : undefined,
+          requestOfflineAccess: includeDrive,
+          includeGrantedScopes: includeDrive,
         }),
       );
     });
@@ -564,8 +607,10 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
         nonce: string;
         oidcNonce?: string;
         cv?: string;
-        role: "driver" | "passenger" | "driver_link";
+        role: "driver" | "passenger" | "driver_link" | "passenger_drive" | "driver_drive";
+        includeDrive?: boolean;
         driverId?: string;
+        passengerId?: string;
         next: string;
         exp?: number;
       };
@@ -606,12 +651,62 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
           redirectUri,
           codeVerifier: parsedState.cv,
           expectedNonce: parsedState.oidcNonce,
+          fetchImpl: googleOAuthFetchImpl,
         });
         const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
         const safeRedirect = sanitizeInternalRedirectPath(
           parsedState.next,
-          parsedState.role === "passenger" ? "/book" : "/meu-painel",
+          parsedState.role === "passenger" || parsedState.role === "passenger_drive"
+            ? "/book"
+            : "/meu-painel",
         );
+        const nowIso = new Date(nowMs).toISOString();
+        const grantedDrive =
+          Boolean(identity.refreshToken) &&
+          (Boolean(identity.grantedScopes?.includes(GOOGLE_DRIVE_FILE_SCOPE)) ||
+            Boolean(parsedState.includeDrive));
+
+        if (parsedState.role === "passenger_drive") {
+          const paxSession = resolveSessionPassenger(req);
+          res.setHeader("Set-Cookie", buildClearOAuthStateCookieHeader());
+          if (
+            !paxSession ||
+            !parsedState.passengerId ||
+            paxSession.passengerId !== parsedState.passengerId
+          ) {
+            return res.status(401).send("Sessão de passageiro inválida para conectar Google Drive.");
+          }
+          if (identity.refreshToken) {
+            auth.setPassengerGoogleDriveTokens(paxSession.passengerId, {
+              refreshToken: identity.refreshToken,
+              nowIso,
+            });
+          }
+          const sep = safeRedirect.includes("?") ? "&" : "?";
+          return res.redirect(
+            302,
+            `${safeRedirect}${sep}${identity.refreshToken ? "driveConnected=1" : "driveConnectError=1"}`,
+          );
+        }
+
+        if (parsedState.role === "driver_drive") {
+          const ownSession = resolveSessionDriver(req);
+          res.setHeader("Set-Cookie", buildClearOAuthStateCookieHeader());
+          if (!ownSession || !parsedState.driverId || ownSession.driverId !== parsedState.driverId) {
+            return res.status(401).send("Sessão de motorista inválida para conectar Google Drive.");
+          }
+          if (identity.refreshToken) {
+            auth.setDriverGoogleDriveTokens(ownSession.driverId, {
+              refreshToken: identity.refreshToken,
+              nowIso,
+            });
+          }
+          const sep = safeRedirect.includes("?") ? "&" : "?";
+          return res.redirect(
+            302,
+            `${safeRedirect}${sep}${identity.refreshToken ? "driveConnected=1" : "driveConnectError=1"}`,
+          );
+        }
 
         if (parsedState.role === "driver_link") {
           const ownSession = resolveSessionDriver(req);
@@ -700,12 +795,22 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
         }
 
         const pax = auth.findOrCreatePassengerFromGoogle(identity, CURRENT_TERMS_VERSION, nowMs);
+        if (grantedDrive && identity.refreshToken) {
+          auth.setPassengerGoogleDriveTokens(pax.passengerId, {
+            refreshToken: identity.refreshToken,
+            nowIso,
+          });
+        }
         const paxSession = auth.createPassengerSession(pax.passengerId, true, nowMs);
         res.setHeader("Set-Cookie", [
           buildClearOAuthStateCookieHeader(),
           buildPassengerSessionCookieHeader(paxSession.rawToken, paxSession.maxAgeSeconds, isHttps),
         ]);
-        return res.redirect(302, safeRedirect);
+        const sep = safeRedirect.includes("?") ? "&" : "?";
+        return res.redirect(
+          302,
+          grantedDrive ? `${safeRedirect}${sep}driveConnected=1` : safeRedirect,
+        );
       } catch (err) {
         res.setHeader("Set-Cookie", buildClearOAuthStateCookieHeader());
         return res

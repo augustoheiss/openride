@@ -130,6 +130,73 @@ export function safeWriteSse(
   }
 }
 
+export function registerManagedSseClient(input: {
+  req: express.Request;
+  res: express.Response;
+  bucketMap: Map<string, Set<express.Response>>;
+  bucketKey: string;
+  maxPerBucket?: number;
+  maxTotalClients?: number;
+  keepAliveMs?: number;
+}):
+  | { ok: true; cleanup: () => void }
+  | { ok: false; status: 429; error: string } {
+  const maxPerBucket = input.maxPerBucket ?? 5;
+  const maxTotalClients = input.maxTotalClients ?? 250;
+  const keepAliveMs = input.keepAliveMs ?? 25_000;
+
+  let total = 0;
+  for (const b of input.bucketMap.values()) total += b.size;
+  if (total >= maxTotalClients) {
+    return {
+      ok: false,
+      status: 429,
+      error: "Muitas conexões ao vivo simultâneas neste momento. Tente novamente em instantes.",
+    };
+  }
+
+  let bucket = input.bucketMap.get(input.bucketKey);
+  if (!bucket) {
+    bucket = new Set();
+    input.bucketMap.set(input.bucketKey, bucket);
+  }
+  if (bucket.size >= maxPerBucket) {
+    return {
+      ok: false,
+      status: 429,
+      error: "Limite de abas simultâneas atingido para este acompanhamento. Feche outra aba aberta.",
+    };
+  }
+
+  input.res.setHeader("Content-Type", "text/event-stream");
+  input.res.setHeader("Cache-Control", "no-cache");
+  input.res.setHeader("Connection", "keep-alive");
+  input.res.flushHeaders?.();
+  bucket.add(input.res);
+
+  let cleaned = false;
+  let keepAlive: ReturnType<typeof setInterval> | undefined;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (keepAlive) clearInterval(keepAlive);
+    const b = input.bucketMap.get(input.bucketKey);
+    if (b) {
+      b.delete(input.res);
+      if (b.size === 0) input.bucketMap.delete(input.bucketKey);
+    }
+  };
+
+  keepAlive = setInterval(() => {
+    safeWriteSse(input.res, `: ping\n\n`, cleanup);
+  }, keepAliveMs);
+  keepAlive.unref();
+
+  input.req.on("close", cleanup);
+  input.res.on("close", cleanup);
+  return { ok: true, cleanup };
+}
+
 export function haversineKm(
   a: { lat: number; lng: number },
   b: { lat: number; lng: number },
@@ -141,6 +208,21 @@ export function haversineKm(
     Math.sin(dLat / 2) ** 2 +
     Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
   return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+
+export function computeDynamicEtaKmMin(
+  from: { lat: number; lng: number },
+  to: { lat: number; lng: number },
+  speedKmh?: number,
+): { distanceKm: number; etaMin: number } {
+  const straightKm = haversineKm(from, to);
+  const roadKm = Number((straightKm * 1.25).toFixed(2));
+  const effSpeed =
+    typeof speedKmh === "number" && Number.isFinite(speedKmh) && speedKmh >= 12 && speedKmh <= 120
+      ? speedKmh
+      : 28;
+  const etaMin = roadKm < 0.08 ? 0 : Math.max(1, Math.round((roadKm / effSpeed) * 60));
+  return { distanceKm: roadKm, etaMin };
 }
 
 export function deriveBoardingCode(bookingId: string): string {

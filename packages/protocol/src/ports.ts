@@ -119,6 +119,7 @@ export interface BookingSettlementRecord {
 export type LiveRideStatus =
   | "CONFIRMED"
   | "EN_ROUTE_PICKUP"
+  | "ARRIVED_PICKUP"
   | "IN_PROGRESS"
   | "COMPLETED"
   | "CANCELLED";
@@ -136,12 +137,84 @@ export interface BookingLiveTrackingRecord {
   driverLat?: number;
   driverLng?: number;
   driverSpeedKmh?: number;
+  driverHeadingDeg?: number;
+  arrivedPickupAtIso?: string;
   passengerBoardingConfirmedAtIso?: string;
   driverBoardingConfirmedAtIso?: string;
+  boardingPinHash?: string;
+  boardingPinEnc?: string;
+  boardingPinVerifiedAtIso?: string;
+  shareTokenHash?: string;
+  shareTokenEnc?: string;
+  sosTriggeredAtIso?: string;
+  sosTriggeredBy?: "passenger" | "driver";
+  sosLat?: number;
+  sosLng?: number;
+  passengerNotes?: string;
+  passengerContactEnc?: string;
   terminatedEarlyReason?: string;
   terminatedAtLat?: number;
   terminatedAtLng?: number;
   updatedAtIso: string;
+}
+
+export interface BookingRouteBreadcrumbRecord {
+  id: number;
+  bookingId: string;
+  driverId: string;
+  passengerId?: string;
+  lat: number;
+  lng: number;
+  speedKmh?: number;
+  headingDeg?: number;
+  recordedAtIso: string;
+}
+
+export type SafetyRecordingRole = "passenger" | "driver";
+export type SafetyRecordingMediaKind = "audio" | "video" | "external";
+export type SafetyRecordingStorageMode =
+  | "local_device"
+  | "emergency_vault"
+  | "google_drive"
+  | "external_seal";
+export type SafetyRecordingStatus =
+  | "RECORDING"
+  | "SEALED"
+  | "UPLOADED_VAULT"
+  | "UPLOADED_DRIVE"
+  | "PURGED";
+
+export interface BookingSafetyRecordingRecord {
+  recordingId: string;
+  bookingId: string;
+  driverId: string;
+  passengerId: string;
+  recordedByRole: SafetyRecordingRole;
+  mediaKind: SafetyRecordingMediaKind;
+  mimeType: string;
+  storageMode: SafetyRecordingStorageMode;
+  status: SafetyRecordingStatus;
+  durationSec: number;
+  byteSize: number;
+  chunkCount: number;
+  manifestSha256?: string;
+  vaultFileId?: string;
+  driveFileId?: string;
+  driveWebUrl?: string;
+  legalHold: boolean;
+  startedAtIso: string;
+  endedAtIso?: string;
+  expiresAtIso?: string;
+  purgedAtIso?: string;
+  createdAtIso: string;
+  updatedAtIso: string;
+}
+
+export interface PassengerBookingCountSummary {
+  totalBookings: number;
+  completedRides: number;
+  cancelledRides: number;
+  activeBookings: number;
 }
 
 export interface UpsertBookingSettlementInput {
@@ -246,6 +319,15 @@ export interface ScheduleLedgerPort {
     driverLat?: number;
     driverLng?: number;
     driverSpeedKmh?: number;
+    driverHeadingDeg?: number;
+    arrivedPickupAtIso?: string;
+    boardingPinHash?: string;
+    boardingPinEnc?: string;
+    boardingPinVerifiedAtIso?: string;
+    shareTokenHash?: string;
+    shareTokenEnc?: string;
+    passengerNotes?: string;
+    passengerContactEnc?: string;
     updatedAtIso?: string;
   }): BookingLiveTrackingRecord;
   getBookingTracking(driverId: string, bookingId: string): BookingLiveTrackingRecord | undefined;
@@ -265,6 +347,93 @@ export interface ScheduleLedgerPort {
     nowIso?: string;
   }): BookingLiveTrackingRecord | null;
   countCompletedRides?(driverId: string): number;
+  listPassengerSettlements?(passengerId: string, limit?: number): BookingSettlementRecord[];
+  countPassengerBookings?(passengerId: string): PassengerBookingCountSummary;
+  hasActiveInProgressRideForPassenger?(passengerId: string): boolean;
+  recordSosAlert?(input: {
+    driverId: string;
+    bookingId: string;
+    triggeredBy: "passenger" | "driver";
+    lat?: number;
+    lng?: number;
+    nowIso?: string;
+  }): BookingLiveTrackingRecord | null;
+  findBookingTrackingByShareTokenHash?(
+    shareTokenHash: string,
+  ): BookingLiveTrackingRecord | undefined;
+  listActiveConfirmedOrRunningBookings?(): Array<{
+    slot: ScheduledSlot;
+    settlement?: BookingSettlementRecord;
+    tracking?: BookingLiveTrackingRecord;
+  }>;
+  appendRouteBreadcrumb?(input: {
+    bookingId: string;
+    driverId: string;
+    passengerId?: string;
+    lat: number;
+    lng: number;
+    speedKmh?: number;
+    headingDeg?: number;
+    recordedAtIso?: string;
+  }): BookingRouteBreadcrumbRecord | null;
+  listRouteBreadcrumbs?(
+    driverId: string,
+    bookingId: string,
+    limit?: number,
+  ): BookingRouteBreadcrumbRecord[];
+  purgeRouteBreadcrumbsByDriver?(driverId: string): number;
+  purgeRouteBreadcrumbsByPassenger?(passengerId: string): number;
+  createSafetyRecording?(input: {
+    recordingId: string;
+    bookingId: string;
+    driverId: string;
+    passengerId: string;
+    recordedByRole: SafetyRecordingRole;
+    mediaKind: SafetyRecordingMediaKind;
+    mimeType: string;
+    storageMode: SafetyRecordingStorageMode;
+    status?: SafetyRecordingStatus;
+    startedAtIso?: string;
+    expiresAtIso?: string;
+  }): BookingSafetyRecordingRecord;
+  updateSafetyRecording?(input: {
+    recordingId: string;
+    status?: SafetyRecordingStatus;
+    storageMode?: SafetyRecordingStorageMode;
+    durationSec?: number;
+    byteSize?: number;
+    chunkCount?: number;
+    manifestSha256?: string;
+    vaultFileId?: string | null;
+    driveFileId?: string | null;
+    driveWebUrl?: string | null;
+    legalHold?: boolean;
+    endedAtIso?: string;
+    expiresAtIso?: string;
+    purgedAtIso?: string;
+    nowIso?: string;
+  }): BookingSafetyRecordingRecord | null;
+  getSafetyRecording?(recordingId: string): BookingSafetyRecordingRecord | undefined;
+  listSafetyRecordingsForBooking?(
+    driverId: string,
+    bookingId: string,
+  ): BookingSafetyRecordingRecord[];
+  listSafetyRecordingsByPassenger?(
+    passengerId: string,
+    limit?: number,
+  ): BookingSafetyRecordingRecord[];
+  listSafetyRecordingsByDriver?(
+    driverId: string,
+    limit?: number,
+  ): BookingSafetyRecordingRecord[];
+  setLegalHoldOnBookingRecordings?(
+    driverId: string,
+    bookingId: string,
+    nowIso?: string,
+  ): number;
+  reconcilePurgedSafetyVaultFiles?(vaultFileIds: string[], nowIso?: string): number;
+  purgeSafetyRecordingsByPassenger?(passengerId: string): { deletedRows: number; vaultFileIds: string[] };
+  purgeSafetyRecordingsByDriver?(driverId: string): { deletedRows: number; vaultFileIds: string[] };
   tryMarkWebhookProcessed(messageId: string, nowIso?: string): boolean;
   isMandateReplayed(mandateId: string, idempotencyKey: string): boolean;
   tryConsumeMandate(mandateId: string, idempotencyKey: string, nowIso?: string): ConsumeMandateResult;

@@ -334,14 +334,14 @@ describe("Onda 9.1 — Correções da Auditoria (LGPD Carteira, CSV Formula Inje
     expect(termosHtml).toContain("Carteira Financeira");
     expect(termosHtml).toContain("IndexedDB");
     expect(termosHtml).toContain("Cofre Remoto");
-    expect(termosHtml).toContain("19 de dezembro de 2026");
+    expect(termosHtml).toContain("20 de dezembro de 2026");
     expect(termosHtml).not.toContain("OPENRIDE_LEGAL_CONTACT_EMAIL");
 
     // 6. /sw.js caches /meu-painel offline and skips /admin/
     const swRes = await fetch(`${gw.url}/sw.js`);
     expect(swRes.status).toBe(200);
     const swJs = await swRes.text();
-    expect(swJs).toContain('openride-shell-v0.19.0');
+    expect(swJs).toContain('openride-shell-v0.20.0');
     expect(swJs).toContain('"/meu-painel"');
     expect(swJs).toContain('url.pathname.startsWith("/admin/")');
 

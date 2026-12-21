@@ -41,7 +41,18 @@ import { assertSafePixApiBaseUrl } from "@openride/mcp-driver-tools";
 import { SsrfBlockedError, assertSafeAgentUrlWithDns } from "@openride/directory";
 import { RideChatService } from "../ride-chat.js";
 import { snapToH3Center } from "@openride/telemetry";
-import { getClientIp, pickEditablePolicyFields, safeWriteSse } from "../gateway-helpers.js";
+import {
+  getClientIp,
+  pickEditablePolicyFields,
+  registerManagedSseClient,
+  safeWriteSse,
+} from "../gateway-helpers.js";
+import {
+  buildPassengerReputationSummary,
+  decryptBookingSecret,
+  verifyBookingPinHash,
+} from "../passenger-reputation.js";
+import { summarizeBookingRecordingStatus } from "./safety-recording-routes.js";
 import { type GatewayRouteContext } from "./gateway-context.js";
 
 export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router {
@@ -79,6 +90,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
     googleOAuth,
     kycUploadRateLimiter,
     kycVault,
+    kycVaultKey,
     legalOperatorName,
     liveFeedSseClients,
     liveNotifications,
@@ -102,6 +114,8 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
     requireOwnDriverSession,
     reviewerAlertEmail,
     rideChat,
+    safetyVault,
+    strictRideLifecycle,
     telemetry,
     traces,
     trackDriverEphemeralId,
@@ -230,21 +244,96 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         onlineState: auth.getDriverOnlineState(session.driverId),
         pushSubscriptionsCount: liveNotifications.listPushSubscriptions("driver", session.driverId).length,
         hasGoogleLinked: Boolean(auth.getDriverExtendedPrivacyExport(session.driverId, nowFn().getTime())?.hasGoogleLinked),
+        googleDriveConnected: auth.getDriverGoogleDriveConfig(session.driverId).connected,
         googleOAuthEnabled: Boolean(googleOAuth),
         policy,
         activeSlots,
-        passengerContactsByBooking: srv
-          ? openRideBoard.getClaimedContactsForDriver(srv.driverId, activeBookingIds)
-          : {},
-        settlements: srv
-          ? srv.ledger.listBookingSettlements(srv.driverId).map((s) => ({
-              ...s,
-              cancelTokenHash: undefined,
-            }))
-          : [],
-        trackings: srv
-          ? srv.ledger.listBookingTrackings(srv.driverId).map((t) => ({
-              ...t,
+        ...(() => {
+          const rawSettlements = srv ? srv.ledger.listBookingSettlements(srv.driverId) : [];
+          const rawTrackings = srv ? srv.ledger.listBookingTrackings(srv.driverId) : [];
+          const activeBookingIdSet = new Set(activeBookingIds);
+          const contactsByBooking: Record<string, string> = srv
+            ? { ...openRideBoard.getClaimedContactsForDriver(srv.driverId, activeBookingIds) }
+            : {};
+          const notesByBooking: Record<string, string> = {};
+          for (const t of rawTrackings) {
+            const isActiveBooking =
+              activeBookingIdSet.has(t.bookingId) &&
+              t.liveStatus !== "COMPLETED" &&
+              t.liveStatus !== "CANCELLED";
+            if (isActiveBooking && t.passengerNotes) notesByBooking[t.bookingId] = t.passengerNotes;
+            if (isActiveBooking && !contactsByBooking[t.bookingId] && t.passengerContactEnc) {
+              const dec = decryptBookingSecret(t.passengerContactEnc, kycVaultKey);
+              if (dec) contactsByBooking[t.bookingId] = dec;
+            }
+          }
+          const passengerProfilesByBooking: Record<string, unknown> = {};
+          const repCache = new Map<string, ReturnType<typeof buildPassengerReputationSummary>>();
+          for (const s of rawSettlements.slice(0, 30)) {
+            let rep = repCache.get(s.passengerId);
+            if (!rep) {
+              rep = buildPassengerReputationSummary({
+                passengerId: s.passengerId,
+                auth,
+                openRideBoard,
+                sharedLedger: multiplexer.sharedLedger,
+                carpoolStore,
+                recommendations,
+                maxRecommendations: 3,
+              });
+              repCache.set(s.passengerId, rep);
+            }
+            passengerProfilesByBooking[s.bookingId] = {
+              displayName:
+                rep.displayName ??
+                openRideBoard.getPassengerNameByBooking(session.driverId, s.bookingId) ??
+                "Passageiro",
+              verifiedAccount: rep.verifiedAccount,
+              authProvider: rep.authProvider,
+              totalRequestedRides: rep.totalRequestedRides,
+              completedRidesCount: rep.completedRidesCount,
+              approvedRecommendationsCount: rep.approvedRecommendationsCount,
+              approvedRatingAvg: rep.approvedRatingAvg,
+              anonymousRecommendations: rep.anonymousRecommendations,
+            };
+          }
+          const trackingsOut = rawTrackings.map((t) => {
+            const rawShare = decryptBookingSecret(t.shareTokenEnc, kycVaultKey);
+            const recs = multiplexer.sharedLedger.listSafetyRecordingsForBooking(
+              session.driverId,
+              t.bookingId,
+            );
+            return {
+              bookingId: t.bookingId,
+              driverId: t.driverId,
+              liveStatus: t.liveStatus,
+              pickupLat: t.pickupLat,
+              pickupLng: t.pickupLng,
+              pickupLabel: t.pickupLabel,
+              dropoffLat: t.dropoffLat,
+              dropoffLng: t.dropoffLng,
+              dropoffLabel: t.dropoffLabel,
+              driverLat: t.driverLat,
+              driverLng: t.driverLng,
+              driverSpeedKmh: t.driverSpeedKmh,
+              driverHeadingDeg: t.driverHeadingDeg,
+              arrivedPickupAtIso: t.arrivedPickupAtIso,
+              hasBoardingPin: Boolean(t.boardingPinHash),
+              boardingPinVerifiedAtIso: t.boardingPinVerifiedAtIso,
+              shareTrackingUrl: rawShare ? `${pubBase}/track/${rawShare}` : undefined,
+              passengerBoardingConfirmedAtIso: t.passengerBoardingConfirmedAtIso,
+              driverBoardingConfirmedAtIso: t.driverBoardingConfirmedAtIso,
+              terminatedEarlyReason: t.terminatedEarlyReason,
+              sosAlert: t.sosTriggeredAtIso
+                ? {
+                    triggeredAtIso: t.sosTriggeredAtIso,
+                    triggeredBy: t.sosTriggeredBy ?? "passenger",
+                    lat: t.sosLat,
+                    lng: t.sosLng,
+                  }
+                : undefined,
+              recordingStatus: summarizeBookingRecordingStatus(recs),
+              updatedAtIso: t.updatedAtIso,
               navigationLinks:
                 t.pickupLat !== undefined && t.pickupLng !== undefined
                   ? buildRideNavigationLinks(
@@ -254,8 +343,19 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
                         : undefined,
                     )
                   : undefined,
-            }))
-          : [],
+            };
+          });
+          return {
+            passengerContactsByBooking: contactsByBooking,
+            passengerNotesByBooking: notesByBooking,
+            passengerProfilesByBooking,
+            settlements: rawSettlements.map((s) => ({
+              ...s,
+              cancelTokenHash: undefined,
+            })),
+            trackings: trackingsOut,
+          };
+        })(),
         alertPrefs: auth.getDriverAlertPrefs(session.driverId),
         whatsappProvider: whatsappAlertNotifier.providerName,
         emailProvider: emailAlertNotifier.providerName,
@@ -584,7 +684,17 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         cloudFinanceData,
         activeSlots,
         settlements,
-        bookingLiveTrackings: liveTrackings,
+        bookingLiveTrackings: liveTrackings.map((t) => ({
+          ...t,
+          boardingPinHash: undefined,
+          boardingPinEnc: undefined,
+          shareTokenHash: undefined,
+          shareTokenEnc: undefined,
+          passengerContactEnc: undefined,
+        })),
+        safetyRecordings: multiplexer.sharedLedger
+          .listSafetyRecordingsByDriver(session.driverId, 500)
+          .map((r) => ({ ...r, vaultFileId: r.vaultFileId ? "[encrypted-vault]" : undefined })),
         carpoolRoutes: carpoolStore.listByDriver(session.driverId),
         telemetryStorage:
           "Mapa público usa RAM TTL 60s + agregação H3 anônima; enquanto Online, o último ponto de turno fica em auth.sqlite (limpo ao ficar Offline/Sair) e pontos de corridas ativas em booking_live_tracking (expurgados na exclusão de conta).",
@@ -623,7 +733,10 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       if (srv) {
         const trackings = srv.ledger.listBookingTrackings(session.driverId);
         const hasActiveRide = trackings.some(
-          (t) => t.liveStatus === "EN_ROUTE_PICKUP" || t.liveStatus === "IN_PROGRESS",
+          (t) =>
+            t.liveStatus === "EN_ROUTE_PICKUP" ||
+            t.liveStatus === "ARRIVED_PICKUP" ||
+            t.liveStatus === "IN_PROGRESS",
         );
         if (hasActiveRide) {
           return res.status(409).json({
@@ -645,8 +758,16 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       clearDriverLivePresence(session.driverId);
       closeDriverSseStreams(session.driverId);
 
-      // 3. Purge any personal cloud wallet records + persisted GPS tracking rows per LGPD Art. 18
+      // 3. Purge any personal cloud wallet records + persisted GPS tracking rows + breadcrumbs + safety recordings per LGPD Art. 18
       const purgedTrackingRows = multiplexer.sharedLedger.purgeLiveTrackingByDriver(session.driverId);
+      const purgedBreadcrumbs = multiplexer.sharedLedger.purgeRouteBreadcrumbsByDriver(session.driverId);
+      const purgedSafety = multiplexer.sharedLedger.purgeSafetyRecordingsByDriver(session.driverId);
+      let purgedSafetyVaultFiles = 0;
+      for (const vfId of purgedSafety.vaultFileIds) {
+        if (safetyVault.purgeRecording(vfId)) {
+          purgedSafetyVaultFiles += 1;
+        }
+      }
       const purgedFinanceRows = multiplexer.sharedFinanceStore.purgeAllPersonalFinanceData(
         session.driverId,
       ).deletedRows;
@@ -696,6 +817,9 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           purgedVaultDocs,
           purgedFinanceRows,
           purgedTrackingRows,
+          purgedBreadcrumbs,
+          purgedSafetyRecordings: purgedSafety.deletedRows,
+          purgedSafetyVaultFiles,
           purgedPushSubs: purgedLive.deletedSubs,
           purgedActivityLogs: purgedLive.deletedLogs,
           purgedAlertLogs: purgedBoard.deletedAlertLogs,
@@ -1283,12 +1407,20 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       return res.json({ ok: true, trustedPeers: updated.trustedPeers });
     });
 
-  router.post("/api/me/bookings/:bookingId/complete", requireOwnDriverSession, (req, res) => {
+  router.post("/api/me/bookings/:bookingId/complete", requireOwnDriverSession, async (req, res) => {
       const session = getDriverSession(req);
       const srv = drivers.get(session.driverId);
       if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
 
       const bookingId = String(req.params.bookingId);
+      const existingTrackingForComplete = srv.ledger.getBookingTracking(session.driverId, bookingId);
+      if (strictRideLifecycle && existingTrackingForComplete?.liveStatus !== "IN_PROGRESS") {
+        return res.status(409).json({
+          code: "RIDE_NOT_IN_PROGRESS",
+          error:
+            "Inicie a corrida (status Em Andamento com embarque confirmado) antes de marcá-la como concluída.",
+        });
+      }
       const completed = srv.ledger.markBookingCompleted(
         session.driverId,
         bookingId,
@@ -1340,6 +1472,19 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         // Wallet sync is best-effort; never fail ride completion
       }
 
+      await liveNotifications
+        .publish({
+          ownerType: "passenger_booking",
+          ownerId: `${session.driverId}:${bookingId}`,
+          category: "ride_status",
+          title: "🏁 Corrida concluída!",
+          body: `${srv.policy.displayName} finalizou a viagem. Você já pode deixar uma recomendação anônima.`,
+          url: "/book",
+          badge: "CONCLUÍDA",
+          pushTag: `status-${bookingId}-done`,
+          metadata: { bookingId, driverId: session.driverId, liveStatus: "COMPLETED" },
+        })
+        .catch(() => undefined);
       liveNotifications.purgeByBooking(session.driverId, bookingId);
       pushBookingTrackingUpdate(session.driverId, bookingId);
       onTrace({
@@ -1354,16 +1499,31 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       });
     });
 
-  router.post("/api/me/bookings/:bookingId/status", requireOwnDriverSession, (req, res) => {
+  router.post("/api/me/bookings/:bookingId/status", requireOwnDriverSession, async (req, res) => {
       const session = getDriverSession(req);
+      const statusRateKey = `bstatus:${session.driverId}`;
+      const statusRate = driverGpsRateLimiter.check(statusRateKey);
+      if (!statusRate.allowed) {
+        res.setHeader("Retry-After", String(statusRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas atualizações de status em sequência. Aguarde ${statusRate.retryAfterSeconds}s.`,
+        });
+      }
+      driverGpsRateLimiter.recordFailure(statusRateKey);
+
       const srv = drivers.get(session.driverId);
       if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
 
       const bookingId = String(req.params.bookingId);
       const nextStatus = String(req.body?.status ?? "").toUpperCase();
-      if (nextStatus !== "EN_ROUTE_PICKUP" && nextStatus !== "IN_PROGRESS") {
+      if (
+        nextStatus !== "EN_ROUTE_PICKUP" &&
+        nextStatus !== "ARRIVED_PICKUP" &&
+        nextStatus !== "IN_PROGRESS"
+      ) {
         return res.status(400).json({
-          error: "Status inválido. Use 'EN_ROUTE_PICKUP' ou 'IN_PROGRESS' (para finalizar use /complete).",
+          error:
+            "Status inválido. Use 'EN_ROUTE_PICKUP', 'ARRIVED_PICKUP' ou 'IN_PROGRESS' (para finalizar use /complete).",
         });
       }
 
@@ -1379,6 +1539,58 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       }
 
       const existing = srv.ledger.getBookingTracking(session.driverId, bookingId);
+      const currentStatus = existing?.liveStatus ?? "CONFIRMED";
+      const rank: Record<string, number> = {
+        CONFIRMED: 0,
+        EN_ROUTE_PICKUP: 1,
+        ARRIVED_PICKUP: 2,
+        IN_PROGRESS: 3,
+      };
+      if ((rank[nextStatus] ?? 0) < (rank[currentStatus] ?? 0)) {
+        return res.status(409).json({
+          code: "INVALID_STATUS_TRANSITION",
+          error: `Transição de status inválida: não é possível voltar de ${currentStatus} para ${nextStatus}.`,
+        });
+      }
+
+      const nowMs = nowFn().getTime();
+      const nowIso = new Date(nowMs).toISOString();
+      const rawPin = typeof req.body?.boardingPin === "string" ? req.body.boardingPin.trim() : "";
+      let pinVerifiedNow = false;
+      if (rawPin) {
+        if (!existing?.boardingPinHash || !verifyBookingPinHash(rawPin, existing.boardingPinHash)) {
+          return res.status(422).json({
+            code: "INVALID_BOARDING_PIN",
+            error: "PIN de embarque incorreto. Peça ao passageiro o código de 4 dígitos exibido na tela dele.",
+          });
+        }
+        pinVerifiedNow = true;
+      }
+
+      if (nextStatus === "IN_PROGRESS" && strictRideLifecycle) {
+        const hasBoardingProof =
+          pinVerifiedNow ||
+          Boolean(existing?.boardingPinVerifiedAtIso) ||
+          Boolean(existing?.passengerBoardingConfirmedAtIso);
+        if (existing?.boardingPinHash && !hasBoardingProof) {
+          return res.status(422).json({
+            code: "BOARDING_PIN_REQUIRED",
+            error:
+              "Informe o PIN de embarque de 4 dígitos do passageiro (ou aguarde o passageiro confirmar o embarque no app) para iniciar a corrida.",
+          });
+        }
+        if (slot && !hasBoardingProof) {
+          const schedMs = Date.parse(slot.startAtIso);
+          if (Number.isFinite(schedMs) && nowMs < schedMs - 60 * 60_000) {
+            return res.status(409).json({
+              code: "TOO_EARLY_TO_START",
+              error:
+                "Ainda falta mais de 1 hora para o horário agendado. Peça o PIN de embarque ao passageiro caso estejam saindo adiantados.",
+            });
+          }
+        }
+      }
+
       const lat =
         req.body?.lat !== undefined && Number.isFinite(Number(req.body.lat))
           ? Number(req.body.lat)
@@ -1394,9 +1606,15 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       const speedKmh =
         req.body?.speedKmh !== undefined && Number.isFinite(Number(req.body.speedKmh))
           ? Math.max(0, Math.min(180, Number(req.body.speedKmh)))
-          : nextStatus === "IN_PROGRESS"
-            ? 38
-            : 30;
+          : nextStatus === "ARRIVED_PICKUP"
+            ? 0
+            : nextStatus === "IN_PROGRESS"
+              ? 38
+              : 30;
+      const headingDeg =
+        req.body?.headingDeg !== undefined && Number.isFinite(Number(req.body.headingDeg))
+          ? ((Number(req.body.headingDeg) % 360) + 360) % 360
+          : undefined;
 
       const tracking = srv.ledger.upsertBookingTracking({
         bookingId,
@@ -1405,27 +1623,97 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         driverLat: lat,
         driverLng: lng,
         driverSpeedKmh: speedKmh,
+        driverHeadingDeg: headingDeg,
+        arrivedPickupAtIso: nextStatus === "ARRIVED_PICKUP" ? nowIso : undefined,
+        boardingPinVerifiedAtIso: pinVerifiedNow ? nowIso : undefined,
+        updatedAtIso: nowIso,
       });
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        srv.ledger.appendRouteBreadcrumb?.({
+          bookingId,
+          driverId: session.driverId,
+          passengerId: settlement?.passengerId ?? slot?.passengerId,
+          lat,
+          lng,
+          speedKmh,
+          headingDeg,
+          recordedAtIso: nowIso,
+        });
+      }
       if (nextStatus === "IN_PROGRESS") {
-        srv.ledger.markBookingStarted?.(session.driverId, bookingId, nowFn().toISOString());
+        srv.ledger.markBookingStarted?.(session.driverId, bookingId, nowIso);
       }
 
       pushBookingTrackingUpdate(session.driverId, bookingId);
+      const statusPushMap = {
+        EN_ROUTE_PICKUP: {
+          title: `🚗 ${srv.policy.displayName} está a caminho!`,
+          body: "Acompanhe a chegada do motorista em tempo real pelo mapa e tenha seu PIN de 4 dígitos em mãos.",
+          badge: "A CAMINHO",
+        },
+        ARRIVED_PICKUP: {
+          title: `📍 ${srv.policy.displayName} chegou ao ponto de embarque!`,
+          body: "Confira placa/modelo do veículo e informe seu PIN de embarque de 4 dígitos ao entrar.",
+          badge: "CHEGOU",
+        },
+        IN_PROGRESS: {
+          title: `▶️ Corrida iniciada com ${srv.policy.displayName}`,
+          body: "Boa viagem! O trajeto está sendo monitorado ao vivo e pode ser compartilhado com familiares.",
+          badge: "EM VIAGEM",
+        },
+      }[nextStatus];
+
+      await liveNotifications
+        .publish({
+          ownerType: "passenger_booking",
+          ownerId: `${session.driverId}:${bookingId}`,
+          category: "ride_status",
+          title: statusPushMap.title,
+          body: statusPushMap.body,
+          url: "/book",
+          badge: statusPushMap.badge,
+          pushTag: `status-${bookingId}-${nextStatus}`,
+          metadata: { bookingId, driverId: session.driverId, liveStatus: nextStatus },
+        })
+        .catch(() => undefined);
+
       onTrace({
-        timestampIso: new Date().toISOString(),
+        timestampIso: nowIso,
         agentId: session.driverId,
         phase: "booking_confirmed",
         summary:
           nextStatus === "EN_ROUTE_PICKUP"
             ? `Motorista a caminho do embarque (${bookingId}).`
-            : `Corrida ${bookingId} INICIADA — a caminho do destino (cancelamento automático bloqueado).`,
+            : nextStatus === "ARRIVED_PICKUP"
+              ? `Motorista chegou ao ponto de embarque (${bookingId}).`
+              : `Corrida ${bookingId} INICIADA — a caminho do destino (cancelamento automático bloqueado).`,
       });
 
-      return res.json({ ok: true, tracking });
+      return res.json({
+        ok: true,
+        tracking: {
+          ...tracking,
+          boardingPinHash: undefined,
+          boardingPinEnc: undefined,
+          shareTokenHash: undefined,
+          shareTokenEnc: undefined,
+          passengerContactEnc: undefined,
+        },
+      });
     });
 
   router.post("/api/me/bookings/:bookingId/location", requireOwnDriverSession, (req, res) => {
       const session = getDriverSession(req);
+      const locRateKey = `bloc:${session.driverId}`;
+      const locRate = driverGpsRateLimiter.check(locRateKey);
+      if (!locRate.allowed) {
+        res.setHeader("Retry-After", String(locRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas atualizações de localização em sequência. Aguarde ${locRate.retryAfterSeconds}s.`,
+        });
+      }
+      driverGpsRateLimiter.recordFailure(locRateKey);
+
       const srv = drivers.get(session.driverId);
       if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
 
@@ -1436,6 +1724,10 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         req.body?.speedKmh !== undefined && Number.isFinite(Number(req.body.speedKmh))
           ? Math.max(0, Math.min(180, Number(req.body.speedKmh)))
           : 36;
+      const headingDeg =
+        req.body?.headingDeg !== undefined && Number.isFinite(Number(req.body.headingDeg))
+          ? ((Number(req.body.headingDeg) % 360) + 360) % 360
+          : undefined;
 
       if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
         return res.status(400).json({ error: "Coordenadas lat/lng inválidas." });
@@ -1458,6 +1750,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         });
       }
       const liveStatus = existing?.liveStatus ?? "IN_PROGRESS";
+      const nowIso = nowFn().toISOString();
 
       const tracking = srv.ledger.upsertBookingTracking({
         bookingId,
@@ -1466,10 +1759,88 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         driverLat: lat,
         driverLng: lng,
         driverSpeedKmh: speedKmh,
+        driverHeadingDeg: headingDeg,
+        updatedAtIso: nowIso,
+      });
+      srv.ledger.appendRouteBreadcrumb?.({
+        bookingId,
+        driverId: session.driverId,
+        passengerId: settlement?.passengerId ?? slot?.passengerId,
+        lat,
+        lng,
+        speedKmh,
+        headingDeg,
+        recordedAtIso: nowIso,
       });
 
       pushBookingTrackingUpdate(session.driverId, bookingId);
-      return res.json({ ok: true, tracking });
+      return res.json({
+        ok: true,
+        tracking: {
+          ...tracking,
+          boardingPinHash: undefined,
+          boardingPinEnc: undefined,
+          shareTokenHash: undefined,
+          shareTokenEnc: undefined,
+          passengerContactEnc: undefined,
+        },
+      });
+    });
+
+  router.post("/api/me/bookings/:bookingId/sos", requireOwnDriverSession, async (req, res) => {
+      const session = getDriverSession(req);
+      const srv = drivers.get(session.driverId);
+      if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
+
+      const bookingId = String(req.params.bookingId);
+      const lat = Number.isFinite(Number(req.body?.lat)) ? Number(req.body.lat) : undefined;
+      const lng = Number.isFinite(Number(req.body?.lng)) ? Number(req.body.lng) : undefined;
+      const nowIso = nowFn().toISOString();
+
+      const updated = srv.ledger.recordSosAlert?.({
+        driverId: session.driverId,
+        bookingId,
+        triggeredBy: "driver",
+        lat,
+        lng,
+        nowIso,
+      });
+      if (!updated) {
+        return res.status(404).json({ error: "Corrida não encontrada para registro de SOS." });
+      }
+      const lockedRecordings = multiplexer.sharedLedger.setLegalHoldOnBookingRecordings(
+        session.driverId,
+        bookingId,
+        nowIso,
+      );
+      pushBookingTrackingUpdate(session.driverId, bookingId);
+      await liveNotifications.publish({
+        ownerType: "passenger_booking",
+        ownerId: `${session.driverId}:${bookingId}`,
+        category: "safety_sos",
+        title: "🚨 Alerta SOS acionado pelo motorista",
+        body: `O motorista acionou alerta de emergência na corrida ${bookingId}.`,
+        url: "/book",
+        badge: "SOS",
+        nudge: true,
+        pushTag: `sos-${bookingId}`,
+        metadata: { bookingId, triggeredBy: "driver", lat, lng },
+      });
+      if (reviewerAlertEmail && emailAlertNotifier.providerName !== "disabled") {
+        void emailAlertNotifier
+          .sendEmailAlert({
+            toEmail: reviewerAlertEmail,
+            subject: `🚨 [OpenRide SOS] Emergência acionada pelo motorista na corrida ${bookingId}`,
+            text: `Alerta SOS acionado pelo MOTORISTA.\nCorrida: ${bookingId}\nMotorista: ${session.driverId}\nHorário: ${nowIso}\nCoordenadas: ${lat ?? "N/D"}, ${lng ?? "N/D"}\nGravações em retenção legal: ${lockedRecordings}`,
+            priority: "critical",
+          })
+          .catch(() => {});
+      }
+      return res.status(201).json({
+        ok: true,
+        sosTriggeredAtIso: updated.sosTriggeredAtIso,
+        lockedRecordingsCount: lockedRecordings,
+      });
     });
 
   router.post("/api/me/bookings/:bookingId/cancel", requireOwnDriverSession, async (req, res) => {
@@ -2061,6 +2432,19 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           driverLat: lat,
           driverLng: lng,
           driverSpeedKmh: speedKmh,
+          driverHeadingDeg: headingDeg,
+          updatedAtIso: nowIso,
+        });
+        const stl = srv.ledger.getBookingSettlement(session.driverId, trk.bookingId);
+        srv.ledger.appendRouteBreadcrumb?.({
+          bookingId: trk.bookingId,
+          driverId: session.driverId,
+          passengerId: stl?.passengerId,
+          lat,
+          lng,
+          speedKmh,
+          headingDeg,
+          recordedAtIso: nowIso,
         });
         pushBookingTrackingUpdate(session.driverId, trk.bookingId);
         updatedBookingIds.push(trk.bookingId);
@@ -2196,31 +2580,27 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
   router.get("/api/me/events", requireOwnDriverSession, (req, res) => {
       const session = (req as express.Request & { driverSession: AuthenticatedDriver }).driverSession;
       const driverId = session.driverId;
-
-      res.setHeader("Content-Type", "text/event-stream");
-      res.setHeader("Cache-Control", "no-cache");
-      res.setHeader("Connection", "keep-alive");
-      res.flushHeaders();
-
-      let bucket = driverAlertClients.get(driverId);
-      if (!bucket) {
-        bucket = new Set();
-        driverAlertClients.set(driverId, bucket);
+      const sse = registerManagedSseClient({
+        req,
+        res,
+        bucketMap: driverAlertClients,
+        bucketKey: driverId,
+        maxPerBucket: 5,
+        maxTotalClients: 250,
+      });
+      if (!sse.ok) {
+        return res.status(sse.status).json({ error: sse.error });
       }
-      bucket.add(res);
-
-      res.write(
+      safeWriteSse(
+        res,
         `data: ${JSON.stringify({
           timestampIso: new Date().toISOString(),
           agentId: driverId,
           phase: "discovery",
           summary: "Central de notificações privada conectada via Cookie HttpOnly (SSE).",
         })}\n\n`,
+        sse.cleanup,
       );
-
-      req.on("close", () => {
-        bucket?.delete(res);
-      });
     });
 
   router.get("/api/driver/:driverId/events", requireDriverAccessForParam, (req, res) => {
@@ -2228,30 +2608,27 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       if (!drivers.has(driverId)) {
         return res.status(404).json({ error: "Driver not found" });
       }
-      res.setHeader("Content-Type", "text/event-stream");
-      res.setHeader("Cache-Control", "no-cache");
-      res.setHeader("Connection", "keep-alive");
-      res.flushHeaders();
-
-      let bucket = driverAlertClients.get(driverId);
-      if (!bucket) {
-        bucket = new Set();
-        driverAlertClients.set(driverId, bucket);
+      const sse = registerManagedSseClient({
+        req,
+        res,
+        bucketMap: driverAlertClients,
+        bucketKey: driverId,
+        maxPerBucket: 5,
+        maxTotalClients: 250,
+      });
+      if (!sse.ok) {
+        return res.status(sse.status).json({ error: sse.error });
       }
-      bucket.add(res);
-
-      res.write(
+      safeWriteSse(
+        res,
         `data: ${JSON.stringify({
           timestampIso: new Date().toISOString(),
           agentId: driverId,
           phase: "discovery",
           summary: "Central de notificações ao vivo conectada (SSE).",
         })}\n\n`,
+        sse.cleanup,
       );
-
-      req.on("close", () => {
-        bucket?.delete(res);
-      });
     });
 
   router.get("/api/driver/:driverId/dashboard", requireDriverAccessForParam, (req, res) => {

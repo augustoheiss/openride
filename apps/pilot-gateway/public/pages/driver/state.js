@@ -36,6 +36,7 @@ export const state = {
   currentPublicSlug: "",
   driverGoogleOAuthEnabled: false,
   lastGoogleLinkedState: false,
+  lastGoogleDriveConnected: false,
 };
 
 export async function runLockedAction(lockKey, triggerBtn, fn) {

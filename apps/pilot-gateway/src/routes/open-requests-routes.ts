@@ -15,8 +15,15 @@ import {
   deriveBoardingCode,
   getClientIp,
   haversineKm,
+  registerManagedSseClient,
   safeWriteSse,
 } from "../gateway-helpers.js";
+import {
+  buildPassengerReputationSummary,
+  encryptBookingSecret,
+  generateBoardingPin,
+  generateTrackingShareToken,
+} from "../passenger-reputation.js";
 import { type GatewayRouteContext } from "./gateway-context.js";
 
 export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Router {
@@ -26,6 +33,7 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
     broadcastOpenBoardChangeToDrivers,
     broadcastOpenRequestEvent,
     buildDriverAvatarUrl,
+    carpoolStore,
     dispatchOpenRideAlerts,
     driverAlertClients,
     drivers,
@@ -33,6 +41,9 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
     findActiveRideForDriver,
     getDriverSession,
     getLiveDriverCoords,
+    getPublicBaseUrl,
+    kycVaultKey,
+    multiplexer,
     notifyDriverBooking,
     nowFn,
     openRequestRateLimiter,
@@ -40,6 +51,7 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
     openRideBoard,
     paymentAdapter,
     pushDriverAlert,
+    recommendations,
     requireOwnDriverSession,
     requirePassengerAuth,
     resolveSessionPassenger,
@@ -113,9 +125,29 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
           .update(`${r.requestId}:${r.passengerId}`)
           .digest("hex")
           .slice(0, 8)}`;
+        const paxProfile = buildPassengerReputationSummary({
+          passengerId: r.passengerId,
+          auth,
+          openRideBoard,
+          sharedLedger: multiplexer.sharedLedger,
+          carpoolStore,
+          recommendations,
+          maxRecommendations: 3,
+        });
         return {
           ...r,
           passengerId: maskedPassengerId,
+          passengerRequestedRidesCount: paxProfile.totalRequestedRides,
+          passengerProfile: {
+            verifiedAccount: paxProfile.verifiedAccount,
+            authProvider: paxProfile.authProvider,
+            memberSinceIso: paxProfile.memberSinceIso,
+            totalRequestedRides: paxProfile.totalRequestedRides,
+            completedRidesCount: paxProfile.completedRidesCount,
+            approvedRecommendationsCount: paxProfile.approvedRecommendationsCount,
+            approvedRatingAvg: paxProfile.approvedRatingAvg,
+            anonymousRecommendations: paxProfile.anonymousRecommendations,
+          },
           deadheadKm,
           anchorSource: resolvedAnchor.source,
           anchorLabel: resolvedAnchor.label,
@@ -231,6 +263,8 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
         response: RideBookingReceipt;
         whatsappShareText: string;
         passengerCancelToken: string;
+        boardingPin: string;
+        shareTrackingUrl: string;
         cancellationPolicySummary: string;
         pixQrSvgDataUri?: string;
         navigationLinks: ReturnType<typeof buildRideNavigationLinks>;
@@ -245,6 +279,7 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
         driverCompletedRidesCount?: number;
       };
       let finalized: OpenRideRequestPublic | null = null;
+      let shareTrackingUrlForDriver: string | undefined;
 
       try {
         settlement = await paymentAdapter.prepareSettlement({
@@ -284,7 +319,14 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
           referralCreditCents: 0,
         });
 
-        const driverLoc = getLiveDriverCoords(srv.driverId) ?? srv.policy.baseLocation;
+        const boardingPin = generateBoardingPin();
+        const shareToken = generateTrackingShareToken();
+        shareTrackingUrlForDriver = `${getPublicBaseUrl(req)}/track/${shareToken.rawToken}`;
+        const encryptedContact = claim.passengerContact
+          ? encryptBookingSecret(claim.passengerContact, kycVaultKey)
+          : undefined;
+
+        // SEC-P0-3: Do NOT store/expose driver home baseLocation while booking is only CONFIRMED!
         srv.ledger.upsertBookingTracking({
           bookingId,
           driverId: srv.driverId,
@@ -295,9 +337,12 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
           dropoffLat: r.dropoff.lat,
           dropoffLng: r.dropoff.lng,
           dropoffLabel: r.dropoff.zoneLabel,
-          driverLat: driverLoc.lat,
-          driverLng: driverLoc.lng,
-          driverSpeedKmh: 0,
+          boardingPinHash: boardingPin.pinHash,
+          boardingPinEnc: encryptBookingSecret(boardingPin.rawPin, kycVaultKey),
+          shareTokenHash: shareToken.tokenHash,
+          shareTokenEnc: encryptBookingSecret(shareToken.rawToken, kycVaultKey),
+          passengerNotes: r.notes,
+          passengerContactEnc: encryptedContact,
           updatedAtIso: nowIso,
         });
 
@@ -333,6 +378,7 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
           `Olá! Minha corrida avulsa via OpenRide (${bookingId}) foi aceita por ${srv.policy.displayName} para ${r.scheduledAtIso} — R$ ${centsToBrl(acceptedFareCents).toFixed(2).replace(".", ",")} (Pix direto, 0% taxa).`,
           `📍 Embarque (Maps): ${navigationLinks.pickupNavigationUrl}`,
           `🗺️ Rota completa (Maps): ${navigationLinks.fullRouteUrl}`,
+          `🛡️ Acompanhar ao vivo: ${shareTrackingUrlForDriver}`,
         ].join("\n");
         const cancellationPolicySummary = formatCancellationPolicySummary(
           srv.policy.cancellationPolicy,
@@ -343,6 +389,8 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
           response: receipt,
           whatsappShareText,
           passengerCancelToken,
+          boardingPin: boardingPin.rawPin,
+          shareTrackingUrl: shareTrackingUrlForDriver,
           cancellationPolicySummary,
           pixQrSvgDataUri,
           navigationLinks,
@@ -415,6 +463,7 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
         bookingId,
         acceptedFareCents,
         boardingCode: deriveBoardingCode(bookingId),
+        shareTrackingUrl: shareTrackingUrlForDriver,
         passengerName: r.passengerName,
         passengerContact: claim.passengerContact,
         navigationLinks,
@@ -453,7 +502,13 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
   router.get("/api/public/open-requests/:requestId", (req, res) => {
       const requestId = String(req.params.requestId ?? "").trim();
       const token = String(req.query.token ?? "").trim();
-      const result = openRideBoard.getRequestForPassenger(requestId, token, nowFn().toISOString());
+      const paxSession = resolveSessionPassenger(req);
+      const result = openRideBoard.getRequestForPassenger(
+        requestId,
+        token,
+        nowFn().toISOString(),
+        paxSession?.passengerId,
+      );
       if (result === null) {
         return res.status(404).json({ error: "Pedido aberto não encontrado." });
       }
@@ -469,7 +524,13 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
   router.get("/api/public/open-requests/:requestId/stream", (req, res) => {
       const requestId = String(req.params.requestId ?? "").trim();
       const token = String(req.query.token ?? "").trim();
-      const initial = openRideBoard.getRequestForPassenger(requestId, token, nowFn().toISOString());
+      const paxSession = resolveSessionPassenger(req);
+      const initial = openRideBoard.getRequestForPassenger(
+        requestId,
+        token,
+        nowFn().toISOString(),
+        paxSession?.passengerId,
+      );
       if (initial === null) {
         return res.status(404).json({ error: "Pedido aberto não encontrado." });
       }
@@ -477,23 +538,16 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
         return res.status(403).json({ error: "Token inválido para acompanhar este pedido." });
       }
 
-      res.setHeader("Content-Type", "text/event-stream");
-      res.setHeader("Cache-Control", "no-cache");
-      res.setHeader("Connection", "keep-alive");
-      res.flushHeaders();
-
-      res.write(
-        `data: ${JSON.stringify({
-          type:
-            initial.request.status === "CLAIMED"
-              ? "claimed"
-              : initial.request.status === "DECLINED"
-                ? "declined"
-                : "snapshot",
-          request: initial.request,
-          confirmedBooking: initial.confirmedBooking,
-        })}\n\n`,
-      );
+      const initialPayload = `data: ${JSON.stringify({
+        type:
+          initial.request.status === "CLAIMED"
+            ? "claimed"
+            : initial.request.status === "DECLINED"
+              ? "declined"
+              : "snapshot",
+        request: initial.request,
+        confirmedBooking: initial.confirmedBooking,
+      })}\n\n`;
 
       // Keep SSE open if CLAIMED is still mid-finalization (!confirmedBooking) so passenger gets the final payload!
       const isTerminal =
@@ -501,22 +555,27 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
         initial.request.status === "CANCELLED" ||
         (initial.request.status === "CLAIMED" && Boolean(initial.confirmedBooking));
       if (isTerminal) {
+        res.setHeader("Content-Type", "text/event-stream");
+        res.setHeader("Cache-Control", "no-cache");
+        res.setHeader("Connection", "keep-alive");
+        res.flushHeaders();
+        res.write(initialPayload);
         res.end();
         return;
       }
 
-      let bucket = openRequestStreamClients.get(requestId);
-      if (!bucket) {
-        bucket = new Set();
-        openRequestStreamClients.set(requestId, bucket);
-      }
-      bucket.add(res);
-      req.on("close", () => {
-        bucket?.delete(res);
-        if (bucket && bucket.size === 0) {
-          openRequestStreamClients.delete(requestId);
-        }
+      const sse = registerManagedSseClient({
+        req,
+        res,
+        bucketMap: openRequestStreamClients,
+        bucketKey: requestId,
+        maxPerBucket: 5,
+        maxTotalClients: 250,
       });
+      if (!sse.ok) {
+        return res.status(sse.status).json({ error: sse.error });
+      }
+      safeWriteSse(res, initialPayload, sse.cleanup);
     });
 
   router.post("/api/public/open-requests", async (req, res) => {
@@ -736,8 +795,14 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
   router.post("/api/public/open-requests/:requestId/promote-open", (req, res) => {
       const requestId = String(req.params.requestId ?? "").trim();
       const token = String(req.body?.token ?? "").trim();
+      const paxSession = resolveSessionPassenger(req);
       const nowIso = nowFn().toISOString();
-      const promoted = openRideBoard.promoteToOpenBoard(requestId, token, nowIso);
+      const promoted = openRideBoard.promoteToOpenBoard(
+        requestId,
+        token,
+        nowIso,
+        paxSession?.passengerId,
+      );
       if (!promoted.ok) {
         const status =
           promoted.code === "NOT_FOUND"
@@ -762,7 +827,13 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
   router.post("/api/public/open-requests/:requestId/cancel", (req, res) => {
       const requestId = String(req.params.requestId ?? "").trim();
       const token = String(req.body?.token ?? "").trim();
-      const cancelled = openRideBoard.cancelByPassenger(requestId, token, nowFn().toISOString());
+      const paxSession = resolveSessionPassenger(req);
+      const cancelled = openRideBoard.cancelByPassenger(
+        requestId,
+        token,
+        nowFn().toISOString(),
+        paxSession?.passengerId,
+      );
       if (!cancelled.ok) {
         const status =
           cancelled.code === "NOT_FOUND" ? 404 : cancelled.code === "UNAUTHORIZED" ? 403 : 409;

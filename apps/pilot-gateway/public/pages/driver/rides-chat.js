@@ -2,27 +2,129 @@ import { escapeHtml, formatLocalPtBr, runLockedAction, state } from "./state.js"
 import { loadDashboard } from "./account.js";
 import { loadWalletSummary } from "./wallet.js";
 
+let driverSafetyCtrl = null;
+let activeSafetyBookingId = null;
+
 export async function updateRideStatus(bookingId, status, triggerBtn) {
+  let boardingPin = undefined;
+  const trk = state.latestTrackingsByBooking.get(bookingId);
+  if (
+    status === "IN_PROGRESS" &&
+    trk?.hasBoardingPin &&
+    !trk?.boardingPinVerifiedAtIso &&
+    !trk?.passengerBoardingConfirmedAtIso
+  ) {
+    const entered = window.openridePromptModal
+      ? await window.openridePromptModal({
+          title: "Validar PIN de Embarque (4 dígitos)",
+          message:
+            "Peça ao passageiro o código PIN de 4 dígitos exibido na tela dele para iniciar a viagem com segurança:",
+          inputLabel: "PIN de 4 dígitos",
+          placeholder: "Ex.: 4829",
+          confirmLabel: "Validar PIN & Iniciar",
+          cancelLabel: "Cancelar",
+          minLength: 4,
+        })
+      : window.prompt("Informe o PIN de embarque de 4 dígitos exibido na tela do passageiro:");
+    if (entered === null) return;
+    boardingPin = entered.trim();
+  }
+
   return runLockedAction(`status:${bookingId}:${status}`, triggerBtn, async () => {
     const msg = document.getElementById("bookingActionMsg");
     const res = await fetch(`/api/me/bookings/${encodeURIComponent(bookingId)}/status`, {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({
+        status,
+        boardingPin: boardingPin || undefined,
+        lat: state.lastDriverCoords?.lat,
+        lng: state.lastDriverCoords?.lng,
+      }),
     });
     const data = await res.json().catch(() => ({}));
     const statusLabels = {
       EN_ROUTE_PICKUP: "A caminho do embarque",
+      ARRIVED_PICKUP: "Cheguei ao local de embarque",
       IN_PROGRESS: "Em andamento",
       COMPLETED: "Concluída",
     };
     const friendlyStatus = statusLabels[status] || status;
     msg.innerHTML = res.ok
-      ? `<span class="ok">Status atualizado para ${escapeHtml(friendlyStatus)} (passageiro notificado ao vivo na rota)!</span>`
+      ? `<span class="ok">Status atualizado para ${escapeHtml(friendlyStatus)} (passageiro notificado ao vivo + Web Push)!</span>`
       : `<span class="err">${escapeHtml(data.error || "Falha ao atualizar status.")}</span>`;
     await loadDashboard();
   });
+}
+
+export function openDriverSafetyModal(bookingId) {
+  activeSafetyBookingId = bookingId;
+  const titleEl = document.getElementById("driverSafetyTitle");
+  if (titleEl) titleEl.textContent = `Segurança & Gravação — Corrida ${bookingId}`;
+  const host = document.getElementById("driverSafetyRecorderHost");
+  if (driverSafetyCtrl) {
+    driverSafetyCtrl.destroy();
+    driverSafetyCtrl = null;
+  }
+  if (host && window.OpenRideSafetyRecorder && state.activeDriverId) {
+    driverSafetyCtrl = window.OpenRideSafetyRecorder.mount({
+      container: host,
+      driverId: state.activeDriverId,
+      bookingId,
+      role: "driver",
+      nextUrl: "/meu-painel",
+    });
+  }
+  const dlg = document.getElementById("driverSafetyDialog");
+  if (dlg && typeof dlg.showModal === "function") dlg.showModal();
+}
+
+export function closeDriverSafetyModal() {
+  const dlg = document.getElementById("driverSafetyDialog");
+  if (dlg && dlg.open) dlg.close();
+}
+
+export async function triggerDriverSos() {
+  if (!activeSafetyBookingId) return;
+  const confirmed = window.openrideConfirmModal
+    ? await window.openrideConfirmModal({
+        title: "🚨 Acionar Alerta SOS de Emergência?",
+        message:
+          "Isso registrará um alerta de emergência auditado com suas coordenadas atuais e travará gravações em retenção legal. Em risco imediato, ligue 190.",
+        confirmLabel: "Sim, acionar SOS",
+        cancelLabel: "Cancelar",
+        danger: true,
+      })
+    : window.confirm("Acionar alerta SOS de emergência nesta corrida?");
+  if (!confirmed) return;
+
+  const btn = document.getElementById("driverSosTriggerBtn");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch(
+      `/api/me/bookings/${encodeURIComponent(activeSafetyBookingId)}/sos`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          lat: state.lastDriverCoords?.lat,
+          lng: state.lastDriverCoords?.lng,
+        }),
+      },
+    );
+    const data = await res.json().catch(() => ({}));
+    if (window.openrideToast) {
+      window.openrideToast(
+        res.ok ? "🚨 SOS registrado e gravações protegidas!" : data.error || "Erro ao registrar SOS.",
+        res.ok ? "success" : "error",
+      );
+    }
+    await loadDashboard();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 export async function sendRealGps(bookingId) {
@@ -356,9 +458,28 @@ export async function loadOpenRequests() {
           prefParts.length > 0
             ? `<div class="muted" style="font-size:0.8rem;margin-top:2px;color:var(--accent);">🚘 Preferência: ${escapeHtml(prefParts.join(" · "))}${r.allowOtherVehiclesInRadius === false ? " (estrito)" : ""}</div>`
             : "";
+        const pp = r.passengerProfile || null;
+        const paxVerifiedBadge = pp?.verifiedAccount
+          ? `<span class="pill" style="font-size:0.7rem;">✓ ${pp.authProvider === "google" ? "Google" : "E-mail Verificado"}</span>`
+          : "";
+        const paxRatingTxt =
+          pp && pp.approvedRatingAvg
+            ? ` · ★ ${Number(pp.approvedRatingAvg).toFixed(1)} (${pp.approvedRecommendationsCount} rec.)`
+            : "";
         const paxCountTxt =
-          typeof r.passengerRequestedRidesCount === "number" && r.passengerRequestedRidesCount > 0
-            ? ` (${r.passengerRequestedRidesCount} ${r.passengerRequestedRidesCount === 1 ? "viagem solicitada" : "viagens solicitadas"})`
+          pp && typeof pp.totalRequestedRides === "number"
+            ? ` (${pp.totalRequestedRides} ${pp.totalRequestedRides === 1 ? "corrida pedida" : "corridas pedidas"} · ${pp.completedRidesCount || 0} concluídas${paxRatingTxt})`
+            : typeof r.passengerRequestedRidesCount === "number" && r.passengerRequestedRidesCount > 0
+              ? ` (${r.passengerRequestedRidesCount} ${r.passengerRequestedRidesCount === 1 ? "viagem solicitada" : "viagens solicitadas"})`
+              : "";
+        const paxRecsHtml =
+          pp && Array.isArray(pp.anonymousRecommendations) && pp.anonymousRecommendations.length > 0
+            ? `<details style="margin-top:4px;font-size:0.79rem;"><summary style="cursor:pointer;color:var(--accent);font-weight:600;">⭐ Ver ${pp.anonymousRecommendations.length} recomendação(ões) anônima(s) sobre o passageiro</summary><div style="margin-top:4px;display:grid;gap:4px;">${pp.anonymousRecommendations
+                .map(
+                  (rec) =>
+                    `<div style="padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg);"><strong>${"★".repeat(Math.max(1, Math.min(5, rec.rating || 5)))}</strong> ${escapeHtml(rec.comment)}</div>`,
+                )
+                .join("")}</div></details>`
             : "";
         const radiusPill = r.withinAlertRadius
           ? `<span class="pill" style="font-size:0.72rem;">✓ No seu raio (${r.deadheadKm.toFixed(1).replace(".", ",")} km de ${escapeHtml(anchorDesc)})</span>`
@@ -425,8 +546,9 @@ export async function loadOpenRequests() {
               </div>
               ${rolePayloadBadge}
               <div class="muted" style="font-size:0.82rem;margin-top:3px;">
-                Passageiro: <strong>${escapeHtml(r.passengerName)}</strong>${escapeHtml(paxCountTxt)} · ${r.estimatedDistanceKm.toFixed(2).replace(".", ",")} km · ~${r.estimatedDurationMin} min · ${escapeHtml(formatLocalPtBr(r.scheduledAtIso))}
+                Passageiro: <strong>${escapeHtml(r.passengerName)}</strong> ${paxVerifiedBadge}${escapeHtml(paxCountTxt)} · ${r.estimatedDistanceKm.toFixed(2).replace(".", ",")} km · ~${r.estimatedDurationMin} min · ${escapeHtml(formatLocalPtBr(r.scheduledAtIso))}
               </div>
+              ${paxRecsHtml}
               ${vehPrefBadge}
               ${r.notes ? `<div class="muted" style="font-size:0.81rem;margin-top:2px;">Obs.: ${escapeHtml(r.notes)}</div>` : ""}
               ${marginBadge}

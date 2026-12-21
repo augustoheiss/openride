@@ -49,6 +49,8 @@ const MIGRATABLE_TABLES = [
   "schedule_slots",
   "booking_settlements",
   "booking_live_tracking",
+  "booking_route_breadcrumbs",
+  "booking_safety_recordings",
   "consumed_mandates",
   "processed_webhook_messages",
   "driver_finance_entries",

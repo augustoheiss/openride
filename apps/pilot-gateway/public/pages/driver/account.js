@@ -95,6 +95,34 @@ export function renderGoogleLinkStatus(linked) {
   }
 }
 
+export function renderDriverGoogleDriveStatus(connected) {
+  state.lastGoogleDriveConnected = Boolean(connected);
+  const row = document.getElementById("driverDriveRow");
+  const txt = document.getElementById("driverDriveStatusText");
+  const connBtn = document.getElementById("driverDriveConnectBtn");
+  const discBtn = document.getElementById("driverDriveDisconnectBtn");
+  if (!row) return;
+  row.classList.toggle("hidden", !state.driverGoogleOAuthEnabled);
+  if (txt) {
+    txt.textContent = state.lastGoogleDriveConnected
+      ? "☁️ Google Drive conectado — pasta exclusiva 'OpenRide Segurança' pronta para backup de gravações."
+      : "☁️ Google Drive (Gravações de Segurança): desconectado.";
+  }
+  if (connBtn) connBtn.classList.toggle("hidden", state.lastGoogleDriveConnected);
+  if (discBtn) discBtn.classList.toggle("hidden", !state.lastGoogleDriveConnected);
+}
+
+export async function disconnectDriverGoogleDrive() {
+  const res = await fetch("/api/me/drive/disconnect", {
+    method: "POST",
+    credentials: "same-origin",
+  });
+  if (res.ok) {
+    renderDriverGoogleDriveStatus(false);
+    if (window.openrideToast) window.openrideToast("Google Drive desconectado.", "success");
+  }
+}
+
 export async function loadDashboard() {
   if (state.authMode === "cookie") {
     const res = await fetch("/api/me/dashboard", { credentials: "same-origin" });

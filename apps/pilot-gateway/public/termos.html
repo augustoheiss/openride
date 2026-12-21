@@ -226,8 +226,8 @@
       <!-- HERO + RESUMO EM CAMADAS -->
       <section class="card card--trust">
         <div class="legal-meta-bar">
-          <span class="pill" id="termsVersionBadge">Versão 2026-12-19-v3</span>
-          <span class="pill demo">Vigência: 19 de dezembro de 2026</span>
+          <span class="pill" id="termsVersionBadge">Versão 2026-12-20-v4</span>
+          <span class="pill demo">Vigência: 20 de dezembro de 2026</span>
           <span class="pill demo">Lei nº 13.709/2018 (LGPD)</span>
         </div>
         <h1 style="margin:12px 0 8px;font-size:1.45rem;line-height:1.25;">
@@ -448,6 +448,20 @@
                 <td>Entregar alertas instantâneos de novas corridas, chat e &ldquo;Chamar Atenção&rdquo; no navegador ou celular (PWA).</td>
                 <td>Consentimento explícito no navegador (Art. 7º, I) e execução de contrato (Art. 7º, V).</td>
                 <td>Assinaturas são revogadas no logout, na conclusão/cancelamento da corrida ou na exclusão da conta.</td>
+              </tr>
+              <tr>
+                <td><strong>Gravações de Segurança, Cofre 7d &amp; Google Drive</strong><br /><span class="muted">(Local-First IndexedDB + AES-256-GCM + Drive <code>drive.file</code>)</span></td>
+                <td>Metadados da gravação de áudio/vídeo ou arquivo externo (<code>SHA-256</code>, duração, tamanho), cópia criptografada opcional no cofre temporário (máx. 15 MB) e token de acesso restrito ao escopo <code>drive.file</code> cifrado em <code>AES-256-GCM</code> quando conectado pelo usuário.</td>
+                <td>Segurança bilateral de passageiros e motoristas durante a viagem, preservação de prova íntegra (<code>SHA-256</code>) e backup sob controle exclusivo do titular.</td>
+                <td>Consentimento explícito ao gravar/conectar Drive (Art. 7º, I) e tutela da vida/incolumidade física e exercício regular de direitos (Art. 7º, VI e VII).</td>
+                <td>Isolamento estrito: a outra parte nunca acessa suas mídias. Cópias no Cofre são sobrescritas com zeros e apagadas automaticamente em 7 dias (salvo retenção legal em caso de SOS acionado) ou imediatamente por exclusão do titular.</td>
+              </tr>
+              <tr>
+                <td><strong>Trilha de Rota, PIN de Embarque &amp; Link Compartilhado</strong><br /><span class="muted">(SQLite local · <code>/track/:token</code>)</span></td>
+                <td>Pontos resumidos da rota ativa (máx. 300 por corrida), hash/cópia cifrada do PIN de embarque de 4 dígitos, token de link somente leitura para familiares e eventuais registros de alerta SOS.</td>
+                <td>Monitoramento de segurança do trajeto em tempo real, validação presencial no embarque e compartilhamento seguro com contatos de confiança.</td>
+                <td>Execução de contrato (Art. 7º, V) e tutela da segurança/incolumidade física (Art. 7º, VII).</td>
+                <td>Link <code>/track</code> expira 30 minutos após o término da corrida (exceto se SOS acionado); trilha de rota é purgada na exclusão de conta do motorista ou passageiro.</td>
               </tr>
               <tr>
                 <td><strong>Cache Técnico de Mapas &amp; Rotas</strong><br /><span class="muted">(SQLite técnico)</span></td>

@@ -1,9 +1,9 @@
 import { deriveBoardingCode, escapeHtml, formatCents, formatLocalPtBr, formatPayStatus, initDefaultBlockInputs, isUserEditingInside, normalizeSlugPreview, normalizeWaDigits, state } from "./state.js";
 import { applyCpkToPolicyGuard, createFinanceApiKey, deleteFinanceEntry, downloadWalletCsv, importWalletCsv, issueFinanceA2aToken, loadWalletConfigAndKeys, loadWalletSummary, onFinanceTypeChange, renderWalletPrivacyBanner, revokeFinanceApiKey, saveVehicleAndGoals, setWalletPeriod, submitFinanceEntry, submitManualShift, toggleFinanceCloudOptIn } from "./wallet.js";
-import { addTrustedPeer, beginTotp2faSetup, cancelTwoFaLogin, changeDriverPassword, confirmTotp2faSetup, deleteDriverAvatar, deleteMyDriverAccount, disableDriver2fa, enableEmail2fa, exportMyLgpdData, initAccountListeners, loadDashboard, loadDriverVehicleCatalogOnce, loadPeers, logout, removeTrustedPeer, renderAvatarAndPrivacy, renderGoogleLinkStatus, renderTwoFactorSection, renderWhatsAppAlertPrefs, revokeAllTrustedDevices, savePixKey, savePolicy, saveProfilePrivacy, saveVehicleInfo, saveWhatsAppAlertPrefs, sendEmailAlertTest, sendWhatsAppAlertTest, uploadDriverAvatar } from "./account.js";
+import { addTrustedPeer, beginTotp2faSetup, cancelTwoFaLogin, changeDriverPassword, confirmTotp2faSetup, deleteDriverAvatar, deleteMyDriverAccount, disableDriver2fa, disconnectDriverGoogleDrive, enableEmail2fa, exportMyLgpdData, initAccountListeners, loadDashboard, loadDriverVehicleCatalogOnce, loadPeers, logout, removeTrustedPeer, renderAvatarAndPrivacy, renderDriverGoogleDriveStatus, renderGoogleLinkStatus, renderTwoFactorSection, renderWhatsAppAlertPrefs, revokeAllTrustedDevices, savePixKey, savePolicy, saveProfilePrivacy, saveVehicleInfo, saveWhatsAppAlertPrefs, sendEmailAlertTest, sendWhatsAppAlertTest, uploadDriverAvatar } from "./account.js";
 import { connectLiveAlerts, disableDriverWebPush, enableBrowserNotifications, enableDriverWebPush, initDriverGpsMap, initGpsPushListeners, openLiveCentralWindow, renderDriverPushButtonState, restorePersistedOnlineState, sendBasePositionOnline, sendDriverBookingNudge, toggleDriverLiveGps } from "./gps-push.js";
 import { renderKycCard, uploadKycDocument } from "./kyc.js";
-import { acceptOpenRequest, advanceOnRoute, blockWindow, cancelDriverBooking, closeDriverChat, completeBooking, declineDirectRequest, initRidesChatListeners, loadOpenRequests, openDriverChat, retryRefund, sendRealGps, submitDriverPassengerRecommendation, unblockWindow, updateRideStatus } from "./rides-chat.js";
+import { acceptOpenRequest, advanceOnRoute, blockWindow, cancelDriverBooking, closeDriverChat, closeDriverSafetyModal, completeBooking, declineDirectRequest, initRidesChatListeners, loadOpenRequests, openDriverChat, openDriverSafetyModal, retryRefund, sendRealGps, submitDriverPassengerRecommendation, triggerDriverSos, unblockWindow, updateRideStatus } from "./rides-chat.js";
 import { copyAgentCardUrl, copyAgentDid, initAgentIdentityListeners, publishCarpoolRoute, renderAgentIdentitySection, saveAgentIdentityProfile } from "./agent-identity.js";
 
 export function switchCockpitTab(tabName) {
@@ -156,6 +156,7 @@ export function showLoggedIn(data) {
     renderTwoFactorSection(data.twoFactor, data.trustedDevices || []);
     renderDriverPushButtonState(data.pushSubscriptionsCount || 0);
     renderGoogleLinkStatus(Boolean(data.hasGoogleLinked));
+    renderDriverGoogleDriveStatus(Boolean(data.googleDriveConnected));
     if (data.vehicle && !isUserEditingInside("vehicleCard")) {
       document.getElementById("meVehicleModel").value = data.vehicle.model || "";
       const yrEl = document.getElementById("meVehicleYear");
@@ -308,6 +309,8 @@ export function showLoggedIn(data) {
     (data.settlements || []).map((st) => [st.bookingId, st]),
   );
   const contactsByBooking = data.passengerContactsByBooking || {};
+  const notesByBooking = data.passengerNotesByBooking || {};
+  const paxProfilesByBooking = data.passengerProfilesByBooking || {};
   state.latestTrackingsByBooking = new Map(
     (data.trackings || []).map((t) => [t.bookingId, t]),
   );
@@ -336,10 +339,12 @@ export function showLoggedIn(data) {
         const isCompleted = liveStatus === "COMPLETED";
         const isInProgress = liveStatus === "IN_PROGRESS";
         const isEnRoute = liveStatus === "EN_ROUTE_PICKUP";
+        const isArrived = liveStatus === "ARRIVED_PICKUP";
 
         const statusBadgeMap = {
           CONFIRMED: `<span class="tag-ok">CONFIRMADA</span>`,
           EN_ROUTE_PICKUP: `<span class="tag-blk">A CAMINHO (EMBARQUE)</span>`,
+          ARRIVED_PICKUP: `<span class="tag-blk" style="color:var(--green);">CHEGOU AO EMBARQUE</span>`,
           IN_PROGRESS: `<span class="tag-ok" style="color:var(--accent);">EM ANDAMENTO (ROTA ATIVA)</span>`,
           COMPLETED: `<span class="tag-ok">CONCLUÍDA</span>`,
           CANCELLED: `<span class="tag-err">CANCELADA</span>`,
@@ -348,6 +353,23 @@ export function showLoggedIn(data) {
           ? `<span class="tag-blk">BLOQUEIO MANUAL</span>`
           : statusBadgeMap[liveStatus] || `<span class="tag-ok">${escapeHtml(s.status)}</span>`;
 
+        const paxProf = s.bookingId ? paxProfilesByBooking[s.bookingId] : null;
+        const paxNameLabel = paxProf?.displayName || s.passengerId;
+        const paxTrustHtml =
+          !isManual && paxProf
+            ? `<div class="muted" style="font-size:0.8rem;margin-top:3px;">👤 <strong>${escapeHtml(paxNameLabel)}</strong>${paxProf.verifiedAccount ? ` <span class="pill" style="font-size:0.68rem;">✓ ${paxProf.authProvider === "google" ? "Google" : "Verificado"}</span>` : ""} · ${Number(paxProf.totalRequestedRides || 0)} corridas (${Number(paxProf.completedRidesCount || 0)} concluídas)${paxProf.approvedRatingAvg ? ` · ★ ${Number(paxProf.approvedRatingAvg).toFixed(1)}` : ""}</div>`
+            : "";
+        const paxNotes = s.bookingId ? notesByBooking[s.bookingId] : undefined;
+        const notesMeta = paxNotes
+          ? `<div class="muted" style="font-size:0.79rem;margin-top:2px;">Obs.: ${escapeHtml(paxNotes)}</div>`
+          : "";
+        const sosMeta = trk?.sosAlert
+          ? `<div style="margin-top:4px;color:var(--red,#ef4444);font-weight:700;font-size:0.82rem;">🚨 ALERTA SOS ATIVO (${escapeHtml(trk.sosAlert.triggeredBy)})</div>`
+          : "";
+        const recMeta =
+          trk?.recordingStatus && (trk.recordingStatus.passengerActive || trk.recordingStatus.driverActive)
+            ? `<div style="margin-top:3px;font-size:0.78rem;color:var(--accent);">🎙️ Gravação de segurança ativa nesta corrida</div>`
+            : "";
         const payMeta = st ? ` · ${escapeHtml(formatPayStatus(st.paymentStatus))}` : "";
         const routeMeta =
           trk?.pickupLabel && trk?.dropoffLabel
@@ -364,15 +386,18 @@ export function showLoggedIn(data) {
             ? `<div class="or-maps-links-row">
                 <a class="or-maps-link-btn" href="${escapeHtml(navLinks.pickupNavigationUrl)}" target="_blank" rel="noopener">📍 Ir até Embarque / GPS (Maps ↗)</a>
                 <a class="or-maps-link-btn primary-route" href="${escapeHtml(navLinks.fullRouteUrl)}" target="_blank" rel="noopener">🗺️ Rota Completa A → B (Maps ↗)</a>
+                ${trk?.shareTrackingUrl ? `<a class="or-maps-link-btn" href="${escapeHtml(trk.shareTrackingUrl)}" target="_blank" rel="noopener">🔗 Rastreio Compartilhado ↗</a>` : ""}
               </div>`
             : "";
 
         const boardingBadge =
           !isManual && s.bookingId
             ? ` <span class="pill" style="font-family:var(--font-mono);font-size:0.74rem;">Embarque ${escapeHtml(deriveBoardingCode(s.bookingId))}</span>` +
-              (trk?.passengerBoardingConfirmedAtIso
-                ? ` <span class="tag-ok" style="font-size:0.74rem;">✓ Passageiro confirmou embarque</span>`
-                : "")
+              (trk?.boardingPinVerifiedAtIso
+                ? ` <span class="tag-ok" style="font-size:0.74rem;">✓ PIN validado</span>`
+                : trk?.passengerBoardingConfirmedAtIso
+                  ? ` <span class="tag-ok" style="font-size:0.74rem;">✓ Passageiro confirmou embarque</span>`
+                  : "")
             : "";
 
         let actionsHtml = "";
@@ -383,19 +408,23 @@ export function showLoggedIn(data) {
           const bid = escapeHtml(s.bookingId);
           const btns = [];
           btns.push(`<button type="button" class="secondary small" data-slot-action="chat" data-booking-id="${bid}">💬 Chat</button>`);
+          btns.push(`<button type="button" class="secondary small" data-slot-action="safety" data-booking-id="${bid}">🎙️ Gravar / SOS</button>`);
           if (liveStatus === "CONFIRMED") {
-            btns.push(`<button type="button" class="secondary small" data-slot-action="status" data-booking-id="${bid}" data-status="EN_ROUTE_PICKUP">A Caminho</button>`);
+            btns.push(`<button type="button" class="secondary small" data-slot-action="status" data-booking-id="${bid}" data-status="EN_ROUTE_PICKUP">🚗 A Caminho</button>`);
           }
           if (liveStatus === "CONFIRMED" || isEnRoute) {
-            btns.push(`<button type="button" class="small" data-slot-action="status" data-booking-id="${bid}" data-status="IN_PROGRESS">Iniciar Corrida</button>`);
+            btns.push(`<button type="button" class="secondary small" data-slot-action="status" data-booking-id="${bid}" data-status="ARRIVED_PICKUP">📍 Cheguei</button>`);
           }
-          if (isEnRoute || isInProgress) {
+          if (liveStatus === "CONFIRMED" || isEnRoute || isArrived) {
+            btns.push(`<button type="button" class="small" data-slot-action="status" data-booking-id="${bid}" data-status="IN_PROGRESS">▶️ Iniciar Corrida (PIN)</button>`);
+          }
+          if (isEnRoute || isArrived || isInProgress) {
             btns.push(`<button type="button" class="secondary small" data-slot-action="gps" data-booking-id="${bid}">Enviar GPS Real</button>`);
             if (state.gatewayMode !== "real") {
               btns.push(`<button type="button" class="secondary small" data-slot-action="advance" data-booking-id="${bid}">Avançar na Rota (Demo)</button>`);
             }
           }
-          btns.push(`<button type="button" class="green small" data-slot-action="complete" data-booking-id="${bid}">Concluir Corrida</button>`);
+          btns.push(`<button type="button" class="green small" data-slot-action="complete" data-booking-id="${bid}">🏁 Concluir Corrida</button>`);
           if (isInProgress) {
             btns.push(`<button type="button" class="danger small" data-slot-action="interrupt" data-booking-id="${bid}">Interromper (Motivo Obrigatório)</button>`);
           } else {
@@ -405,7 +434,7 @@ export function showLoggedIn(data) {
         }
 
         return `<div class="slot">
-          <div>${badge}${boardingBadge} · ${escapeHtml(formatLocalPtBr(s.startAtIso))} → ${escapeHtml(formatLocalPtBr(s.endAtIso))} · <code>${escapeHtml(s.bookingId || s.slotId)}</code> (${escapeHtml(s.passengerId)})${payMeta}${routeMeta}${contactMeta}${mapsLinksMeta}</div>
+          <div>${badge}${boardingBadge} · ${escapeHtml(formatLocalPtBr(s.startAtIso))} → ${escapeHtml(formatLocalPtBr(s.endAtIso))} · <code>${escapeHtml(s.bookingId || s.slotId)}</code>${payMeta}${paxTrustHtml}${routeMeta}${notesMeta}${contactMeta}${sosMeta}${recMeta}${mapsLinksMeta}</div>
           ${actionsHtml}
         </div>`;
       })
@@ -460,8 +489,9 @@ export async function bootstrap() {
       state.driverGoogleOAuthEnabled = Boolean(cfg?.googleOAuthEnabled);
       const gBtn = document.getElementById("driverGoogleLoginBtn");
       if (gBtn && state.driverGoogleOAuthEnabled) gBtn.classList.remove("hidden");
-      // Re-render Google link row in case loadDashboard() completed before /api/public/config!
+      // Re-render Google link & Drive rows in case loadDashboard() completed before /api/public/config!
       renderGoogleLinkStatus(state.lastGoogleLinkedState);
+      renderDriverGoogleDriveStatus(state.lastGoogleDriveConnected);
     })
     .catch(() => {});
 
@@ -470,6 +500,7 @@ export async function bootstrap() {
   const twoFactorMethodParam = qs.get("twoFactorMethod");
   const googleLinkRequired = qs.get("googleLinkRequired");
   const googleLinked = qs.get("googleLinked");
+  const driveConnected = qs.get("driveConnected");
   const oauthError = qs.get("oauthError");
   const resetToken = qs.get("resetToken");
   if (resetToken) {
@@ -497,6 +528,10 @@ export async function bootstrap() {
       await loadDashboard();
       if (googleLinked === "1") {
         if (window.openrideToast) window.openrideToast("Conta Google vinculada com sucesso!", "success");
+        history.replaceState({}, "", location.pathname + location.hash);
+      }
+      if (driveConnected === "1") {
+        if (window.openrideToast) window.openrideToast("☁️ Google Drive conectado para backup de gravações de segurança!", "success");
         history.replaceState({}, "", location.pathname + location.hash);
       }
       if (rawHash === "privacyRightsCard") {
@@ -605,6 +640,9 @@ const DRIVER_CLICK_ACTIONS = {
   exportMyLgpdData: () => exportMyLgpdData(),
   deleteMyDriverAccount: () => deleteMyDriverAccount(),
   closeDriverChat: () => closeDriverChat(),
+  closeDriverSafetyModal: () => closeDriverSafetyModal(),
+  triggerDriverSos: () => triggerDriverSos(),
+  disconnectDriverGoogleDrive: () => disconnectDriverGoogleDrive(),
   sendDriverBookingNudge: () => sendDriverBookingNudge(),
   copyAgentDid: () => copyAgentDid(),
   copyAgentCardUrl: () => copyAgentCardUrl(),
@@ -642,6 +680,7 @@ document.addEventListener("click", (ev) => {
     const sid = el.getAttribute("data-slot-id");
     if (slotAction === "unblock" && sid) unblockWindow(sid, el);
     else if (slotAction === "chat" && bid) openDriverChat(bid);
+    else if (slotAction === "safety" && bid) openDriverSafetyModal(bid);
     else if (slotAction === "status" && bid) updateRideStatus(bid, el.getAttribute("data-status"), el);
     else if (slotAction === "gps" && bid) sendRealGps(bid);
     else if (slotAction === "advance" && bid) advanceOnRoute(bid);

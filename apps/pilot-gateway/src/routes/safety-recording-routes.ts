@@ -1,0 +1,698 @@
+import crypto from "node:crypto";
+import express from "express";
+import type {
+  BookingSafetyRecordingRecord,
+  SafetyRecordingMediaKind,
+  SafetyRecordingRole,
+  SafetyRecordingStorageMode,
+} from "@openride/protocol";
+import {
+  ensureOpenRideDriveFolder,
+  refreshGoogleAccessToken,
+  uploadSafetyRecordingToGoogleDrive,
+} from "../google-oauth.js";
+import {
+  MAX_SAFETY_RECORDING_BYTES,
+  SAFETY_VAULT_DEFAULT_TTL_MS,
+  SafetyRecordingValidationError,
+  detectAllowedSafetyMediaMimeType,
+} from "../safety-recording-vault.js";
+import { getClientIp } from "../gateway-helpers.js";
+import type { GatewayRouteContext } from "./gateway-context.js";
+
+const MAX_RECORDINGS_PER_ROLE_PER_BOOKING = 10;
+
+interface ResolvedRecordingActor {
+  role: SafetyRecordingRole;
+  driverId: string;
+  passengerId: string;
+}
+
+function sanitizeRecordingForOwner(rec: BookingSafetyRecordingRecord) {
+  return {
+    recordingId: rec.recordingId,
+    bookingId: rec.bookingId,
+    driverId: rec.driverId,
+    recordedByRole: rec.recordedByRole,
+    mediaKind: rec.mediaKind,
+    mimeType: rec.mimeType,
+    storageMode: rec.storageMode,
+    status: rec.status,
+    durationSec: rec.durationSec,
+    byteSize: rec.byteSize,
+    chunkCount: rec.chunkCount,
+    manifestSha256: rec.manifestSha256,
+    hasVaultCopy: Boolean(rec.vaultFileId),
+    driveFileId: rec.driveFileId,
+    driveWebUrl: rec.driveWebUrl,
+    legalHold: rec.legalHold,
+    startedAtIso: rec.startedAtIso,
+    endedAtIso: rec.endedAtIso,
+    expiresAtIso: rec.expiresAtIso,
+    purgedAtIso: rec.purgedAtIso,
+    createdAtIso: rec.createdAtIso,
+    updatedAtIso: rec.updatedAtIso,
+  };
+}
+
+export function summarizeBookingRecordingStatus(
+  records: ReadonlyArray<BookingSafetyRecordingRecord>,
+): {
+  passengerActive: boolean;
+  driverActive: boolean;
+  totalRecordingsByPassenger: number;
+  totalRecordingsByDriver: number;
+} {
+  let passengerActive = false;
+  let driverActive = false;
+  let totalRecordingsByPassenger = 0;
+  let totalRecordingsByDriver = 0;
+  for (const r of records) {
+    if (r.status === "PURGED") continue;
+    if (r.recordedByRole === "passenger") {
+      totalRecordingsByPassenger += 1;
+      if (r.status === "RECORDING") passengerActive = true;
+    } else {
+      totalRecordingsByDriver += 1;
+      if (r.status === "RECORDING") driverActive = true;
+    }
+  }
+  return {
+    passengerActive,
+    driverActive,
+    totalRecordingsByPassenger,
+    totalRecordingsByDriver,
+  };
+}
+
+function extensionForMime(mimeType: string): string {
+  if (mimeType.includes("webm")) return "webm";
+  if (mimeType.includes("ogg")) return "ogg";
+  if (mimeType.includes("mp4")) return mimeType.startsWith("video/") ? "mp4" : "m4a";
+  if (mimeType.includes("wav")) return "wav";
+  if (mimeType.includes("mpeg")) return "mp3";
+  return "bin";
+}
+
+/**
+ * Wave 22 — Bilateral Safety Recordings Router (Local-First + SHA-256 Seal + AES-256-GCM 7d Vault + Google Drive).
+ * Enforces strict owner isolation: a driver can never access a passenger's recording and vice versa.
+ */
+export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.Router {
+  const router = express.Router();
+  const {
+    auth,
+    authorizePassengerBookingAccess,
+    chatRateLimiter,
+    drivers,
+    googleOAuth,
+    googleOAuthFetchImpl,
+    liveNotifications,
+    multiplexer,
+    nowFn,
+    pushBookingTrackingUpdate,
+    requireOwnDriverSession,
+    resolveSessionDriver,
+    resolveSessionPassenger,
+    safetyVault,
+  } = ctx;
+
+  const resolveBookingAndActor = (
+    req: express.Request,
+    driverId: string,
+    bookingId: string,
+  ):
+    | { ok: true; actor: ResolvedRecordingActor; settlement: NonNullable<ReturnType<typeof multiplexer.sharedLedger.getBookingSettlement>> }
+    | { ok: false; status: number; error: string } => {
+    const srv = drivers.get(driverId);
+    const ledger = srv?.ledger ?? multiplexer.sharedLedger;
+    const settlement = ledger.getBookingSettlement(driverId, bookingId);
+    if (!settlement) {
+      return { ok: false, status: 404, error: "Corrida não encontrada." };
+    }
+
+    const drvSession = resolveSessionDriver(req);
+    const preferredRole =
+      typeof req.body?.role === "string"
+        ? req.body.role.trim().toLowerCase()
+        : typeof req.query.role === "string"
+          ? req.query.role.trim().toLowerCase()
+          : "";
+
+    const isDriverOwner = Boolean(drvSession && drvSession.driverId === driverId);
+    const paxAuth = authorizePassengerBookingAccess(req, driverId, bookingId);
+
+    if (preferredRole === "driver" && isDriverOwner) {
+      return {
+        ok: true,
+        actor: { role: "driver", driverId, passengerId: settlement.passengerId },
+        settlement,
+      };
+    }
+    if (preferredRole === "passenger" && paxAuth.authorized) {
+      return {
+        ok: true,
+        actor: { role: "passenger", driverId, passengerId: settlement.passengerId },
+        settlement,
+      };
+    }
+    if (isDriverOwner && !paxAuth.authorized) {
+      return {
+        ok: true,
+        actor: { role: "driver", driverId, passengerId: settlement.passengerId },
+        settlement,
+      };
+    }
+    if (paxAuth.authorized) {
+      return {
+        ok: true,
+        actor: { role: "passenger", driverId, passengerId: settlement.passengerId },
+        settlement,
+      };
+    }
+
+    return {
+      ok: false,
+      status: 403,
+      error: "Acesso negado: apenas o passageiro ou o motorista titular desta corrida pode gerenciar suas próprias gravações.",
+    };
+  };
+
+  // Start a new safety recording session (notifies transparency indicator on tracking snapshot)
+  router.post("/api/bookings/:driverId/:bookingId/recordings/start", (req, res) => {
+    const driverId = String(req.params.driverId ?? "").trim();
+    const bookingId = String(req.params.bookingId ?? "").trim();
+    const resolved = resolveBookingAndActor(req, driverId, bookingId);
+    if (!resolved.ok) return res.status(resolved.status).json({ error: resolved.error });
+
+    const { actor, settlement } = resolved;
+    if (settlement.rideStatus === "CANCELLED") {
+      return res.status(409).json({
+        error: "Não é possível iniciar gravação em uma corrida já cancelada.",
+      });
+    }
+
+    const existing = multiplexer.sharedLedger
+      .listSafetyRecordingsForBooking(driverId, bookingId)
+      .filter((r) => r.recordedByRole === actor.role && r.status !== "PURGED");
+    if (existing.length >= MAX_RECORDINGS_PER_ROLE_PER_BOOKING) {
+      return res.status(429).json({
+        error: `Limite máximo de ${MAX_RECORDINGS_PER_ROLE_PER_BOOKING} gravações por corrida atingido.`,
+      });
+    }
+
+    const mediaKind: SafetyRecordingMediaKind =
+      req.body?.mediaKind === "video"
+        ? "video"
+        : req.body?.mediaKind === "external"
+          ? "external"
+          : "audio";
+    const storageMode: SafetyRecordingStorageMode =
+      req.body?.storageMode === "emergency_vault" ||
+      req.body?.storageMode === "google_drive" ||
+      req.body?.storageMode === "external_seal"
+        ? req.body.storageMode
+        : "local_device";
+    const mimeType =
+      typeof req.body?.mimeType === "string" && req.body.mimeType.trim().length > 0
+        ? req.body.mimeType.trim().slice(0, 80)
+        : mediaKind === "video"
+          ? "video/webm"
+          : "audio/webm";
+
+    const nowMs = nowFn().getTime();
+    const nowIso = new Date(nowMs).toISOString();
+    const recordingId = `rec_${crypto.randomBytes(10).toString("hex")}`;
+    const created = multiplexer.sharedLedger.createSafetyRecording({
+      recordingId,
+      bookingId,
+      driverId,
+      passengerId: actor.passengerId,
+      recordedByRole: actor.role,
+      mediaKind,
+      mimeType,
+      storageMode,
+      status: "RECORDING",
+      startedAtIso: nowIso,
+    });
+
+    pushBookingTrackingUpdate(driverId, bookingId);
+    const otherTarget =
+      actor.role === "passenger"
+        ? { ownerType: "driver" as const, ownerId: driverId }
+        : { ownerType: "passenger_booking" as const, ownerId: `${driverId}:${bookingId}` };
+    const actorLabel = actor.role === "passenger" ? "O passageiro" : "O motorista";
+    void liveNotifications.publish({
+      ownerType: otherTarget.ownerType,
+      ownerId: otherTarget.ownerId,
+      category: "safety_recording",
+      title: "🎙️ Gravação de Segurança Ativada",
+      body: `${actorLabel} ativou a gravação de segurança (${mediaKind === "video" ? "vídeo/áudio" : "áudio"}) nesta corrida (${bookingId}). A mídia permanece criptografada sob posse exclusiva de quem gravou.`,
+      url: actor.role === "passenger" ? "/meu-painel" : "/book",
+      badge: "SEGURANÇA",
+      sendWebPush: false,
+      metadata: { bookingId, recordedByRole: actor.role, mediaKind },
+    });
+
+    return res.status(201).json({
+      ok: true,
+      recording: sanitizeRecordingForOwner(created),
+    });
+  });
+
+  // Seal a local-first recording OR an external dashcam/recorder file with SHA-256 proof
+  router.post("/api/bookings/:driverId/:bookingId/recordings/:recordingId/seal", (req, res) => {
+    const driverId = String(req.params.driverId ?? "").trim();
+    const bookingId = String(req.params.bookingId ?? "").trim();
+    const recordingId = String(req.params.recordingId ?? "").trim();
+    const resolved = resolveBookingAndActor(req, driverId, bookingId);
+    if (!resolved.ok) return res.status(resolved.status).json({ error: resolved.error });
+
+    const rec = multiplexer.sharedLedger.getSafetyRecording(recordingId);
+    if (!rec || rec.driverId !== driverId || rec.bookingId !== bookingId) {
+      return res.status(404).json({ error: "Registro de gravação não encontrado." });
+    }
+    if (rec.recordedByRole !== resolved.actor.role) {
+      return res.status(403).json({
+        error: "Isolamento de segurança: você só pode selar suas próprias gravações.",
+      });
+    }
+
+    const sha = String(req.body?.manifestSha256 ?? "").trim().toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(sha)) {
+      return res.status(400).json({
+        error: "Informe manifestSha256 válido (64 caracteres hexadecimais SHA-256).",
+      });
+    }
+    const durationSec = Math.max(0, Math.min(86_400, Math.round(Number(req.body?.durationSec ?? 0))));
+    const byteSize = Math.max(0, Math.min(2_000_000_000, Math.round(Number(req.body?.byteSize ?? 0))));
+    const chunkCount = Math.max(1, Math.min(10_000, Math.round(Number(req.body?.chunkCount ?? 1))));
+    const storageMode: SafetyRecordingStorageMode | undefined =
+      req.body?.storageMode === "external_seal"
+        ? "external_seal"
+        : req.body?.storageMode === "local_device"
+          ? "local_device"
+          : undefined;
+    const nowIso = nowFn().toISOString();
+
+    const updated = multiplexer.sharedLedger.updateSafetyRecording({
+      recordingId,
+      status: rec.vaultFileId ? "UPLOADED_VAULT" : rec.driveFileId ? "UPLOADED_DRIVE" : "SEALED",
+      storageMode,
+      durationSec,
+      byteSize,
+      chunkCount,
+      manifestSha256: sha,
+      endedAtIso: rec.endedAtIso ?? nowIso,
+      nowIso,
+    });
+
+    pushBookingTrackingUpdate(driverId, bookingId);
+    return res.json({
+      ok: true,
+      recording: updated ? sanitizeRecordingForOwner(updated) : null,
+    });
+  });
+
+  // Upload encrypted emergency copy to 7-day AES-256-GCM vault (15 MB max, strict magic bytes)
+  router.post(
+    "/api/bookings/:driverId/:bookingId/recordings/:recordingId/upload-vault",
+    (req, res) => {
+      const rateKey = `rec-vault:${getClientIp(req)}`;
+      const rate = chatRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitos envios em sequência. Aguarde ${rate.retryAfterSeconds}s.`,
+        });
+      }
+      chatRateLimiter.recordFailure(rateKey);
+
+      const driverId = String(req.params.driverId ?? "").trim();
+      const bookingId = String(req.params.bookingId ?? "").trim();
+      const recordingId = String(req.params.recordingId ?? "").trim();
+      const resolved = resolveBookingAndActor(req, driverId, bookingId);
+      if (!resolved.ok) return res.status(resolved.status).json({ error: resolved.error });
+
+      const rec = multiplexer.sharedLedger.getSafetyRecording(recordingId);
+      if (!rec || rec.driverId !== driverId || rec.bookingId !== bookingId) {
+        return res.status(404).json({ error: "Registro de gravação não encontrado." });
+      }
+      if (rec.recordedByRole !== resolved.actor.role) {
+        return res.status(403).json({
+          error: "Isolamento de segurança: apenas o autor pode enviar mídia para este registro.",
+        });
+      }
+
+      const rawBase64 = String(req.body?.dataBase64 ?? "").trim();
+      if (!rawBase64) {
+        return res.status(400).json({ error: "Envie o arquivo de mídia em dataBase64." });
+      }
+      const cleanB64 = rawBase64.replace(/^data:[^;]+;base64,/i, "");
+      const maxB64Chars = Math.ceil((MAX_SAFETY_RECORDING_BYTES * 4) / 3) + 128;
+      if (cleanB64.length > maxB64Chars) {
+        return res.status(413).json({
+          error: "Gravação excede o limite máximo de 15 MB do cofre de emergência.",
+        });
+      }
+      const buffer = Buffer.from(cleanB64, "base64");
+
+      try {
+        const stored = safetyVault.storeRecording({
+          buffer,
+          bookingId,
+          recordingId,
+          recordedByRole: rec.recordedByRole,
+          mediaKind: rec.mediaKind,
+        });
+        // If replacing a previous vault copy, purge the old one immediately
+        if (rec.vaultFileId && rec.vaultFileId !== stored.vaultFileId) {
+          safetyVault.purgeRecording(rec.vaultFileId);
+        }
+
+        const nowMs = nowFn().getTime();
+        const nowIso = new Date(nowMs).toISOString();
+        const expiresAtIso = new Date(nowMs + SAFETY_VAULT_DEFAULT_TTL_MS).toISOString();
+        const durationSec = Number.isFinite(Number(req.body?.durationSec))
+          ? Math.max(0, Math.round(Number(req.body.durationSec)))
+          : rec.durationSec;
+
+        // Inherit legal hold automatically if booking already had SOS triggered
+        const tracking = multiplexer.sharedLedger.getBookingTracking(driverId, bookingId);
+        const autoLegalHold = Boolean(tracking?.sosTriggeredAtIso) || rec.legalHold;
+
+        const updated = multiplexer.sharedLedger.updateSafetyRecording({
+          recordingId,
+          status: "UPLOADED_VAULT",
+          storageMode: "emergency_vault",
+          durationSec,
+          byteSize: stored.byteSize,
+          manifestSha256: stored.sha256,
+          vaultFileId: stored.vaultFileId,
+          legalHold: autoLegalHold,
+          endedAtIso: rec.endedAtIso ?? nowIso,
+          expiresAtIso,
+          nowIso,
+        });
+
+        pushBookingTrackingUpdate(driverId, bookingId);
+        return res.status(201).json({
+          ok: true,
+          recording: updated ? sanitizeRecordingForOwner(updated) : null,
+        });
+      } catch (err) {
+        if (err instanceof SafetyRecordingValidationError) {
+          return res.status(err.statusCode).json({ error: err.message });
+        }
+        return res.status(400).json({
+          error: err instanceof Error ? err.message : "Erro ao salvar gravação no cofre.",
+        });
+      }
+    },
+  );
+
+  // Upload safety recording to owner's OWN Google Drive (drive.file scope -> folder "OpenRide Seguranca")
+  router.post(
+    "/api/bookings/:driverId/:bookingId/recordings/:recordingId/upload-drive",
+    async (req, res) => {
+      if (!googleOAuth) {
+        return res.status(503).json({
+          code: "GOOGLE_OAUTH_DISABLED",
+          error: "Integração Google OAuth/Drive não está configurada neste servidor.",
+        });
+      }
+
+      const driverId = String(req.params.driverId ?? "").trim();
+      const bookingId = String(req.params.bookingId ?? "").trim();
+      const recordingId = String(req.params.recordingId ?? "").trim();
+      const resolved = resolveBookingAndActor(req, driverId, bookingId);
+      if (!resolved.ok) return res.status(resolved.status).json({ error: resolved.error });
+
+      const rec = multiplexer.sharedLedger.getSafetyRecording(recordingId);
+      if (!rec || rec.driverId !== driverId || rec.bookingId !== bookingId) {
+        return res.status(404).json({ error: "Registro de gravação não encontrado." });
+      }
+      if (rec.recordedByRole !== resolved.actor.role) {
+        return res.status(403).json({
+          error: "Isolamento de segurança: você só pode enviar suas próprias gravações ao Google Drive.",
+        });
+      }
+
+      // Resolve owner's stored Drive refresh token
+      const driveCfg =
+        resolved.actor.role === "passenger"
+          ? auth.getPassengerGoogleDriveConfig(resolved.actor.passengerId)
+          : auth.getDriverGoogleDriveConfig(driverId);
+
+      if (!driveCfg.connected || !driveCfg.refreshToken) {
+        const connectRole =
+          resolved.actor.role === "passenger" ? "passenger_drive" : "driver_drive";
+        return res.status(409).json({
+          code: "GOOGLE_DRIVE_NOT_CONNECTED",
+          error:
+            "Conecte primeiro seu Google Drive (permissão exclusiva para a pasta OpenRide Segurança) antes de enviar gravações.",
+          connectUrl: `/api/auth/google/start?role=${connectRole}`,
+        });
+      }
+
+      // Obtain media bytes: either from request body `dataBase64` OR from owner's existing vault copy
+      let mediaBuffer: Buffer | null = null;
+      let verifiedMime = rec.mimeType;
+      const rawBase64 = typeof req.body?.dataBase64 === "string" ? req.body.dataBase64.trim() : "";
+      if (rawBase64) {
+        const cleanB64 = rawBase64.replace(/^data:[^;]+;base64,/i, "");
+        const maxB64Chars = Math.ceil((MAX_SAFETY_RECORDING_BYTES * 4) / 3) + 128;
+        if (cleanB64.length > maxB64Chars) {
+          return res.status(413).json({
+            error: "Arquivo excede o limite de 15 MB por envio ao Google Drive.",
+          });
+        }
+        mediaBuffer = Buffer.from(cleanB64, "base64");
+        const detected = detectAllowedSafetyMediaMimeType(mediaBuffer, rec.mediaKind);
+        if (!detected) {
+          return res.status(415).json({
+            error: "Formato de mídia inválido. Envie apenas áudio ou vídeo válido (WebM, MP4/M4A, Ogg, WAV ou MP3).",
+          });
+        }
+        verifiedMime = detected;
+      } else if (rec.vaultFileId) {
+        mediaBuffer = safetyVault.readRecording({
+          vaultFileId: rec.vaultFileId,
+          bookingId,
+          recordingId,
+          recordedByRole: rec.recordedByRole,
+        });
+      }
+
+      if (!mediaBuffer || mediaBuffer.length === 0) {
+        return res.status(400).json({
+          error: "Envie a mídia em dataBase64 ou faça upload para o cofre antes de enviar ao Google Drive.",
+        });
+      }
+
+      try {
+        const tokenRes = await refreshGoogleAccessToken({
+          cfg: googleOAuth,
+          refreshToken: driveCfg.refreshToken,
+          fetchImpl: googleOAuthFetchImpl,
+        });
+
+        let folderId = driveCfg.folderId;
+        if (!folderId) {
+          folderId = await ensureOpenRideDriveFolder({
+            accessToken: tokenRes.accessToken,
+            fetchImpl: googleOAuthFetchImpl,
+          });
+          if (resolved.actor.role === "passenger") {
+            auth.setPassengerGoogleDriveTokens(resolved.actor.passengerId, {
+              folderId,
+              nowIso: nowFn().toISOString(),
+            });
+          } else {
+            auth.setDriverGoogleDriveTokens(driverId, {
+              folderId,
+              nowIso: nowFn().toISOString(),
+            });
+          }
+        }
+
+        const sha256 = crypto.createHash("sha256").update(mediaBuffer).digest("hex");
+        const ext = extensionForMime(verifiedMime);
+        const stamp = nowFn().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+        const fileName = `OpenRide_${bookingId}_${rec.recordedByRole}_${stamp}.${ext}`;
+        const uploaded = await uploadSafetyRecordingToGoogleDrive({
+          accessToken: tokenRes.accessToken,
+          folderId,
+          fileName,
+          mimeType: verifiedMime,
+          content: mediaBuffer,
+          description: `OpenRide Safety Recording | bookingId=${bookingId} | role=${rec.recordedByRole} | sha256=${sha256}`,
+          fetchImpl: googleOAuthFetchImpl,
+        });
+
+        const nowIso = nowFn().toISOString();
+        const durationSec = Number.isFinite(Number(req.body?.durationSec))
+          ? Math.max(0, Math.round(Number(req.body.durationSec)))
+          : rec.durationSec;
+
+        const updated = multiplexer.sharedLedger.updateSafetyRecording({
+          recordingId,
+          status: "UPLOADED_DRIVE",
+          storageMode: "google_drive",
+          durationSec,
+          byteSize: mediaBuffer.length,
+          manifestSha256: sha256,
+          driveFileId: uploaded.fileId,
+          driveWebUrl: uploaded.webViewLink,
+          endedAtIso: rec.endedAtIso ?? nowIso,
+          nowIso,
+        });
+
+        pushBookingTrackingUpdate(driverId, bookingId);
+        return res.status(201).json({
+          ok: true,
+          driveFileId: uploaded.fileId,
+          driveWebUrl: uploaded.webViewLink,
+          recording: updated ? sanitizeRecordingForOwner(updated) : null,
+        });
+      } catch (err) {
+        return res.status(502).json({
+          error:
+            err instanceof Error
+              ? `Falha ao enviar para o Google Drive: ${err.message}`
+              : "Falha ao enviar gravação para o Google Drive.",
+        });
+      }
+    },
+  );
+
+  // List owner's own recordings + bilateral transparency status (NEVER exposes other party's files!)
+  router.get("/api/bookings/:driverId/:bookingId/recordings", (req, res) => {
+    const driverId = String(req.params.driverId ?? "").trim();
+    const bookingId = String(req.params.bookingId ?? "").trim();
+    const resolved = resolveBookingAndActor(req, driverId, bookingId);
+    if (!resolved.ok) return res.status(resolved.status).json({ error: resolved.error });
+
+    const all = multiplexer.sharedLedger.listSafetyRecordingsForBooking(driverId, bookingId);
+    const ownRecordings = all
+      .filter((r) => r.recordedByRole === resolved.actor.role)
+      .map(sanitizeRecordingForOwner);
+    const driveConnected =
+      resolved.actor.role === "passenger"
+        ? auth.getPassengerGoogleDriveConfig(resolved.actor.passengerId).connected
+        : auth.getDriverGoogleDriveConfig(driverId).connected;
+
+    return res.json({
+      ok: true,
+      role: resolved.actor.role,
+      googleDriveConnected: driveConnected,
+      googleOAuthEnabled: Boolean(googleOAuth),
+      recordingStatus: summarizeBookingRecordingStatus(all),
+      recordings: ownRecordings,
+    });
+  });
+
+  // Owner-only download from encrypted 7-day vault
+  router.get("/api/bookings/:driverId/:bookingId/recordings/:recordingId/download", (req, res) => {
+    const driverId = String(req.params.driverId ?? "").trim();
+    const bookingId = String(req.params.bookingId ?? "").trim();
+    const recordingId = String(req.params.recordingId ?? "").trim();
+    const resolved = resolveBookingAndActor(req, driverId, bookingId);
+    if (!resolved.ok) return res.status(resolved.status).json({ error: resolved.error });
+
+    const rec = multiplexer.sharedLedger.getSafetyRecording(recordingId);
+    if (!rec || rec.driverId !== driverId || rec.bookingId !== bookingId) {
+      return res.status(404).json({ error: "Gravação não encontrada." });
+    }
+    if (rec.recordedByRole !== resolved.actor.role) {
+      return res.status(403).json({
+        error: "Acesso bloqueado: você não pode baixar gravações feitas pela outra parte.",
+      });
+    }
+    if (!rec.vaultFileId) {
+      return res.status(404).json({
+        error: "Esta gravação não possui cópia armazenada no cofre temporário (está apenas no seu dispositivo ou Google Drive).",
+      });
+    }
+
+    const buf = safetyVault.readRecording({
+      vaultFileId: rec.vaultFileId,
+      bookingId,
+      recordingId,
+      recordedByRole: rec.recordedByRole,
+    });
+    if (!buf) {
+      return res.status(404).json({ error: "Arquivo criptografado já expurgado ou indisponível." });
+    }
+
+    const ext = extensionForMime(rec.mimeType);
+    res.setHeader("Content-Type", rec.mimeType);
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="openride-${recordingId}.${ext}"`,
+    );
+    res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "private, no-store");
+    return res.send(buf);
+  });
+
+  // Owner-only immediate LGPD deletion (blocked if SOS legalHold is active)
+  router.delete("/api/bookings/:driverId/:bookingId/recordings/:recordingId", (req, res) => {
+    const driverId = String(req.params.driverId ?? "").trim();
+    const bookingId = String(req.params.bookingId ?? "").trim();
+    const recordingId = String(req.params.recordingId ?? "").trim();
+    const resolved = resolveBookingAndActor(req, driverId, bookingId);
+    if (!resolved.ok) return res.status(resolved.status).json({ error: resolved.error });
+
+    const rec = multiplexer.sharedLedger.getSafetyRecording(recordingId);
+    if (!rec || rec.driverId !== driverId || rec.bookingId !== bookingId) {
+      return res.status(404).json({ error: "Gravação não encontrada." });
+    }
+    if (rec.recordedByRole !== resolved.actor.role) {
+      return res.status(403).json({
+        error: "Acesso bloqueado: você só pode excluir suas próprias gravações.",
+      });
+    }
+    if (rec.legalHold) {
+      return res.status(409).json({
+        code: "LEGAL_HOLD_ACTIVE",
+        error:
+          "Esta gravação está em retenção legal de segurança (SOS acionado) e não pode ser excluída durante a apuração.",
+      });
+    }
+
+    let purgedFile = false;
+    if (rec.vaultFileId) {
+      purgedFile = safetyVault.purgeRecording(rec.vaultFileId);
+    }
+    const nowIso = nowFn().toISOString();
+    multiplexer.sharedLedger.updateSafetyRecording({
+      recordingId,
+      status: "PURGED",
+      vaultFileId: null,
+      purgedAtIso: nowIso,
+      nowIso,
+    });
+    pushBookingTrackingUpdate(driverId, bookingId);
+    return res.json({ ok: true, recordingId, purgedVaultFile: purgedFile });
+  });
+
+  // Google Drive disconnect endpoints (passenger & driver)
+  router.post("/api/passenger/drive/disconnect", (req, res) => {
+    const pax = resolveSessionPassenger(req);
+    if (!pax) {
+      return res.status(401).json({ error: "Faça login como passageiro." });
+    }
+    auth.disconnectPassengerGoogleDrive(pax.passengerId);
+    return res.json({ ok: true, googleDriveConnected: false });
+  });
+
+  router.post("/api/me/drive/disconnect", requireOwnDriverSession, (req, res) => {
+    const drv = resolveSessionDriver(req)!;
+    auth.disconnectDriverGoogleDrive(drv.driverId);
+    return res.json({ ok: true, googleDriveConnected: false });
+  });
+
+  return router;
+}

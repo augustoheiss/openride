@@ -29,6 +29,27 @@ export interface PublicAnonymousRecommendation {
   publishedAtIso: string;
 }
 
+export type ExportedRecommendationRecord =
+  | {
+      recId: string;
+      direction: "authored";
+      authorRole: RecommendationAuthorRole;
+      targetRole: RecommendationAuthorRole;
+      rating: number;
+      comment: string;
+      status: RecommendationModerationStatus;
+      createdAtIso: string;
+      moderatedAtIso?: string;
+    }
+  | {
+      recId: string;
+      direction: "received_approved_anonymous";
+      authorLabel: string;
+      rating: number;
+      comment: string;
+      publishedAtIso: string;
+    };
+
 export class RecommendationService {
   private readonly db: DatabaseSync;
   private readonly hmacKey?: Buffer;
@@ -283,25 +304,75 @@ export class RecommendationService {
     };
   }
 
-  listByDriverForExport(driverId: string): RideRecommendationRecord[] {
+  listByDriverForExport(driverId: string): ExportedRecommendationRecord[] {
     const rows = this.db
       .prepare(
-        `SELECT * FROM ride_recommendations WHERE driver_id = ? ORDER BY created_at_iso DESC LIMIT 500`,
+        `SELECT * FROM ride_recommendations
+         WHERE driver_id = ?
+           AND (author_role = 'driver' OR (target_role = 'driver' AND status = 'APPROVED'))
+         ORDER BY created_at_iso DESC LIMIT 500`,
       )
       .all(driverId) as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapRow(r));
+    return rows.map((raw) => {
+      const r = this.mapRow(raw);
+      if (r.authorRole === "driver") {
+        return {
+          recId: r.recId,
+          direction: "authored",
+          authorRole: r.authorRole,
+          targetRole: r.targetRole,
+          rating: r.rating,
+          comment: r.comment,
+          status: r.status,
+          createdAtIso: r.createdAtIso,
+          moderatedAtIso: r.moderatedAtIso,
+        };
+      }
+      return {
+        recId: r.recId,
+        direction: "received_approved_anonymous",
+        authorLabel: "Passageiro anônimo (corrida verificada)",
+        rating: r.rating,
+        comment: r.comment,
+        publishedAtIso: r.moderatedAtIso ?? r.createdAtIso,
+      };
+    });
   }
 
-  listByPassengerForExport(passengerId: string): RideRecommendationRecord[] {
+  listByPassengerForExport(passengerId: string): ExportedRecommendationRecord[] {
     const [primary, legacy] = this.passengerHashesForLookup(passengerId);
     const rows = this.db
       .prepare(
         `SELECT * FROM ride_recommendations
-         WHERE passenger_hash = ? OR passenger_hash = ?
+         WHERE (passenger_hash = ? OR passenger_hash = ?)
+           AND (author_role = 'passenger' OR (target_role = 'passenger' AND status = 'APPROVED'))
          ORDER BY created_at_iso DESC LIMIT 500`,
       )
       .all(primary, legacy) as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapRow(r));
+    return rows.map((raw) => {
+      const r = this.mapRow(raw);
+      if (r.authorRole === "passenger") {
+        return {
+          recId: r.recId,
+          direction: "authored",
+          authorRole: r.authorRole,
+          targetRole: r.targetRole,
+          rating: r.rating,
+          comment: r.comment,
+          status: r.status,
+          createdAtIso: r.createdAtIso,
+          moderatedAtIso: r.moderatedAtIso,
+        };
+      }
+      return {
+        recId: r.recId,
+        direction: "received_approved_anonymous",
+        authorLabel: "Motorista anônimo (corrida verificada)",
+        rating: r.rating,
+        comment: r.comment,
+        publishedAtIso: r.moderatedAtIso ?? r.createdAtIso,
+      };
+    });
   }
 
   purgeByDriver(driverId: string): number {

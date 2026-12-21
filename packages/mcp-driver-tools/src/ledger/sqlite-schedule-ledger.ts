@@ -7,6 +7,8 @@ import {
   type BeginCancellationResult,
   type BlockSlotCommand,
   type BookingLiveTrackingRecord,
+  type BookingRouteBreadcrumbRecord,
+  type BookingSafetyRecordingRecord,
   type BookingSettlementRecord,
   type CancellationActor,
   type CancellationPolicy,
@@ -17,8 +19,13 @@ import {
   type HoldSlotResult,
   type LiveRideStatus,
   type MarkCompletedResult,
+  type PassengerBookingCountSummary,
   type PaymentMethod,
   type PaymentSettlementStatus,
+  type SafetyRecordingMediaKind,
+  type SafetyRecordingRole,
+  type SafetyRecordingStatus,
+  type SafetyRecordingStorageMode,
   type ScheduleLedgerPort,
   type ScheduledSlot,
   type UpsertBookingSettlementInput,
@@ -114,6 +121,19 @@ interface TrackingRow {
   driver_lat: number | null;
   driver_lng: number | null;
   driver_speed_kmh: number | null;
+  driver_heading_deg: number | null;
+  arrived_pickup_at_iso: string | null;
+  boarding_pin_hash: string | null;
+  boarding_pin_enc: string | null;
+  boarding_pin_verified_at_iso: string | null;
+  share_token_hash: string | null;
+  share_token_enc: string | null;
+  sos_triggered_at_iso: string | null;
+  sos_triggered_by: "passenger" | "driver" | null;
+  sos_lat: number | null;
+  sos_lng: number | null;
+  passenger_notes: string | null;
+  passenger_contact_enc: string | null;
   passenger_boarding_confirmed_at_iso: string | null;
   driver_boarding_confirmed_at_iso: string | null;
   terminated_early_reason: string | null;
@@ -136,6 +156,19 @@ function rowToTracking(row: TrackingRow): BookingLiveTrackingRecord {
     driverLat: row.driver_lat ?? undefined,
     driverLng: row.driver_lng ?? undefined,
     driverSpeedKmh: row.driver_speed_kmh ?? undefined,
+    driverHeadingDeg: row.driver_heading_deg ?? undefined,
+    arrivedPickupAtIso: row.arrived_pickup_at_iso ?? undefined,
+    boardingPinHash: row.boarding_pin_hash ?? undefined,
+    boardingPinEnc: row.boarding_pin_enc ?? undefined,
+    boardingPinVerifiedAtIso: row.boarding_pin_verified_at_iso ?? undefined,
+    shareTokenHash: row.share_token_hash ?? undefined,
+    shareTokenEnc: row.share_token_enc ?? undefined,
+    sosTriggeredAtIso: row.sos_triggered_at_iso ?? undefined,
+    sosTriggeredBy: row.sos_triggered_by ?? undefined,
+    sosLat: row.sos_lat ?? undefined,
+    sosLng: row.sos_lng ?? undefined,
+    passengerNotes: row.passenger_notes ?? undefined,
+    passengerContactEnc: row.passenger_contact_enc ?? undefined,
     passengerBoardingConfirmedAtIso: row.passenger_boarding_confirmed_at_iso ?? undefined,
     driverBoardingConfirmedAtIso: row.driver_boarding_confirmed_at_iso ?? undefined,
     terminatedEarlyReason: row.terminated_early_reason ?? undefined,
@@ -143,6 +176,97 @@ function rowToTracking(row: TrackingRow): BookingLiveTrackingRecord {
     terminatedAtLng: row.terminated_at_lng ?? undefined,
     updatedAtIso: row.updated_at_iso,
   };
+}
+
+interface BreadcrumbRow {
+  id: number;
+  booking_id: string;
+  driver_id: string;
+  passenger_id: string | null;
+  lat: number;
+  lng: number;
+  speed_kmh: number | null;
+  heading_deg: number | null;
+  recorded_at_iso: string;
+}
+
+function rowToBreadcrumb(row: BreadcrumbRow): BookingRouteBreadcrumbRecord {
+  return {
+    id: row.id,
+    bookingId: row.booking_id,
+    driverId: row.driver_id,
+    passengerId: row.passenger_id ?? undefined,
+    lat: row.lat,
+    lng: row.lng,
+    speedKmh: row.speed_kmh ?? undefined,
+    headingDeg: row.heading_deg ?? undefined,
+    recordedAtIso: row.recorded_at_iso,
+  };
+}
+
+interface SafetyRecordingRow {
+  recording_id: string;
+  booking_id: string;
+  driver_id: string;
+  passenger_id: string;
+  recorded_by_role: SafetyRecordingRole;
+  media_kind: SafetyRecordingMediaKind;
+  mime_type: string;
+  storage_mode: SafetyRecordingStorageMode;
+  status: SafetyRecordingStatus;
+  duration_sec: number;
+  byte_size: number;
+  chunk_count: number;
+  manifest_sha256: string | null;
+  vault_file_id: string | null;
+  drive_file_id: string | null;
+  drive_web_url: string | null;
+  legal_hold: number;
+  started_at_iso: string;
+  ended_at_iso: string | null;
+  expires_at_iso: string | null;
+  purged_at_iso: string | null;
+  created_at_iso: string;
+  updated_at_iso: string;
+}
+
+function rowToSafetyRecording(row: SafetyRecordingRow): BookingSafetyRecordingRecord {
+  return {
+    recordingId: row.recording_id,
+    bookingId: row.booking_id,
+    driverId: row.driver_id,
+    passengerId: row.passenger_id,
+    recordedByRole: row.recorded_by_role,
+    mediaKind: row.media_kind,
+    mimeType: row.mime_type,
+    storageMode: row.storage_mode,
+    status: row.status,
+    durationSec: row.duration_sec,
+    byteSize: row.byte_size,
+    chunkCount: row.chunk_count,
+    manifestSha256: row.manifest_sha256 ?? undefined,
+    vaultFileId: row.vault_file_id ?? undefined,
+    driveFileId: row.drive_file_id ?? undefined,
+    driveWebUrl: row.drive_web_url ?? undefined,
+    legalHold: row.legal_hold === 1,
+    startedAtIso: row.started_at_iso,
+    endedAtIso: row.ended_at_iso ?? undefined,
+    expiresAtIso: row.expires_at_iso ?? undefined,
+    purgedAtIso: row.purged_at_iso ?? undefined,
+    createdAtIso: row.created_at_iso,
+    updatedAtIso: row.updated_at_iso,
+  };
+}
+
+function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6_371_000;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
 }
 
 function normalizeIso(iso: string): string {
@@ -270,7 +394,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
       CREATE TABLE IF NOT EXISTS booking_live_tracking (
         booking_id TEXT PRIMARY KEY,
         driver_id TEXT NOT NULL,
-        live_status TEXT NOT NULL CHECK (live_status IN ('CONFIRMED', 'EN_ROUTE_PICKUP', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED')),
+        live_status TEXT NOT NULL CHECK (live_status IN ('CONFIRMED', 'EN_ROUTE_PICKUP', 'ARRIVED_PICKUP', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED')),
         pickup_lat REAL,
         pickup_lng REAL,
         pickup_label TEXT,
@@ -280,6 +404,19 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         driver_lat REAL,
         driver_lng REAL,
         driver_speed_kmh REAL,
+        driver_heading_deg REAL,
+        arrived_pickup_at_iso TEXT,
+        boarding_pin_hash TEXT,
+        boarding_pin_enc TEXT,
+        boarding_pin_verified_at_iso TEXT,
+        share_token_hash TEXT,
+        share_token_enc TEXT,
+        sos_triggered_at_iso TEXT,
+        sos_triggered_by TEXT,
+        sos_lat REAL,
+        sos_lng REAL,
+        passenger_notes TEXT,
+        passenger_contact_enc TEXT,
         passenger_boarding_confirmed_at_iso TEXT,
         driver_boarding_confirmed_at_iso TEXT,
         terminated_early_reason TEXT,
@@ -290,6 +427,62 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
 
       CREATE INDEX IF NOT EXISTS idx_tracking_driver
         ON booking_live_tracking (driver_id, updated_at_iso);
+
+      CREATE INDEX IF NOT EXISTS idx_settlements_passenger
+        ON booking_settlements (passenger_id, booked_at_iso);
+
+      CREATE TABLE IF NOT EXISTS booking_route_breadcrumbs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        booking_id TEXT NOT NULL,
+        driver_id TEXT NOT NULL,
+        passenger_id TEXT,
+        lat REAL NOT NULL,
+        lng REAL NOT NULL,
+        speed_kmh REAL,
+        heading_deg REAL,
+        recorded_at_iso TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_breadcrumbs_booking
+        ON booking_route_breadcrumbs (driver_id, booking_id, recorded_at_iso);
+
+      CREATE INDEX IF NOT EXISTS idx_breadcrumbs_passenger
+        ON booking_route_breadcrumbs (passenger_id);
+
+      CREATE TABLE IF NOT EXISTS booking_safety_recordings (
+        recording_id TEXT PRIMARY KEY,
+        booking_id TEXT NOT NULL,
+        driver_id TEXT NOT NULL,
+        passenger_id TEXT NOT NULL,
+        recorded_by_role TEXT NOT NULL CHECK (recorded_by_role IN ('passenger', 'driver')),
+        media_kind TEXT NOT NULL CHECK (media_kind IN ('audio', 'video', 'external')),
+        mime_type TEXT NOT NULL,
+        storage_mode TEXT NOT NULL CHECK (storage_mode IN ('local_device', 'emergency_vault', 'google_drive', 'external_seal')),
+        status TEXT NOT NULL CHECK (status IN ('RECORDING', 'SEALED', 'UPLOADED_VAULT', 'UPLOADED_DRIVE', 'PURGED')),
+        duration_sec INTEGER NOT NULL DEFAULT 0,
+        byte_size INTEGER NOT NULL DEFAULT 0,
+        chunk_count INTEGER NOT NULL DEFAULT 0,
+        manifest_sha256 TEXT,
+        vault_file_id TEXT,
+        drive_file_id TEXT,
+        drive_web_url TEXT,
+        legal_hold INTEGER NOT NULL DEFAULT 0,
+        started_at_iso TEXT NOT NULL,
+        ended_at_iso TEXT,
+        expires_at_iso TEXT,
+        purged_at_iso TEXT,
+        created_at_iso TEXT NOT NULL,
+        updated_at_iso TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_safety_rec_booking
+        ON booking_safety_recordings (driver_id, booking_id, started_at_iso);
+
+      CREATE INDEX IF NOT EXISTS idx_safety_rec_passenger
+        ON booking_safety_recordings (passenger_id, started_at_iso);
+
+      CREATE INDEX IF NOT EXISTS idx_safety_rec_driver
+        ON booking_safety_recordings (driver_id, started_at_iso);
     `);
 
     // BUG-01 idempotent migration: upgrade pre-Wave-9 schedule_slots tables to allow 'COMPLETED' status
@@ -356,11 +549,109 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         }
       }
 
+      const trackingTableSql = this.db
+        .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'booking_live_tracking'`)
+        .get() as { sql?: string } | undefined;
+      if (trackingTableSql?.sql && !trackingTableSql.sql.includes("'ARRIVED_PICKUP'")) {
+        const existingOldCols = (
+          this.db.prepare(`PRAGMA table_info(booking_live_tracking)`).all() as Array<{ name: string }>
+        ).map((c) => c.name);
+        const newSchemaCols = [
+          "booking_id",
+          "driver_id",
+          "live_status",
+          "pickup_lat",
+          "pickup_lng",
+          "pickup_label",
+          "dropoff_lat",
+          "dropoff_lng",
+          "dropoff_label",
+          "driver_lat",
+          "driver_lng",
+          "driver_speed_kmh",
+          "driver_heading_deg",
+          "arrived_pickup_at_iso",
+          "boarding_pin_hash",
+          "boarding_pin_enc",
+          "boarding_pin_verified_at_iso",
+          "share_token_hash",
+          "share_token_enc",
+          "sos_triggered_at_iso",
+          "sos_triggered_by",
+          "sos_lat",
+          "sos_lng",
+          "passenger_notes",
+          "passenger_contact_enc",
+          "passenger_boarding_confirmed_at_iso",
+          "driver_boarding_confirmed_at_iso",
+          "terminated_early_reason",
+          "terminated_at_lat",
+          "terminated_at_lng",
+          "updated_at_iso",
+        ];
+        const copyCols = existingOldCols.filter((c) => newSchemaCols.includes(c));
+        const colCsv = copyCols.join(", ");
+        this.db.exec(`
+          DROP TABLE IF EXISTS booking_live_tracking_v20;
+          CREATE TABLE booking_live_tracking_v20 (
+            booking_id TEXT PRIMARY KEY,
+            driver_id TEXT NOT NULL,
+            live_status TEXT NOT NULL CHECK (live_status IN ('CONFIRMED', 'EN_ROUTE_PICKUP', 'ARRIVED_PICKUP', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED')),
+            pickup_lat REAL,
+            pickup_lng REAL,
+            pickup_label TEXT,
+            dropoff_lat REAL,
+            dropoff_lng REAL,
+            dropoff_label TEXT,
+            driver_lat REAL,
+            driver_lng REAL,
+            driver_speed_kmh REAL,
+            driver_heading_deg REAL,
+            arrived_pickup_at_iso TEXT,
+            boarding_pin_hash TEXT,
+            boarding_pin_enc TEXT,
+            boarding_pin_verified_at_iso TEXT,
+            share_token_hash TEXT,
+            share_token_enc TEXT,
+            sos_triggered_at_iso TEXT,
+            sos_triggered_by TEXT,
+            sos_lat REAL,
+            sos_lng REAL,
+            passenger_notes TEXT,
+            passenger_contact_enc TEXT,
+            passenger_boarding_confirmed_at_iso TEXT,
+            driver_boarding_confirmed_at_iso TEXT,
+            terminated_early_reason TEXT,
+            terminated_at_lat REAL,
+            terminated_at_lng REAL,
+            updated_at_iso TEXT NOT NULL
+          );
+          INSERT INTO booking_live_tracking_v20 (${colCsv}) SELECT ${colCsv} FROM booking_live_tracking;
+          DROP TABLE booking_live_tracking;
+          ALTER TABLE booking_live_tracking_v20 RENAME TO booking_live_tracking;
+          CREATE INDEX IF NOT EXISTS idx_tracking_driver
+            ON booking_live_tracking (driver_id, updated_at_iso);
+        `);
+      }
+
       const trackingCols = this.db
         .prepare(`PRAGMA table_info(booking_live_tracking)`)
         .all() as Array<{ name: string }>;
       const existingTrackingCols = new Set(trackingCols.map((c) => c.name));
       const additiveTrackingCols: Array<[string, string]> = [
+        ["driver_heading_deg", "REAL"],
+        ["arrived_pickup_at_iso", "TEXT"],
+        ["boarding_pin_hash", "TEXT"],
+        ["boarding_pin_enc", "TEXT"],
+        ["boarding_pin_verified_at_iso", "TEXT"],
+        ["share_token_hash", "TEXT"],
+        ["share_token_enc", "TEXT"],
+        ["sos_triggered_at_iso", "TEXT"],
+        ["sos_triggered_by", "TEXT"],
+        ["sos_lat", "REAL"],
+        ["sos_lng", "REAL"],
+        ["passenger_notes", "TEXT"],
+        ["passenger_contact_enc", "TEXT"],
         ["passenger_boarding_confirmed_at_iso", "TEXT"],
         ["driver_boarding_confirmed_at_iso", "TEXT"],
         ["terminated_early_reason", "TEXT"],
@@ -372,6 +663,11 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
           this.db.exec(`ALTER TABLE booking_live_tracking ADD COLUMN ${colName} ${colType};`);
         }
       }
+      this.db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_tracking_share_token
+          ON booking_live_tracking (share_token_hash)
+          WHERE share_token_hash IS NOT NULL;
+      `);
     });
   }
 
@@ -1172,7 +1468,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
       this.db
         .prepare(
           `UPDATE booking_live_tracking
-           SET live_status = 'COMPLETED', updated_at_iso = ?
+           SET live_status = 'COMPLETED', passenger_contact_enc = NULL, updated_at_iso = ?
            WHERE driver_id = ? AND booking_id = ?`,
         )
         .run(now, driverId, bookingId);
@@ -1194,6 +1490,15 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
     driverLat?: number;
     driverLng?: number;
     driverSpeedKmh?: number;
+    driverHeadingDeg?: number;
+    arrivedPickupAtIso?: string;
+    boardingPinHash?: string;
+    boardingPinEnc?: string;
+    boardingPinVerifiedAtIso?: string;
+    shareTokenHash?: string;
+    shareTokenEnc?: string;
+    passengerNotes?: string;
+    passengerContactEnc?: string;
     updatedAtIso?: string;
   }): BookingLiveTrackingRecord {
     const now = normalizeIso(input.updatedAtIso ?? new Date().toISOString());
@@ -1203,6 +1508,8 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         .get(input.bookingId, input.driverId) as unknown as TrackingRow | undefined;
 
       const driverBoardingAt = input.liveStatus === "IN_PROGRESS" ? now : null;
+      const arrivedAt =
+        input.arrivedPickupAtIso ?? (input.liveStatus === "ARRIVED_PICKUP" ? now : null);
       if (!existing) {
         this.db
           .prepare(
@@ -1210,9 +1517,11 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
               booking_id, driver_id, live_status,
               pickup_lat, pickup_lng, pickup_label,
               dropoff_lat, dropoff_lng, dropoff_label,
-              driver_lat, driver_lng, driver_speed_kmh,
+              driver_lat, driver_lng, driver_speed_kmh, driver_heading_deg,
+              arrived_pickup_at_iso, boarding_pin_hash, boarding_pin_enc, boarding_pin_verified_at_iso,
+              share_token_hash, share_token_enc, passenger_notes, passenger_contact_enc,
               driver_boarding_confirmed_at_iso, updated_at_iso
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             input.bookingId,
@@ -1227,6 +1536,15 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
             input.driverLat ?? null,
             input.driverLng ?? null,
             input.driverSpeedKmh ?? null,
+            input.driverHeadingDeg ?? null,
+            arrivedAt,
+            input.boardingPinHash ?? null,
+            input.boardingPinEnc ?? null,
+            input.boardingPinVerifiedAtIso ?? null,
+            input.shareTokenHash ?? null,
+            input.shareTokenEnc ?? null,
+            input.passengerNotes ?? null,
+            input.passengerContactEnc ?? null,
             driverBoardingAt,
             now,
           );
@@ -1244,6 +1562,15 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
                  driver_lat = COALESCE(?, driver_lat),
                  driver_lng = COALESCE(?, driver_lng),
                  driver_speed_kmh = COALESCE(?, driver_speed_kmh),
+                 driver_heading_deg = COALESCE(?, driver_heading_deg),
+                 arrived_pickup_at_iso = COALESCE(arrived_pickup_at_iso, ?),
+                 boarding_pin_hash = COALESCE(boarding_pin_hash, ?),
+                 boarding_pin_enc = COALESCE(boarding_pin_enc, ?),
+                 boarding_pin_verified_at_iso = COALESCE(boarding_pin_verified_at_iso, ?),
+                 share_token_hash = COALESCE(share_token_hash, ?),
+                 share_token_enc = COALESCE(share_token_enc, ?),
+                 passenger_notes = COALESCE(?, passenger_notes),
+                 passenger_contact_enc = COALESCE(?, passenger_contact_enc),
                  driver_boarding_confirmed_at_iso = COALESCE(driver_boarding_confirmed_at_iso, ?),
                  updated_at_iso = ?
              WHERE booking_id = ? AND driver_id = ?`,
@@ -1259,6 +1586,15 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
             input.driverLat ?? null,
             input.driverLng ?? null,
             input.driverSpeedKmh ?? null,
+            input.driverHeadingDeg ?? null,
+            arrivedAt,
+            input.boardingPinHash ?? null,
+            input.boardingPinEnc ?? null,
+            input.boardingPinVerifiedAtIso ?? null,
+            input.shareTokenHash ?? null,
+            input.shareTokenEnc ?? null,
+            input.passengerNotes ?? null,
+            input.passengerContactEnc ?? null,
             driverBoardingAt,
             now,
             input.bookingId,
@@ -1526,7 +1862,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
       this.db
         .prepare(
           `UPDATE booking_live_tracking
-           SET live_status = 'CANCELLED', updated_at_iso = ?
+           SET live_status = 'CANCELLED', passenger_contact_enc = NULL, updated_at_iso = ?
            WHERE driver_id = ? AND booking_id = ?`,
         )
         .run(now, input.driverId, input.bookingId);
@@ -1601,6 +1937,514 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         .prepare(`DELETE FROM booking_live_tracking WHERE driver_id = ?`)
         .run(driverId);
       return Number(res.changes ?? 0);
+    });
+  }
+
+  listPassengerSettlements(passengerId: string, limit = 100): BookingSettlementRecord[] {
+    const clamped = Math.max(1, Math.min(500, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM booking_settlements
+         WHERE passenger_id = ?
+         ORDER BY booked_at_iso DESC
+         LIMIT ?`,
+      )
+      .all(passengerId, clamped) as unknown as SettlementRow[];
+    return rows.map(rowToSettlement);
+  }
+
+  countPassengerBookings(passengerId: string): PassengerBookingCountSummary {
+    const row = this.db
+      .prepare(
+        `SELECT
+           COUNT(*) AS total_bookings,
+           SUM(CASE WHEN ride_status = 'COMPLETED' THEN 1 ELSE 0 END) AS completed_rides,
+           SUM(CASE WHEN ride_status = 'CANCELLED' THEN 1 ELSE 0 END) AS cancelled_rides,
+           SUM(CASE WHEN ride_status = 'CONFIRMED' THEN 1 ELSE 0 END) AS active_bookings
+         FROM booking_settlements
+         WHERE passenger_id = ?`,
+      )
+      .get(passengerId) as
+      | {
+          total_bookings: number | null;
+          completed_rides: number | null;
+          cancelled_rides: number | null;
+          active_bookings: number | null;
+        }
+      | undefined;
+    return {
+      totalBookings: Number(row?.total_bookings ?? 0),
+      completedRides: Number(row?.completed_rides ?? 0),
+      cancelledRides: Number(row?.cancelled_rides ?? 0),
+      activeBookings: Number(row?.active_bookings ?? 0),
+    };
+  }
+
+  hasActiveInProgressRideForPassenger(passengerId: string): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT 1 AS hit
+         FROM booking_settlements s
+         JOIN booking_live_tracking t
+           ON t.booking_id = s.booking_id AND t.driver_id = s.driver_id
+         WHERE s.passenger_id = ?
+           AND s.ride_status = 'CONFIRMED'
+           AND t.live_status = 'IN_PROGRESS'
+         LIMIT 1`,
+      )
+      .get(passengerId);
+    return Boolean(row);
+  }
+
+  recordSosAlert(input: {
+    driverId: string;
+    bookingId: string;
+    triggeredBy: "passenger" | "driver";
+    lat?: number;
+    lng?: number;
+    nowIso?: string;
+  }): BookingLiveTrackingRecord | null {
+    const now = normalizeIso(input.nowIso ?? new Date().toISOString());
+    return this.withImmediateTx(() => {
+      const existing = this.db
+        .prepare(`SELECT * FROM booking_live_tracking WHERE driver_id = ? AND booking_id = ?`)
+        .get(input.driverId, input.bookingId) as unknown as TrackingRow | undefined;
+      if (!existing) return null;
+      const lat = Number.isFinite(input.lat) ? input.lat! : existing.driver_lat;
+      const lng = Number.isFinite(input.lng) ? input.lng! : existing.driver_lng;
+      this.db
+        .prepare(
+          `UPDATE booking_live_tracking
+           SET sos_triggered_at_iso = COALESCE(sos_triggered_at_iso, ?),
+               sos_triggered_by = COALESCE(sos_triggered_by, ?),
+               sos_lat = COALESCE(?, sos_lat),
+               sos_lng = COALESCE(?, sos_lng),
+               updated_at_iso = ?
+           WHERE driver_id = ? AND booking_id = ?`,
+        )
+        .run(now, input.triggeredBy, lat ?? null, lng ?? null, now, input.driverId, input.bookingId);
+      const saved = this.db
+        .prepare(`SELECT * FROM booking_live_tracking WHERE driver_id = ? AND booking_id = ?`)
+        .get(input.driverId, input.bookingId) as unknown as TrackingRow | undefined;
+      return saved ? rowToTracking(saved) : null;
+    });
+  }
+
+  findBookingTrackingByShareTokenHash(
+    shareTokenHash: string,
+  ): BookingLiveTrackingRecord | undefined {
+    const clean = shareTokenHash.trim();
+    if (!clean) return undefined;
+    const row = this.db
+      .prepare(`SELECT * FROM booking_live_tracking WHERE share_token_hash = ? LIMIT 1`)
+      .get(clean) as unknown as TrackingRow | undefined;
+    return row ? rowToTracking(row) : undefined;
+  }
+
+  listActiveConfirmedOrRunningBookings(): Array<{
+    slot: ScheduledSlot;
+    settlement?: BookingSettlementRecord;
+    tracking?: BookingLiveTrackingRecord;
+  }> {
+    const slots = this.db
+      .prepare(
+        `SELECT slot_id, driver_id, passenger_id, quote_id, request_id, status,
+                start_at_iso, end_at_iso, fare_cents, hold_expires_at_iso,
+                idempotency_key, booking_id
+         FROM schedule_slots
+         WHERE status = 'CONFIRMED' AND booking_id IS NOT NULL AND passenger_id NOT LIKE 'manual:%'
+         ORDER BY start_at_iso ASC
+         LIMIT 500`,
+      )
+      .all() as unknown as SlotRow[];
+
+    return slots.map((s) => {
+      const slot = rowToSlot(s);
+      const settlement = slot.bookingId
+        ? this.getBookingSettlement(slot.driverId, slot.bookingId)
+        : undefined;
+      const tracking = slot.bookingId
+        ? this.getBookingTracking(slot.driverId, slot.bookingId)
+        : undefined;
+      return { slot, settlement, tracking };
+    });
+  }
+
+  appendRouteBreadcrumb(input: {
+    bookingId: string;
+    driverId: string;
+    passengerId?: string;
+    lat: number;
+    lng: number;
+    speedKmh?: number;
+    headingDeg?: number;
+    recordedAtIso?: string;
+  }): BookingRouteBreadcrumbRecord | null {
+    if (!Number.isFinite(input.lat) || !Number.isFinite(input.lng)) return null;
+    const now = normalizeIso(input.recordedAtIso ?? new Date().toISOString());
+    return this.withImmediateTx(() => {
+      const last = this.db
+        .prepare(
+          `SELECT * FROM booking_route_breadcrumbs
+           WHERE driver_id = ? AND booking_id = ?
+           ORDER BY id DESC LIMIT 1`,
+        )
+        .get(input.driverId, input.bookingId) as BreadcrumbRow | undefined;
+
+      if (last) {
+        const dtMs = Date.parse(now) - Date.parse(last.recorded_at_iso);
+        const distM = haversineMeters(last.lat, last.lng, input.lat, input.lng);
+        if (dtMs < 15_000 && distM < 40) {
+          return null;
+        }
+      }
+
+      const countRow = this.db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM booking_route_breadcrumbs
+           WHERE driver_id = ? AND booking_id = ?`,
+        )
+        .get(input.driverId, input.bookingId) as { cnt: number };
+      if (Number(countRow?.cnt ?? 0) >= 300) {
+        return null;
+      }
+
+      const res = this.db
+        .prepare(
+          `INSERT INTO booking_route_breadcrumbs (
+            booking_id, driver_id, passenger_id, lat, lng, speed_kmh, heading_deg, recorded_at_iso
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          input.bookingId,
+          input.driverId,
+          input.passengerId ?? null,
+          input.lat,
+          input.lng,
+          Number.isFinite(input.speedKmh) ? input.speedKmh! : null,
+          Number.isFinite(input.headingDeg) ? input.headingDeg! : null,
+          now,
+        );
+
+      const inserted = this.db
+        .prepare(`SELECT * FROM booking_route_breadcrumbs WHERE id = ?`)
+        .get(Number(res.lastInsertRowid)) as BreadcrumbRow | undefined;
+      return inserted ? rowToBreadcrumb(inserted) : null;
+    });
+  }
+
+  listRouteBreadcrumbs(
+    driverId: string,
+    bookingId: string,
+    limit = 100,
+  ): BookingRouteBreadcrumbRecord[] {
+    const clamped = Math.max(1, Math.min(300, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM (
+           SELECT * FROM booking_route_breadcrumbs
+           WHERE driver_id = ? AND booking_id = ?
+           ORDER BY id DESC
+           LIMIT ?
+         ) ORDER BY id ASC`,
+      )
+      .all(driverId, bookingId, clamped) as unknown as BreadcrumbRow[];
+    return rows.map(rowToBreadcrumb);
+  }
+
+  purgeRouteBreadcrumbsByDriver(driverId: string): number {
+    return this.withImmediateTx(() => {
+      const res = this.db
+        .prepare(`DELETE FROM booking_route_breadcrumbs WHERE driver_id = ?`)
+        .run(driverId);
+      return Number(res.changes ?? 0);
+    });
+  }
+
+  purgeRouteBreadcrumbsByPassenger(passengerId: string): number {
+    return this.withImmediateTx(() => {
+      const res = this.db
+        .prepare(`DELETE FROM booking_route_breadcrumbs WHERE passenger_id = ?`)
+        .run(passengerId);
+      return Number(res.changes ?? 0);
+    });
+  }
+
+  createSafetyRecording(input: {
+    recordingId: string;
+    bookingId: string;
+    driverId: string;
+    passengerId: string;
+    recordedByRole: SafetyRecordingRole;
+    mediaKind: SafetyRecordingMediaKind;
+    mimeType: string;
+    storageMode: SafetyRecordingStorageMode;
+    status?: SafetyRecordingStatus;
+    startedAtIso?: string;
+    expiresAtIso?: string;
+  }): BookingSafetyRecordingRecord {
+    const now = normalizeIso(input.startedAtIso ?? new Date().toISOString());
+    const status: SafetyRecordingStatus = input.status ?? "RECORDING";
+    return this.withImmediateTx(() => {
+      this.db
+        .prepare(
+          `INSERT INTO booking_safety_recordings (
+            recording_id, booking_id, driver_id, passenger_id,
+            recorded_by_role, media_kind, mime_type, storage_mode, status,
+            duration_sec, byte_size, chunk_count,
+            manifest_sha256, vault_file_id, drive_file_id, drive_web_url,
+            legal_hold, started_at_iso, ended_at_iso, expires_at_iso, purged_at_iso,
+            created_at_iso, updated_at_iso
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, NULL, NULL, NULL, NULL, 0, ?, NULL, ?, NULL, ?, ?)`,
+        )
+        .run(
+          input.recordingId,
+          input.bookingId,
+          input.driverId,
+          input.passengerId,
+          input.recordedByRole,
+          input.mediaKind,
+          input.mimeType.slice(0, 80),
+          input.storageMode,
+          status,
+          now,
+          input.expiresAtIso ? normalizeIso(input.expiresAtIso) : null,
+          now,
+          now,
+        );
+      const saved = this.db
+        .prepare(`SELECT * FROM booking_safety_recordings WHERE recording_id = ?`)
+        .get(input.recordingId) as unknown as SafetyRecordingRow;
+      return rowToSafetyRecording(saved);
+    });
+  }
+
+  updateSafetyRecording(input: {
+    recordingId: string;
+    status?: SafetyRecordingStatus;
+    storageMode?: SafetyRecordingStorageMode;
+    durationSec?: number;
+    byteSize?: number;
+    chunkCount?: number;
+    manifestSha256?: string;
+    vaultFileId?: string | null;
+    driveFileId?: string | null;
+    driveWebUrl?: string | null;
+    legalHold?: boolean;
+    endedAtIso?: string;
+    expiresAtIso?: string;
+    purgedAtIso?: string;
+    nowIso?: string;
+  }): BookingSafetyRecordingRecord | null {
+    const now = normalizeIso(input.nowIso ?? new Date().toISOString());
+    return this.withImmediateTx(() => {
+      const existing = this.db
+        .prepare(`SELECT * FROM booking_safety_recordings WHERE recording_id = ?`)
+        .get(input.recordingId) as unknown as SafetyRecordingRow | undefined;
+      if (!existing) return null;
+
+      const nextVaultId =
+        input.vaultFileId === undefined ? existing.vault_file_id : input.vaultFileId;
+      const nextDriveId =
+        input.driveFileId === undefined ? existing.drive_file_id : input.driveFileId;
+      const nextDriveUrl =
+        input.driveWebUrl === undefined ? existing.drive_web_url : input.driveWebUrl;
+      const nextLegalHold =
+        input.legalHold === undefined ? existing.legal_hold : input.legalHold ? 1 : 0;
+
+      this.db
+        .prepare(
+          `UPDATE booking_safety_recordings
+           SET status = ?,
+               storage_mode = ?,
+               duration_sec = ?,
+               byte_size = ?,
+               chunk_count = ?,
+               manifest_sha256 = ?,
+               vault_file_id = ?,
+               drive_file_id = ?,
+               drive_web_url = ?,
+               legal_hold = ?,
+               ended_at_iso = ?,
+               expires_at_iso = ?,
+               purged_at_iso = ?,
+               updated_at_iso = ?
+           WHERE recording_id = ?`,
+        )
+        .run(
+          input.status ?? existing.status,
+          input.storageMode ?? existing.storage_mode,
+          input.durationSec ?? existing.duration_sec,
+          input.byteSize ?? existing.byte_size,
+          input.chunkCount ?? existing.chunk_count,
+          input.manifestSha256 ?? existing.manifest_sha256,
+          nextVaultId,
+          nextDriveId,
+          nextDriveUrl,
+          nextLegalHold,
+          input.endedAtIso ? normalizeIso(input.endedAtIso) : existing.ended_at_iso,
+          input.expiresAtIso ? normalizeIso(input.expiresAtIso) : existing.expires_at_iso,
+          input.purgedAtIso ? normalizeIso(input.purgedAtIso) : existing.purged_at_iso,
+          now,
+          input.recordingId,
+        );
+      const saved = this.db
+        .prepare(`SELECT * FROM booking_safety_recordings WHERE recording_id = ?`)
+        .get(input.recordingId) as unknown as SafetyRecordingRow;
+      return rowToSafetyRecording(saved);
+    });
+  }
+
+  getSafetyRecording(recordingId: string): BookingSafetyRecordingRecord | undefined {
+    const row = this.db
+      .prepare(`SELECT * FROM booking_safety_recordings WHERE recording_id = ?`)
+      .get(recordingId) as unknown as SafetyRecordingRow | undefined;
+    return row ? rowToSafetyRecording(row) : undefined;
+  }
+
+  listSafetyRecordingsForBooking(
+    driverId: string,
+    bookingId: string,
+  ): BookingSafetyRecordingRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM booking_safety_recordings
+         WHERE driver_id = ? AND booking_id = ?
+         ORDER BY started_at_iso DESC`,
+      )
+      .all(driverId, bookingId) as unknown as SafetyRecordingRow[];
+    return rows.map(rowToSafetyRecording);
+  }
+
+  listSafetyRecordingsByPassenger(
+    passengerId: string,
+    limit = 100,
+  ): BookingSafetyRecordingRecord[] {
+    const clamped = Math.max(1, Math.min(500, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM booking_safety_recordings
+         WHERE passenger_id = ? AND recorded_by_role = 'passenger'
+         ORDER BY started_at_iso DESC
+         LIMIT ?`,
+      )
+      .all(passengerId, clamped) as unknown as SafetyRecordingRow[];
+    return rows.map(rowToSafetyRecording);
+  }
+
+  listSafetyRecordingsByDriver(
+    driverId: string,
+    limit = 100,
+  ): BookingSafetyRecordingRecord[] {
+    const clamped = Math.max(1, Math.min(500, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM booking_safety_recordings
+         WHERE driver_id = ? AND recorded_by_role = 'driver'
+         ORDER BY started_at_iso DESC
+         LIMIT ?`,
+      )
+      .all(driverId, clamped) as unknown as SafetyRecordingRow[];
+    return rows.map(rowToSafetyRecording);
+  }
+
+  setLegalHoldOnBookingRecordings(
+    driverId: string,
+    bookingId: string,
+    nowIso: string = new Date().toISOString(),
+  ): number {
+    const now = normalizeIso(nowIso);
+    return this.withImmediateTx(() => {
+      const res = this.db
+        .prepare(
+          `UPDATE booking_safety_recordings
+           SET legal_hold = 1, updated_at_iso = ?
+           WHERE driver_id = ? AND booking_id = ? AND status != 'PURGED'`,
+        )
+        .run(now, driverId, bookingId);
+      return Number(res.changes ?? 0);
+    });
+  }
+
+  listLegalHoldVaultFileIds(): Set<string> {
+    const rows = this.db
+      .prepare(
+        `SELECT vault_file_id FROM booking_safety_recordings
+         WHERE legal_hold = 1 AND vault_file_id IS NOT NULL`,
+      )
+      .all() as Array<{ vault_file_id: string }>;
+    return new Set(rows.map((r) => r.vault_file_id));
+  }
+
+  reconcilePurgedSafetyVaultFiles(
+    vaultFileIds: string[],
+    nowIso: string = new Date().toISOString(),
+  ): number {
+    if (vaultFileIds.length === 0) return 0;
+    const now = normalizeIso(nowIso);
+    return this.withImmediateTx(() => {
+      let count = 0;
+      const stmt = this.db.prepare(
+        `UPDATE booking_safety_recordings
+         SET status = CASE WHEN drive_file_id IS NOT NULL THEN 'UPLOADED_DRIVE' ELSE 'PURGED' END,
+             vault_file_id = NULL,
+             purged_at_iso = CASE WHEN drive_file_id IS NOT NULL THEN purged_at_iso ELSE ? END,
+             updated_at_iso = ?
+         WHERE vault_file_id = ? AND legal_hold = 0`,
+      );
+      for (const fileId of vaultFileIds) {
+        const res = stmt.run(now, now, fileId);
+        count += Number(res.changes ?? 0);
+      }
+      return count;
+    });
+  }
+
+  purgeSafetyRecordingsByPassenger(passengerId: string): {
+    deletedRows: number;
+    vaultFileIds: string[];
+  } {
+    return this.withImmediateTx(() => {
+      const rows = this.db
+        .prepare(
+          `SELECT vault_file_id FROM booking_safety_recordings
+           WHERE passenger_id = ? AND recorded_by_role = 'passenger' AND legal_hold = 0 AND vault_file_id IS NOT NULL`,
+        )
+        .all(passengerId) as Array<{ vault_file_id: string }>;
+      const res = this.db
+        .prepare(
+          `DELETE FROM booking_safety_recordings
+           WHERE passenger_id = ? AND recorded_by_role = 'passenger' AND legal_hold = 0`,
+        )
+        .run(passengerId);
+      return {
+        deletedRows: Number(res.changes ?? 0),
+        vaultFileIds: rows.map((r) => r.vault_file_id),
+      };
+    });
+  }
+
+  purgeSafetyRecordingsByDriver(driverId: string): {
+    deletedRows: number;
+    vaultFileIds: string[];
+  } {
+    return this.withImmediateTx(() => {
+      const rows = this.db
+        .prepare(
+          `SELECT vault_file_id FROM booking_safety_recordings
+           WHERE driver_id = ? AND recorded_by_role = 'driver' AND legal_hold = 0 AND vault_file_id IS NOT NULL`,
+        )
+        .all(driverId) as Array<{ vault_file_id: string }>;
+      const res = this.db
+        .prepare(
+          `DELETE FROM booking_safety_recordings
+           WHERE driver_id = ? AND recorded_by_role = 'driver' AND legal_hold = 0`,
+        )
+        .run(driverId);
+      return {
+        deletedRows: Number(res.changes ?? 0),
+        vaultFileIds: rows.map((r) => r.vault_file_id),
+      };
     });
   }
 
