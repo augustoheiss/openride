@@ -460,15 +460,57 @@ describe("Waves 20–22 — Mandatory Passenger Auth (Google+Email), Ride Lifecy
       ).status,
     ).toBe(200);
 
-    // Driver submits anonymous recommendation on Google passenger -> Reviewer approves -> visible to BOTH passenger & driver!
+    // Both parties submit anonymous recommendations -> MUST remain hidden (including in LGPD export!) until admin approves!
     const recRes = await fetch(`${gw.url}/api/me/bookings/${bookingId}/recommendation`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Cookie: drvCookie },
       body: JSON.stringify({ rating: 5, comment: "Passageira pontual, educada e super tranquila." }),
     });
     expect(recRes.status).toBe(201);
-    const recId = (await jsonOf(recRes)).recommendationId as string;
+    const recJson = await jsonOf(recRes);
+    expect(recJson.status).toBe("PENDING");
+    const recId = recJson.recommendationId as string;
 
+    const paxRecRes = await fetch(
+      `${gw.url}/api/public/bookings/${encodeURIComponent(drvId)}/${encodeURIComponent(bookingId)}/recommendation`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: googlePaxCookie },
+        body: JSON.stringify({ rating: 5, comment: "Motorista excelente, carro limpo e pontual." }),
+      },
+    );
+    expect(paxRecRes.status).toBe(201);
+    const paxRecJson = await jsonOf(paxRecRes);
+    expect(paxRecJson.status).toBe("PENDING");
+    const paxRecId = paxRecJson.recommendationId as string;
+
+    // Before admin approval: ZERO published recommendations on BOTH passenger and driver, AND zero leak in LGPD export!
+    const meBeforeApproval = await jsonOf(
+      await fetch(`${gw.url}/api/passenger/auth/me`, { headers: { Cookie: googlePaxCookie } }),
+    );
+    expect(meBeforeApproval.anonymousRecommendations).toHaveLength(0);
+    const drvRecsBeforeApproval = await jsonOf(
+      await fetch(`${gw.url}/api/public/drivers/${encodeURIComponent(drvId)}/recommendations`),
+    );
+    expect(drvRecsBeforeApproval.recommendations).toHaveLength(0);
+    const paxExportBefore = await jsonOf(
+      await fetch(`${gw.url}/api/passenger/privacy/export`, { headers: { Cookie: googlePaxCookie } }),
+    );
+    expect(
+      paxExportBefore.recommendations.some(
+        (r: { comment?: string }) => r.comment?.includes("Passageira pontual"),
+      ),
+    ).toBe(false);
+    const drvExportBefore = await jsonOf(
+      await fetch(`${gw.url}/api/me/privacy/export`, { headers: { Cookie: drvCookie } }),
+    );
+    expect(
+      drvExportBefore.recommendations.some(
+        (r: { comment?: string }) => r.comment?.includes("Motorista excelente"),
+      ),
+    ).toBe(false);
+
+    // Admin reviews & approves both recommendations
     const revLogin = await fetch(`${gw.url}/api/admin/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -476,14 +518,26 @@ describe("Waves 20–22 — Mandatory Passenger Auth (Google+Email), Ride Lifecy
     });
     expect(revLogin.status).toBe(200);
     const revCookie = extractCookie(revLogin, "openride_reviewer_session")!;
-    const modRes = await fetch(`${gw.url}/api/admin/recommendations/${recId}/decision`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Cookie: revCookie },
-      body: JSON.stringify({ decision: "APPROVED" }),
-    });
-    expect(modRes.status).toBe(200);
+    expect(
+      (
+        await fetch(`${gw.url}/api/admin/recommendations/${recId}/decision`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: revCookie },
+          body: JSON.stringify({ decision: "APPROVED" }),
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await fetch(`${gw.url}/api/admin/recommendations/${paxRecId}/decision`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: revCookie },
+          body: JSON.stringify({ decision: "APPROVED" }),
+        })
+      ).status,
+    ).toBe(200);
 
-    // Verify passenger's /api/passenger/auth/me now shows completed ride + anonymous recommendation!
+    // After approval: visible strictly anonymously on BOTH passenger & driver (and anonymized in LGPD exports too!)
     const meAfter = await jsonOf(
       await fetch(`${gw.url}/api/passenger/auth/me`, { headers: { Cookie: googlePaxCookie } }),
     );
@@ -493,6 +547,27 @@ describe("Waves 20–22 — Mandatory Passenger Auth (Google+Email), Ride Lifecy
     expect(meAfter.anonymousRecommendations.length).toBe(1);
     expect(meAfter.anonymousRecommendations[0].authorLabel).toContain("Motorista anônimo");
     expect(meAfter.anonymousRecommendations[0].comment).toContain("Passageira pontual");
+    expect(meAfter.anonymousRecommendations[0].driverId).toBeUndefined();
+    expect(meAfter.anonymousRecommendations[0].bookingId).toBeUndefined();
+
+    const drvRecsAfter = await jsonOf(
+      await fetch(`${gw.url}/api/public/drivers/${encodeURIComponent(drvId)}/recommendations`),
+    );
+    expect(drvRecsAfter.recommendations).toHaveLength(1);
+    expect(drvRecsAfter.recommendations[0].authorLabel).toContain("Passageiro anônimo");
+    expect(drvRecsAfter.recommendations[0].comment).toContain("Motorista excelente");
+    expect(drvRecsAfter.recommendations[0].passengerHash).toBeUndefined();
+    expect(drvRecsAfter.recommendations[0].bookingId).toBeUndefined();
+
+    const paxExportAfter = await jsonOf(
+      await fetch(`${gw.url}/api/passenger/privacy/export`, { headers: { Cookie: googlePaxCookie } }),
+    );
+    const receivedByPax = paxExportAfter.recommendations.find(
+      (r: { direction?: string }) => r.direction === "received_approved_anonymous",
+    );
+    expect(receivedByPax).toBeTruthy();
+    expect(receivedByPax.bookingId).toBeUndefined();
+    expect(receivedByPax.driverId).toBeUndefined();
   });
 
   it("Wave 21: enforces strict ride lifecycle, PIN validation, hides baseLocation in CONFIRMED (SEC-P0-3), tracks breadcrumbs/ETA/reminders/stale-GPS, read-only /track/:token & SOS", async () => {
