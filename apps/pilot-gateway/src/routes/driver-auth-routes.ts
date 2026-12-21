@@ -1379,13 +1379,69 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
         });
       }
       const currentPassword = String(req.body?.currentPassword ?? "");
-      if (!auth.verifyDriverPassword(session.driverId, currentPassword)) {
+      if (
+        !currentPassword ||
+        currentPassword.length > 128 ||
+        !auth.verifyDriverPassword(session.driverId, currentPassword)
+      ) {
         loginRateLimiter.recordFailure(rateKey);
         return res.status(403).json({ error: "Senha atual incorreta." });
+      }
+      const nowMs = nowFn().getTime();
+      const twoFa = auth.getTwoFactorStatus(session.driverId, nowMs);
+      if (twoFa.enabled && twoFa.method === "totp") {
+        const stepUpCode = String(
+          req.body?.totpCode ?? req.body?.code ?? req.body?.recoveryCode ?? "",
+        ).trim();
+        const check = auth.verifyDriverTwoFactorStepUp(session.driverId, stepUpCode, nowMs);
+        if (!check.ok) {
+          loginRateLimiter.recordFailure(rateKey);
+          return res.status(403).json({
+            code: "TWO_FACTOR_STEP_UP_REQUIRED",
+            error: check.error,
+          });
+        }
       }
       loginRateLimiter.reset(rateKey);
       auth.disableTwoFactor(session.driverId);
       res.setHeader("Set-Cookie", buildClearTrustedDeviceCookieHeader());
+
+      if (twoFa.enabled) {
+        const nowIso = new Date(nowMs).toISOString();
+        void liveNotifications
+          .publish({
+            ownerType: "driver",
+            ownerId: session.driverId,
+            category: "security_alert",
+            title: "⚠️ 2FA desativado na sua conta",
+            body: "A autenticação em duas etapas (2FA) foi desativada. Se não foi você, altere sua senha imediatamente.",
+            url: "/meu-painel",
+            badge: "SEGURANÇA",
+            pushTag: `2fa-disabled-${session.driverId}`,
+            metadata: { disabledAtIso: nowIso, previousMethod: twoFa.method },
+          })
+          .catch(() => {});
+
+        const account = auth.getAccountPrivacyRecord(session.driverId);
+        if (account?.email && emailAlertNotifier.providerName !== "disabled") {
+          void emailAlertNotifier
+            .sendEmailAlert({
+              toEmail: account.email,
+              subject: "⚠️ [OpenRide Segurança] Autenticação em duas etapas (2FA) desativada",
+              text: [
+                `Olá, ${account.displayName}!`,
+                "",
+                `A autenticação em duas etapas (${twoFa.method === "totp" ? "App Autenticador TOTP" : "Código por E-mail"}) da sua conta de motorista OpenRide foi desativada em ${nowIso}.`,
+                "Todos os dispositivos confiáveis também foram revogados.",
+                "",
+                "Se você NÃO realizou essa ação, redefina sua senha imediatamente e reative o 2FA no seu painel.",
+              ].join("\n"),
+              priority: "critical",
+            })
+            .catch(() => {});
+        }
+      }
+
       return res.json({
         ok: true,
         status: auth.getTwoFactorStatus(session.driverId, nowFn().getTime()),

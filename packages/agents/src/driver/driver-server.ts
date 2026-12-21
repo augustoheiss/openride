@@ -86,25 +86,38 @@ export class BoundedInMemoryTaskStore implements TaskStore {
     private readonly ttlMs: number = 2 * 3_600_000,
   ) {}
 
-  private static isSensitiveRideTask(task: Task): boolean {
+  private static classifyTaskSensitivity(task: Task): {
+    hasBookingReceipt: boolean;
+    hasRideStatus: boolean;
+  } {
+    let hasBookingReceipt = false;
+    let hasRideStatus = false;
     const artifacts = Array.isArray(task.artifacts) ? task.artifacts : [];
     for (const art of artifacts) {
       const name = (art.name ?? "").toLowerCase();
-      if (name === "openride-booking-receipt" || name === "openride-ride-status") {
-        return true;
-      }
+      if (name === "openride-booking-receipt") hasBookingReceipt = true;
+      if (name === "openride-ride-status") hasRideStatus = true;
       const parts = Array.isArray(art.parts) ? art.parts : [];
       for (const p of parts) {
         const d = (p as { data?: Record<string, unknown> }).data;
-        if (
-          d &&
-          (d.kind === "openride.booking_receipt" || d.kind === "openride.ride_status_response")
-        ) {
-          return true;
-        }
+        if (d?.kind === "openride.booking_receipt") hasBookingReceipt = true;
+        if (d?.kind === "openride.ride_status_response") hasRideStatus = true;
       }
     }
-    return false;
+    return { hasBookingReceipt, hasRideStatus };
+  }
+
+  private static canPassengerReadTask(user: AuthenticatedPeerUser | undefined, task: Task): boolean {
+    if (!user?.isAuthenticated || !user.userName) return false;
+    if (user.role !== "passenger") return true;
+    const scopes = Array.isArray(user.scopes) ? user.scopes : [];
+    const hasWildcard = scopes.includes("openride:passenger:*");
+    const hasRideRead = hasWildcard || scopes.includes("openride:ride:read");
+    const hasBook = hasWildcard || scopes.includes("openride:book");
+    const { hasBookingReceipt, hasRideStatus } = BoundedInMemoryTaskStore.classifyTaskSensitivity(task);
+    if (hasRideStatus && !hasRideRead) return false;
+    if (hasBookingReceipt && !hasRideRead && !hasBook) return false;
+    return true;
   }
 
   private static hasFullRideReadScope(user?: AuthenticatedPeerUser): boolean {
@@ -130,9 +143,12 @@ export class BoundedInMemoryTaskStore implements TaskStore {
       return `${tenant}\0passenger\0${user.userName}`;
     }
     if (user.role === "passenger") {
+      const scopes = Array.isArray(user.scopes) ? user.scopes : [];
       const bucket = BoundedInMemoryTaskStore.hasFullRideReadScope(user)
         ? "passenger"
-        : "passenger_limited";
+        : scopes.includes("openride:book")
+          ? "passenger_book"
+          : "passenger_limited";
       return `${tenant}\0${bucket}\0${user.userName}`;
     }
     const roleBucket = user.role ?? "authenticated";
@@ -219,11 +235,7 @@ export class BoundedInMemoryTaskStore implements TaskStore {
     bucket.delete(taskId);
     bucket.set(taskId, entry);
     const user = context.user as AuthenticatedPeerUser | undefined;
-    if (
-      user?.role === "passenger" &&
-      !BoundedInMemoryTaskStore.hasFullRideReadScope(user) &&
-      BoundedInMemoryTaskStore.isSensitiveRideTask(entry.task)
-    ) {
+    if (user?.role === "passenger" && !BoundedInMemoryTaskStore.canPassengerReadTask(user, entry.task)) {
       return undefined;
     }
     return structuredClone(entry.task);
@@ -250,7 +262,7 @@ export class BoundedInMemoryTaskStore implements TaskStore {
 
     let filtered = allTasks;
     if (user.role === "passenger" && !BoundedInMemoryTaskStore.hasFullRideReadScope(user)) {
-      filtered = filtered.filter((t) => !BoundedInMemoryTaskStore.isSensitiveRideTask(t));
+      filtered = filtered.filter((t) => BoundedInMemoryTaskStore.canPassengerReadTask(user, t));
     }
     if (params.contextId) {
       filtered = filtered.filter((t) => t.contextId === params.contextId);

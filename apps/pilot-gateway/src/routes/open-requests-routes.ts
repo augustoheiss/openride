@@ -214,6 +214,14 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
       if (!Number.isSafeInteger(acceptedFareCents) || acceptedFareCents <= 0) {
         return res.status(400).json({ error: "Informe acceptedFareCents válido (inteiro em centavos)." });
       }
+      // Wave-29 anti-self-farming: block driver accepting their own passenger account's ride request
+      const reqPassengerId = openRideBoard.getRequestPassengerId(requestId);
+      if (reqPassengerId && auth.isSameIdentityAsDriver(srv.driverId, reqPassengerId)) {
+        return res.status(403).json({
+          code: "SELF_BOOKING_FORBIDDEN",
+          error: "Não é permitido aceitar o seu próprio pedido de corrida.",
+        });
+      }
 
       const nowIso = nowFn().toISOString();
       const driverRoles =
@@ -666,6 +674,13 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
         let targetDriverId = rawTarget
           ? (auth.resolveDriverIdBySlugOrId(rawTarget) ?? rawTarget)
           : undefined;
+        // Wave-29 anti-self-farming: block sending direct/referenced request to own driver account
+        if (paxSession && targetDriverId && auth.isSameIdentityAsDriver(targetDriverId, paxSession.passengerId)) {
+          return res.status(403).json({
+            code: "SELF_BOOKING_FORBIDDEN",
+            error: "Não é permitido enviar uma solicitação de corrida para a sua própria conta de motorista.",
+          });
+        }
         let targetDriverDisplayName: string | undefined;
         let allowedDriverIds: string[] | undefined;
 
@@ -835,6 +850,16 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
     });
 
   router.post("/api/public/open-requests/:requestId/promote-open", (req, res) => {
+      const promoteRateKey = `promote:${getClientIp(req)}`;
+      const promoteRate = openRequestRateLimiter.check(promoteRateKey);
+      if (!promoteRate.allowed) {
+        res.setHeader("Retry-After", String(promoteRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas reaberturas de pedidos em sequência. Aguarde ${promoteRate.retryAfterSeconds}s.`,
+        });
+      }
+      openRequestRateLimiter.recordFailure(promoteRateKey);
+
       const requestId = String(req.params.requestId ?? "").trim();
       const token = String(req.body?.token ?? "").trim();
       const paxSession = resolveSessionPassenger(req);
@@ -851,7 +876,9 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
             ? 404
             : promoted.code === "UNAUTHORIZED"
               ? 403
-              : 409;
+              : promoted.code === "TOO_MANY_OPEN_REQUESTS"
+                ? 429
+                : 409;
         return res.status(status).json({ error: promoted.reason, code: promoted.code });
       }
       broadcastOpenRequestEvent(requestId, {
@@ -867,6 +894,16 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
     });
 
   router.post("/api/public/open-requests/:requestId/cancel", (req, res) => {
+      const cancelRateKey = `cancelreq:${getClientIp(req)}`;
+      const cancelRate = openRequestRateLimiter.check(cancelRateKey);
+      if (!cancelRate.allowed) {
+        res.setHeader("Retry-After", String(cancelRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitos cancelamentos de pedidos em sequência. Aguarde ${cancelRate.retryAfterSeconds}s.`,
+        });
+      }
+      openRequestRateLimiter.recordFailure(cancelRateKey);
+
       const requestId = String(req.params.requestId ?? "").trim();
       const token = String(req.body?.token ?? "").trim();
       const paxSession = resolveSessionPassenger(req);

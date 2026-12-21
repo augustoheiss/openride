@@ -780,8 +780,8 @@ describe("Wave 26 — Red-Team Hardening (RT-P0-1 & RT-P1-1..RT-P1-7)", () => {
     });
     expect(anonVault.status).toBe(401);
 
-    // 2. RT-P1-6: SOS on a distant future CONFIRMED booking (5 hours ahead) is blocked with 409 SOS_RIDE_NOT_ACTIVE!
-    const futureBk = await bookDirectRide(gw, drv.driverId, pax.cookie, 300);
+    // 2. RT-P1-6: SOS on a future CONFIRMED booking (2 hours ahead, > 60 min gate) is blocked with 409 SOS_RIDE_NOT_ACTIVE!
+    const futureBk = await bookDirectRide(gw, drv.driverId, pax.cookie, 120);
     const futureSos = await fetch(
       `${gw.url}/api/public/bookings/${encodeURIComponent(drv.driverId)}/${encodeURIComponent(futureBk.bookingId)}/sos`,
       {

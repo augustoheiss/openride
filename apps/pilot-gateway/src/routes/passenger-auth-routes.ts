@@ -12,9 +12,11 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
     auth,
     buildBookingTrackingSnapshot,
     carpoolStore,
+    drivers,
     emailAlertNotifier,
     emailLoginRateLimiter,
     emailResetRateLimiter,
+    executeSafeCancellation,
     forgotIpRateLimiter,
     forgotPasswordRateLimiter,
     getPublicBaseUrl,
@@ -26,6 +28,7 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
     openRideBoard,
     passengerAuthRateLimiter,
     paxLoginIpRateLimiter,
+    pushDriverAlert,
     recommendations,
     requirePassengerAuth,
     resolveSessionPassenger,
@@ -616,7 +619,7 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
       return res.json({ ok: true, tokenId, revoked: true });
     });
 
-  router.delete("/api/passenger/account", (req, res) => {
+  router.delete("/api/passenger/account", async (req, res) => {
       const pax = resolveSessionPassenger(req);
       if (!pax) {
         return res.status(401).json({ error: "Faça login como passageiro para excluir sua conta." });
@@ -624,7 +627,8 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
       if (multiplexer.sharedLedger.hasActiveInProgressRideForPassenger(pax.passengerId)) {
         return res.status(409).json({
           code: "ACTIVE_RIDE_IN_PROGRESS",
-          error: "Aguarde a conclusão da sua corrida em andamento antes de excluir sua conta.",
+          error:
+            "Aguarde o encerramento ou cancelamento da corrida ativa (a caminho, no embarque ou em andamento) antes de excluir sua conta.",
         });
       }
       const rateKey = `paxdel:${pax.passengerId}`;
@@ -662,6 +666,61 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
       const nowIso = nowFn().toISOString();
       const boardPurge = openRideBoard.purgePassengerData(pax.passengerId, nowIso);
       const directSettlements = multiplexer.sharedLedger.listPassengerSettlements(pax.passengerId, 500);
+      // Wave-29: Auto-cancel any remaining future CONFIRMED bookings and free driver slots cleanly before erasing account
+      let cancelledFutureBookings = 0;
+      for (const s of directSettlements) {
+        if (s.rideStatus !== "CONFIRMED") continue;
+        const drvSrv = drivers.get(s.driverId);
+        let didCancel = false;
+        if (drvSrv) {
+          const cancelRes = await executeSafeCancellation({
+            srv: drvSrv,
+            bookingId: s.bookingId,
+            actor: "passenger",
+            reason: "passenger_account_deleted_lgpd",
+            cancelledAtIso: nowIso,
+          });
+          didCancel = cancelRes.ok;
+        } else {
+          const began = multiplexer.sharedLedger.beginBookingCancellation({
+            driverId: s.driverId,
+            bookingId: s.bookingId,
+            actor: "passenger",
+            reason: "passenger_account_deleted_lgpd",
+            policy: {
+              freeGraceMinutesAfterBooking: 10,
+              freeCancelMinHoursBeforePickup: 2,
+              latePassengerRefundPercent: 100,
+              driverCancelRefundPercent: 100,
+            },
+            cancelledAtIso: nowIso,
+          });
+          didCancel = began.ok;
+        }
+        if (didCancel) {
+          cancelledFutureBookings += 1;
+          pushDriverAlert({
+            timestampIso: nowIso,
+            agentId: s.driverId,
+            phase: "booking_confirmed",
+            summary: `Reserva futura ${s.bookingId} cancelada automaticamente (exclusão de conta LGPD pelo passageiro). Agenda liberada.`,
+            data: { bookingId: s.bookingId, reason: "passenger_account_deleted_lgpd" },
+          });
+          void liveNotifications
+            .publish({
+              ownerType: "driver",
+              ownerId: s.driverId,
+              category: "ride_status",
+              title: "🗓️ Reserva cancelada (agenda liberada)",
+              body: `A reserva futura ${s.bookingId} foi cancelada automaticamente porque o passageiro encerrou sua conta (LGPD). O horário voltou a ficar livre.`,
+              url: "/meu-painel",
+              badge: "CANCELADA",
+              pushTag: `cancel-lgpd-${s.bookingId}`,
+              metadata: { bookingId: s.bookingId },
+            })
+            .catch(() => {});
+        }
+      }
       const uniqueBookingKeys = new Set<string>();
       let purgedPushSubs = 0;
       for (const bk of boardPurge.relatedBookings) {
@@ -708,6 +767,7 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
           erasureId,
           subjectHash,
           purgedRequests: boardPurge.purgedRequests,
+          cancelledFutureBookings,
           purgedCarpoolBookings,
           purgedChatMessages,
           purgedRecommendations,

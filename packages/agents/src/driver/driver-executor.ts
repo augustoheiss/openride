@@ -1731,8 +1731,23 @@ export class DriverAgentExecutor implements AgentExecutor {
       return;
     }
 
-    // SECURITY INVARIANT (SEC-C1): Passenger A2A cancellation MUST present valid cancelToken matching stored hash
-    if (cmd.actor === "passenger" && this.opts.requirePassengerCancelToken !== false) {
+    // SECURITY INVARIANT (SEC-C1 + Wave-29): Passenger A2A cancellation MUST either be authenticated
+    // as the owning passenger A2A agent (`Bearer orp_...` with openride:book) OR present valid cancelToken.
+    const cancelUser = ctx.context.user as
+      | { isAuthenticated?: boolean; userName?: string; role?: string; scopes?: string[] }
+      | undefined;
+    const cancelScopes = Array.isArray(cancelUser?.scopes) ? cancelUser.scopes : [];
+    const isAuthenticatedPassengerOwner =
+      Boolean(cancelUser?.isAuthenticated) &&
+      cancelUser?.role === "passenger" &&
+      cancelUser?.userName === cmd.passengerId &&
+      cancelScopes.some((s) => s === "openride:book" || s === "openride:passenger:*");
+
+    if (
+      cmd.actor === "passenger" &&
+      this.opts.requirePassengerCancelToken !== false &&
+      !isAuthenticatedPassengerOwner
+    ) {
       const settlement = this.opts.ledger.getBookingSettlement(
         this.opts.policy.driverId,
         cmd.bookingId,
