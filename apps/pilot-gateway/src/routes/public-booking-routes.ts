@@ -50,6 +50,7 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
   const router = express.Router();
   const {
     agentIdentities,
+    alertTestIpRateLimiter,
     auth,
     authorizePassengerBookingAccess,
     avatarStore,
@@ -639,6 +640,14 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
               : undefined,
         });
 
+        const requestedRole = quoteReq.serviceRole ?? "mobility.passenger.private";
+        if (!isRoleEnabled(requestedRole, enabledRoles)) {
+          return res.status(403).json({
+            code: "ROLE_DISABLED_BY_ROLLOUT",
+            error: `A modalidade '${requestedRole}' não está habilitada nesta instância no momento.`,
+          });
+        }
+
         // FUNC-01 fix: reject past dates (> 10 min ago) in real mode
         if (mode === "real") {
           const schedMs = Date.parse(quoteReq.scheduledAtIso);
@@ -886,7 +895,7 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
               );
               const existingPinPlain = decryptBookingSecret(preExistingTrk?.boardingPinEnc, kycVaultKey);
               const existingSharePlain = decryptBookingSecret(preExistingTrk?.shareTokenEnc, kycVaultKey);
-              const pin = existingPinPlain ? null : generateBoardingPin();
+              const pin = existingPinPlain ? null : generateBoardingPin(kycVaultKey, r.bookingId);
               const share = existingSharePlain ? null : generateTrackingShareToken();
               boardingPin = existingPinPlain ?? pin!.rawPin;
               const finalShareToken = existingSharePlain ?? share!.rawToken;
@@ -994,6 +1003,16 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
     });
 
   router.post("/api/public/cancel", async (req, res) => {
+      const cancelRateKey = `cancel:${getClientIp(req)}`;
+      const cancelRate = publicConfirmRateLimiter.check(cancelRateKey);
+      if (!cancelRate.allowed) {
+        res.setHeader("Retry-After", String(cancelRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas solicitações de cancelamento em sequência. Aguarde ${cancelRate.retryAfterSeconds}s.`,
+        });
+      }
+      publicConfirmRateLimiter.recordFailure(cancelRateKey);
+
       const bookingId = String(req.body?.bookingId ?? "").trim();
       const driverId = String(req.body?.driverId ?? "").trim();
       const cancelToken = String(req.body?.cancelToken ?? "").trim();
@@ -1174,11 +1193,23 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
     if (!access.authorized) {
       return res.status(403).json({ error: "Token da reserva ou sessão de passageiro inválida." });
     }
+    const sosRateKey = `sos:pax:${getClientIp(req)}:${bookingId}`;
+    const sosRate = alertTestIpRateLimiter.check(sosRateKey);
+    if (!sosRate.allowed) {
+      res.setHeader("Retry-After", String(sosRate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitos alertas SOS em sequência. Aguarde ${sosRate.retryAfterSeconds}s.`,
+      });
+    }
+    alertTestIpRateLimiter.recordFailure(sosRateKey);
+
     const srv = drivers.get(driverId);
     if (!srv) return res.status(404).json({ error: "Motorista não encontrado." });
     const lat = Number.isFinite(Number(req.body?.lat)) ? Number(req.body.lat) : undefined;
     const lng = Number.isFinite(Number(req.body?.lng)) ? Number(req.body.lng) : undefined;
     const nowIso = nowFn().toISOString();
+    const existingBefore = srv.ledger.getBookingTracking(driverId, bookingId);
+    const isFirstSos = !existingBefore?.sosTriggeredAtIso;
     const updated = srv.ledger.recordSosAlert?.({
       driverId,
       bookingId,
@@ -1196,34 +1227,36 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
       nowIso,
     );
     pushBookingTrackingUpdate(driverId, bookingId);
-    pushDriverAlert({
-      timestampIso: nowIso,
-      agentId: driverId,
-      phase: "booking_confirmed",
-      summary: `🚨 ALERTA SOS acionado pelo passageiro na corrida ${bookingId}!`,
-      data: { eventType: "safety_sos", bookingId, triggeredBy: "passenger", lat, lng },
-    });
-    await liveNotifications.publish({
-      ownerType: "driver",
-      ownerId: driverId,
-      category: "safety_sos",
-      title: "🚨 ALERTA SOS — Emergência na Corrida",
-      body: `O passageiro acionou o botão SOS na corrida ${bookingId}. Pare em local seguro imediatamente.`,
-      url: "/meu-painel",
-      badge: "SOS",
-      nudge: true,
-      pushTag: `sos-${bookingId}`,
-      metadata: { bookingId, triggeredBy: "passenger", lat, lng },
-    });
-    if (reviewerAlertEmail && emailAlertNotifier.providerName !== "disabled") {
-      void emailAlertNotifier
-        .sendEmailAlert({
-          toEmail: reviewerAlertEmail,
-          subject: `🚨 [OpenRide SOS] Emergência acionada na corrida ${bookingId}`,
-          text: `Alerta SOS acionado pelo PASSAGEIRO.\nCorrida: ${bookingId}\nMotorista: ${driverId}\nHorário: ${nowIso}\nCoordenadas: ${lat ?? "N/D"}, ${lng ?? "N/D"}\nGravações em retenção legal: ${lockedRecordings}`,
-          priority: "critical",
-        })
-        .catch(() => {});
+    if (isFirstSos) {
+      pushDriverAlert({
+        timestampIso: nowIso,
+        agentId: driverId,
+        phase: "booking_confirmed",
+        summary: `🚨 ALERTA SOS acionado pelo passageiro na corrida ${bookingId}!`,
+        data: { eventType: "safety_sos", bookingId, triggeredBy: "passenger", lat, lng },
+      });
+      await liveNotifications.publish({
+        ownerType: "driver",
+        ownerId: driverId,
+        category: "safety_sos",
+        title: "🚨 ALERTA SOS — Emergência na Corrida",
+        body: `O passageiro acionou o botão SOS na corrida ${bookingId}. Pare em local seguro imediatamente.`,
+        url: "/meu-painel",
+        badge: "SOS",
+        nudge: true,
+        pushTag: `sos-${bookingId}`,
+        metadata: { bookingId, triggeredBy: "passenger", lat, lng },
+      });
+      if (reviewerAlertEmail && emailAlertNotifier.providerName !== "disabled") {
+        void emailAlertNotifier
+          .sendEmailAlert({
+            toEmail: reviewerAlertEmail,
+            subject: `🚨 [OpenRide SOS] Emergência acionada na corrida ${bookingId}`,
+            text: `Alerta SOS acionado pelo PASSAGEIRO.\nCorrida: ${bookingId}\nMotorista: ${driverId}\nHorário: ${nowIso}\nCoordenadas: ${lat ?? "N/D"}, ${lng ?? "N/D"}\nGravações em retenção legal: ${lockedRecordings}`,
+            priority: "critical",
+          })
+          .catch(() => {});
+      }
     }
     return res.status(201).json({
       ok: true,
@@ -1243,6 +1276,15 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
       if (!access.authorized) {
         return res.status(403).json({ error: "Token da reserva ou sessão de passageiro inválida." });
       }
+      const boardRateKey = `board:${getClientIp(req)}:${bookingId}`;
+      const boardRate = publicConfirmRateLimiter.check(boardRateKey);
+      if (!boardRate.allowed) {
+        res.setHeader("Retry-After", String(boardRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas confirmações de embarque em sequência. Aguarde ${boardRate.retryAfterSeconds}s.`,
+        });
+      }
+      publicConfirmRateLimiter.recordFailure(boardRateKey);
       const srv = drivers.get(driverId);
       if (!srv) return res.status(404).json({ error: "Motorista não encontrado." });
       const nowIso = nowFn().toISOString();

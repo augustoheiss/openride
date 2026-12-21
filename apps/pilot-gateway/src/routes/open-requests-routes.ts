@@ -4,6 +4,7 @@ import {
   calculateProfitability,
   centsToBrl,
   formatCancellationPolicySummary,
+  isRoleEnabled,
   type RideBookingReceipt,
 } from "@openride/protocol";
 import crypto from "node:crypto";
@@ -37,6 +38,7 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
     dispatchOpenRideAlerts,
     driverAlertClients,
     drivers,
+    enabledRoles,
     enforceAllApprovedCnhValidity,
     findActiveRideForDriver,
     getDriverSession,
@@ -168,6 +170,15 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
   router.post("/api/me/open-requests/:requestId/accept", requireOwnDriverSession, async (req, res) => {
       await enforceAllApprovedCnhValidity();
       const session = getDriverSession(req);
+      const acceptRateKey = `openreq-accept:${session.driverId}`;
+      const acceptRate = openRequestRateLimiter.check(acceptRateKey);
+      if (!acceptRate.allowed) {
+        res.setHeader("Retry-After", String(acceptRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitas tentativas de aceite em sequência. Aguarde ${acceptRate.retryAfterSeconds}s.`,
+        });
+      }
+      openRequestRateLimiter.recordFailure(acceptRateKey);
       const srv = drivers.get(session.driverId);
       if (!srv) {
         return res.status(403).json({
@@ -319,7 +330,7 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
           referralCreditCents: 0,
         });
 
-        const boardingPin = generateBoardingPin();
+        const boardingPin = generateBoardingPin(kycVaultKey, bookingId);
         const shareToken = generateTrackingShareToken();
         shareTrackingUrlForDriver = `${getPublicBaseUrl(req)}/track/${shareToken.rawToken}`;
         const encryptedContact = claim.passengerContact
@@ -602,6 +613,13 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
         }
 
         const parsed = OpenRideCreateSchema.parse(req.body);
+        const requestedRole = parsed.serviceRole ?? "mobility.passenger.private";
+        if (!isRoleEnabled(requestedRole, enabledRoles)) {
+          return res.status(403).json({
+            code: "ROLE_DISABLED_BY_ROLLOUT",
+            error: `A modalidade '${requestedRole}' não está habilitada nesta instância no momento.`,
+          });
+        }
         if (parsed.maxPriceCents < parsed.minPriceCents) {
           return res.status(400).json({ error: "O preço máximo deve ser maior ou igual ao mínimo." });
         }

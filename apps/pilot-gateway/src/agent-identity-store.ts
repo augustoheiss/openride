@@ -506,16 +506,18 @@ export class AgentIdentityStore {
     return Number(res.changes ?? 0);
   }
 
-  listRevocations(limit = 500): RevocationEntry[] {
+  listRevocations(limit = 5000, nowIso: string = new Date().toISOString()): RevocationEntry[] {
+    const safeLimit = Math.max(1, Math.min(50_000, Math.floor(limit)));
+    // SEC-P1-4: Only serve unexpired revocations so old expired records never crowd out active revocations!
     const rows = this.db
       .prepare(
         `SELECT attestation_id, revoked_at_iso
          FROM agent_attestations
-         WHERE revoked_at_iso IS NOT NULL
+         WHERE revoked_at_iso IS NOT NULL AND expires_at_iso > ?
          ORDER BY revoked_at_iso DESC
          LIMIT ?`,
       )
-      .all(limit) as Array<{ attestation_id: string; revoked_at_iso: string }>;
+      .all(nowIso, safeLimit) as Array<{ attestation_id: string; revoked_at_iso: string }>;
     return rows.map((r) => ({
       attestationId: r.attestation_id,
       revokedAtIso: r.revoked_at_iso,

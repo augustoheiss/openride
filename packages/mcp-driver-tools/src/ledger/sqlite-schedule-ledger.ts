@@ -126,6 +126,8 @@ interface TrackingRow {
   boarding_pin_hash: string | null;
   boarding_pin_enc: string | null;
   boarding_pin_verified_at_iso: string | null;
+  boarding_pin_failed_attempts: number | null;
+  boarding_pin_locked_until_iso: string | null;
   share_token_hash: string | null;
   share_token_enc: string | null;
   sos_triggered_at_iso: string | null;
@@ -161,6 +163,8 @@ function rowToTracking(row: TrackingRow): BookingLiveTrackingRecord {
     boardingPinHash: row.boarding_pin_hash ?? undefined,
     boardingPinEnc: row.boarding_pin_enc ?? undefined,
     boardingPinVerifiedAtIso: row.boarding_pin_verified_at_iso ?? undefined,
+    boardingPinFailedAttempts: row.boarding_pin_failed_attempts ?? 0,
+    boardingPinLockedUntilIso: row.boarding_pin_locked_until_iso ?? undefined,
     shareTokenHash: row.share_token_hash ?? undefined,
     shareTokenEnc: row.share_token_enc ?? undefined,
     sosTriggeredAtIso: row.sos_triggered_at_iso ?? undefined,
@@ -409,6 +413,8 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         boarding_pin_hash TEXT,
         boarding_pin_enc TEXT,
         boarding_pin_verified_at_iso TEXT,
+        boarding_pin_failed_attempts INTEGER NOT NULL DEFAULT 0,
+        boarding_pin_locked_until_iso TEXT,
         share_token_hash TEXT,
         share_token_enc TEXT,
         sos_triggered_at_iso TEXT,
@@ -644,6 +650,8 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         ["boarding_pin_hash", "TEXT"],
         ["boarding_pin_enc", "TEXT"],
         ["boarding_pin_verified_at_iso", "TEXT"],
+        ["boarding_pin_failed_attempts", "INTEGER NOT NULL DEFAULT 0"],
+        ["boarding_pin_locked_until_iso", "TEXT"],
         ["share_token_hash", "TEXT"],
         ["share_token_enc", "TEXT"],
         ["sos_triggered_at_iso", "TEXT"],
@@ -1996,6 +2004,82 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
     return Boolean(row);
   }
 
+  recordFailedBoardingPinAttempt(input: {
+    driverId: string;
+    bookingId: string;
+    nowIso?: string;
+    maxAttempts?: number;
+    lockMinutes?: number;
+  }): { failedAttempts: number; lockedUntilIso?: string; locked: boolean } | null {
+    const now = normalizeIso(input.nowIso ?? new Date().toISOString());
+    const nowMs = Date.parse(now);
+    const maxAttempts = Math.max(1, Math.min(20, Math.floor(input.maxAttempts ?? 5)));
+    const lockMinutes = Math.max(1, Math.min(120, Math.floor(input.lockMinutes ?? 15)));
+    return this.withImmediateTx(() => {
+      const existing = this.db
+        .prepare(
+          `SELECT boarding_pin_failed_attempts, boarding_pin_locked_until_iso
+           FROM booking_live_tracking
+           WHERE driver_id = ? AND booking_id = ?`,
+        )
+        .get(input.driverId, input.bookingId) as
+        | {
+            boarding_pin_failed_attempts: number | null;
+            boarding_pin_locked_until_iso: string | null;
+          }
+        | undefined;
+      if (!existing) return null;
+
+      const prevLockMs = existing.boarding_pin_locked_until_iso
+        ? Date.parse(existing.boarding_pin_locked_until_iso)
+        : 0;
+      const prevCount =
+        Number.isFinite(prevLockMs) && prevLockMs > 0 && prevLockMs <= nowMs
+          ? 0
+          : Number(existing.boarding_pin_failed_attempts ?? 0);
+      const nextCount = prevCount + 1;
+      const shouldLock = nextCount >= maxAttempts;
+      const lockedUntilIso = shouldLock
+        ? new Date(nowMs + lockMinutes * 60_000).toISOString()
+        : undefined;
+
+      this.db
+        .prepare(
+          `UPDATE booking_live_tracking
+           SET boarding_pin_failed_attempts = ?,
+               boarding_pin_locked_until_iso = ?,
+               updated_at_iso = ?
+           WHERE driver_id = ? AND booking_id = ?`,
+        )
+        .run(nextCount, lockedUntilIso ?? null, now, input.driverId, input.bookingId);
+
+      return {
+        failedAttempts: nextCount,
+        lockedUntilIso,
+        locked: shouldLock,
+      };
+    });
+  }
+
+  resetBoardingPinAttempts(
+    driverId: string,
+    bookingId: string,
+    nowIso: string = new Date().toISOString(),
+  ): void {
+    const now = normalizeIso(nowIso);
+    this.withImmediateTx(() => {
+      this.db
+        .prepare(
+          `UPDATE booking_live_tracking
+           SET boarding_pin_failed_attempts = 0,
+               boarding_pin_locked_until_iso = NULL,
+               updated_at_iso = ?
+           WHERE driver_id = ? AND booking_id = ?`,
+        )
+        .run(now, driverId, bookingId);
+    });
+  }
+
   recordSosAlert(input: {
     driverId: string;
     bookingId: string;
@@ -2221,6 +2305,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
 
   updateSafetyRecording(input: {
     recordingId: string;
+    mimeType?: string;
     status?: SafetyRecordingStatus;
     storageMode?: SafetyRecordingStorageMode;
     durationSec?: number;
@@ -2251,11 +2336,16 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         input.driveWebUrl === undefined ? existing.drive_web_url : input.driveWebUrl;
       const nextLegalHold =
         input.legalHold === undefined ? existing.legal_hold : input.legalHold ? 1 : 0;
+      const nextMimeType =
+        typeof input.mimeType === "string" && input.mimeType.trim().length > 0
+          ? input.mimeType.trim().slice(0, 80)
+          : existing.mime_type;
 
       this.db
         .prepare(
           `UPDATE booking_safety_recordings
-           SET status = ?,
+           SET mime_type = ?,
+               status = ?,
                storage_mode = ?,
                duration_sec = ?,
                byte_size = ?,
@@ -2272,6 +2362,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
            WHERE recording_id = ?`,
         )
         .run(
+          nextMimeType,
           input.status ?? existing.status,
           input.storageMode ?? existing.storage_mode,
           input.durationSec ?? existing.duration_sec,

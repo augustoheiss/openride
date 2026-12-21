@@ -15,6 +15,7 @@ import {
   evaluateMerchantOrderPolicy,
   evaluatePolicyForRequest,
   evaluateTowTruckPolicy,
+  isWithinWorkingHours,
   matchesServiceRoleFilter,
   validateProposedOffer,
   verifyPaymentMandate,
@@ -95,6 +96,8 @@ export interface DriverAgentExecutorOptions {
   llmNegotiationPort: LlmNegotiationPort;
   handoffCoordinator: HandoffCoordinator;
   requirePeerAuthForHandoff: boolean;
+  /** Require authenticated passenger (or internal gateway auth) for passenger A2A actions */
+  requireAuthenticatedPassenger?: boolean;
   /** Enforce that scheduledAtIso is not in the past (enabled in real mode) */
   enforceFutureSchedule?: boolean;
   /** Optional clock override for testing */
@@ -274,16 +277,57 @@ export class DriverAgentExecutor implements AgentExecutor {
     const user = ctx.context.user as
       | { isAuthenticated?: boolean; userName?: string; role?: string; scopes?: string[] }
       | undefined;
-    if (!user?.isAuthenticated || user.role !== "passenger") {
-      return true;
-    }
-    if (user.userName && user.userName !== claimedPassengerId) {
+
+    // SEC-P0-B: A peer driver JWT MUST NEVER impersonate a passenger on passenger actions.
+    if (user?.isAuthenticated && user.role === "peer") {
       this.publishRejection(ctx, eventBus, {
         kind: "openride.rejection",
         requestId,
         providerDriverId: this.opts.policy.driverId,
         code: "PASSENGER_SPOOFING_BLOCKED",
-        reason: `Token de passageiro autenticado pertence a '${user.userName}' e não pode agir em nome de '${claimedPassengerId}'.`,
+        reason: `Token JWT de peer/motorista ('${user.userName ?? "peer"}') não pode executar ações de passageiro.`,
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return false;
+    }
+
+    if (!user?.isAuthenticated) {
+      if (this.opts.requireAuthenticatedPassenger) {
+        this.publishRejection(ctx, eventBus, {
+          kind: "openride.rejection",
+          requestId,
+          providerDriverId: this.opts.policy.driverId,
+          code: "UNAUTHORIZED_PEER",
+          reason: "Autenticação de passageiro obrigatória para executar esta ação A2A.",
+          attemptedHandoffPeers: [],
+          llmTokensUsed: 0,
+        });
+        return false;
+      }
+      return true;
+    }
+
+    if (user.role !== "passenger" && user.role !== "gateway_internal") {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "PASSENGER_SPOOFING_BLOCKED",
+        reason: `Papel autenticado '${user.role ?? "unknown"}' não autorizado para ações de passageiro.`,
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return false;
+    }
+
+    if (!user.userName || user.userName !== claimedPassengerId) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "PASSENGER_SPOOFING_BLOCKED",
+        reason: `Token de passageiro autenticado pertence a '${user.userName ?? "desconhecido"}' e não pode agir em nome de '${claimedPassengerId}'.`,
         attemptedHandoffPeers: [],
         llmTokensUsed: 0,
       });
@@ -730,6 +774,19 @@ export class DriverAgentExecutor implements AgentExecutor {
     let effectiveDurationMin = route.tripMinutes;
     let policyAuditNote: string;
 
+    // SEC-P1-7: Enforce driver workingHours uniformly across ALL service-role cartridges
+    if (
+      effectiveRole !== "mobility.passenger.private" &&
+      !isWithinWorkingHours(request.scheduledAtIso, policy)
+    ) {
+      return {
+        ok: false,
+        busy: false,
+        code: "OUTSIDE_WORKING_HOURS",
+        reason: `Scheduled time ${request.scheduledAtIso} is outside provider working windows`,
+      };
+    }
+
     if (effectiveRole === "roadside.tow_truck") {
       const rp = request.rolePayload ?? {};
       const towEval = evaluateTowTruckPolicy(
@@ -1091,6 +1148,21 @@ export class DriverAgentExecutor implements AgentExecutor {
       return;
     }
 
+    const effectiveRole =
+      stored.request.serviceRole ?? this.opts.policy.primaryRole ?? "mobility.passenger.private";
+    if (effectiveRole.startsWith("commerce.merchant.")) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: stored.request.requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "POLICY_FLOOR_VIOLATION",
+        reason: "Pedidos de catálogo de comerciante têm preços tabelados por SKU e não aceitam contraproposta.",
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
     const proposal = await this.opts.llmNegotiationPort.evaluateException({
       policy: this.opts.policy,
       originalRequest: stored.request,
@@ -1120,6 +1192,15 @@ export class DriverAgentExecutor implements AgentExecutor {
 
     // SOVEREIGN DETERMINISTIC POLICY GUARD — never trusts LLM output blindly
     try {
+      if (
+        effectiveRole !== "mobility.passenger.private" &&
+        proposal.proposedFareCents < stored.offer.fareCents
+      ) {
+        throw new PolicyViolationError(
+          "POLICY_FLOOR_VIOLATION",
+          `Counter-offer R$ ${centsToBrl(proposal.proposedFareCents).toFixed(2)} cannot reduce deterministic service-role quote floor R$ ${stored.offer.fareBrl.toFixed(2)} for '${effectiveRole}'`,
+        );
+      }
       validateProposedOffer(
         {
           fareCents: proposal.proposedFareCents,

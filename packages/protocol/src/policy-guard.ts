@@ -359,11 +359,15 @@ export function validateProposedOffer(
 
 const CPF_PATTERN = /\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/;
 const BR_PHONE_PATTERN = /\b(?:\+?55\s?)?(?:\(?\d{2}\)?\s?)?9\d{4}-?\d{4}\b/;
+const BR_LANDLINE_PATTERN = /\b(?:\+?55\s?)?\(?\d{2}\)?\s?[2-5]\d{3}-\d{4}\b/;
 const MERCOSUL_OR_OLD_PLATE_PATTERN = /\b[A-Z]{3}-?\d[A-Z0-9]\d{2}\b/i;
+const EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i;
+const UUID_PIX_KEY_PATTERN = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
 
 /**
  * LGPD Public-by-Design guard for AgentCard metadata (RFC-0001 v1 & RFC-0002 v2).
- * Ensures no CPF, personal mobile phone, or license plate leaks into discovery cards.
+ * Ensures no CPF, personal mobile/landline phone, email, UUID Pix key, or license plate
+ * leaks into public discovery cards.
  */
 export function assertNoPiiInAgentCardMetadata(
   metadata: OpenRideAgentCardMetadata | Record<string, unknown>,
@@ -375,11 +379,14 @@ export function assertNoPiiInAgentCardMetadata(
   if (
     CPF_PATTERN.test(serialized) ||
     BR_PHONE_PATTERN.test(serialized) ||
-    MERCOSUL_OR_OLD_PLATE_PATTERN.test(serialized)
+    BR_LANDLINE_PATTERN.test(serialized) ||
+    MERCOSUL_OR_OLD_PLATE_PATTERN.test(serialized) ||
+    EMAIL_PATTERN.test(serialized) ||
+    UUID_PIX_KEY_PATTERN.test(serialized)
   ) {
     throw new PolicyViolationError(
       "INVALID_ACTION",
-      "PII detected in public AgentCard metadata (CPF, mobile phone, or license plate forbidden by LGPD policy)",
+      "PII detected in public AgentCard metadata (CPF, phone, email, UUID Pix key, or license plate forbidden by LGPD policy)",
     );
   }
 }

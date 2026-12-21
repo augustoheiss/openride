@@ -367,6 +367,34 @@ export class FederatedDirectoryService {
     };
 
     this.store.pruneExpired(new Date(nowMs).toISOString());
+
+    // SEC-P1-10: Prevent an external registration from hijacking an active driverId bound to a
+    // different Ed25519 DID, downgrading a signed AgentCard to unsigned, or replaying a stale signedAtIso.
+    if (!input.trustedLocalRegistration) {
+      const existing = this.store.get(driverId);
+      if (existing && Date.parse(existing.expiresAtIso) > nowMs) {
+        if (existing.agentDid && record.agentDid !== existing.agentDid) {
+          throw new Error(
+            `Agent '${driverId}' is already bound to a different cryptographic DID ('${existing.agentDid}') and cannot be overwritten.`,
+          );
+        }
+        if (existing.cardSignatureVerified && !record.cardSignatureVerified) {
+          throw new Error(
+            `Cannot downgrade cryptographically signed agent '${driverId}' with an unsigned AgentCard.`,
+          );
+        }
+        if (
+          existing.signedAtIso &&
+          record.signedAtIso &&
+          Date.parse(record.signedAtIso) < Date.parse(existing.signedAtIso)
+        ) {
+          throw new Error(
+            `Stale AgentCard replay rejected for '${driverId}' (signedAtIso older than existing record).`,
+          );
+        }
+      }
+    }
+
     this.store.upsert(record);
     return record;
   }

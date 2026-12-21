@@ -291,13 +291,13 @@
           });
           const seatBrl = (rt.costSharePerSeatCents / 100).toFixed(2).replace(".", ",");
           const wps = Array.isArray(rt.waypoints) ? rt.waypoints : [];
-          const pickupOpts = wps
-            .filter((w) => w.kind === "pickup" || w.kind === "both")
-            .map((w) => `<option value="${esc(w.pointId)}">${esc(w.label)}</option>`)
+          const pickupWps = wps.filter((w) => w.kind === "pickup" || w.kind === "both");
+          const dropoffWps = wps.filter((w) => w.kind === "dropoff" || w.kind === "both");
+          const pickupOpts = pickupWps
+            .map((w, idx) => `<option value="${esc(w.pointId)}"${idx === 0 ? " selected" : ""}>${esc(w.label)}</option>`)
             .join("");
-          const dropoffOpts = wps
-            .filter((w) => w.kind === "dropoff" || w.kind === "both")
-            .map((w) => `<option value="${esc(w.pointId)}">${esc(w.label)}</option>`)
+          const dropoffOpts = dropoffWps
+            .map((w, idx) => `<option value="${esc(w.pointId)}"${idx === dropoffWps.length - 1 ? " selected" : ""}>${esc(w.label)}</option>`)
             .join("");
           const routeIdEsc = esc(rt.routeId);
           return `

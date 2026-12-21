@@ -22,6 +22,25 @@ import type { GatewayRouteContext } from "./gateway-context.js";
 
 const MAX_RECORDINGS_PER_ROLE_PER_BOOKING = 10;
 
+const ALLOWED_SAFETY_RECORDING_MIME_TYPES = new Set([
+  "audio/webm",
+  "video/webm",
+  "audio/ogg",
+  "audio/mp4",
+  "video/mp4",
+  "audio/wav",
+  "audio/mpeg",
+]);
+
+function normalizeSafeMediaMimeType(raw?: string): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\r\n]/.test(trimmed)) return null;
+  const base = trimmed.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (!ALLOWED_SAFETY_RECORDING_MIME_TYPES.has(base)) return null;
+  return base;
+}
+
 interface ResolvedRecordingActor {
   role: SafetyRecordingRole;
   driverId: string;
@@ -213,12 +232,22 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
       req.body?.storageMode === "external_seal"
         ? req.body.storageMode
         : "local_device";
-    const mimeType =
+    const rawMimeType =
       typeof req.body?.mimeType === "string" && req.body.mimeType.trim().length > 0
-        ? req.body.mimeType.trim().slice(0, 80)
-        : mediaKind === "video"
-          ? "video/webm"
-          : "audio/webm";
+        ? req.body.mimeType.trim()
+        : undefined;
+    const mimeType = rawMimeType
+      ? normalizeSafeMediaMimeType(rawMimeType)
+      : mediaKind === "video"
+        ? "video/webm"
+        : "audio/webm";
+    if (!mimeType) {
+      return res.status(415).json({
+        code: "UNSUPPORTED_MEDIA_TYPE",
+        error:
+          "Tipo MIME inválido para gravação de segurança. Use apenas áudio/vídeo permitido (WebM, Ogg, MP4, WAV ou MP3).",
+      });
+    }
 
     const nowMs = nowFn().getTime();
     const nowIso = new Date(nowMs).toISOString();
@@ -275,6 +304,12 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
     if (rec.recordedByRole !== resolved.actor.role) {
       return res.status(403).json({
         error: "Isolamento de segurança: você só pode selar suas próprias gravações.",
+      });
+    }
+    if (rec.status === "PURGED") {
+      return res.status(409).json({
+        code: "RECORDING_ALREADY_PURGED",
+        error: "Esta gravação já foi expurgada e não pode mais ser selada ou alterada.",
       });
     }
 
@@ -343,6 +378,12 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
           error: "Isolamento de segurança: apenas o autor pode enviar mídia para este registro.",
         });
       }
+      if (rec.status === "PURGED") {
+        return res.status(409).json({
+          code: "RECORDING_ALREADY_PURGED",
+          error: "Esta gravação já foi expurgada e não aceita novos envios.",
+        });
+      }
 
       const rawBase64 = String(req.body?.dataBase64 ?? "").trim();
       if (!rawBase64) {
@@ -383,6 +424,7 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
 
         const updated = multiplexer.sharedLedger.updateSafetyRecording({
           recordingId,
+          mimeType: stored.mimeType,
           status: "UPLOADED_VAULT",
           storageMode: "emergency_vault",
           durationSec,
@@ -422,6 +464,16 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
         });
       }
 
+      const rateKey = `rec-drive:${getClientIp(req)}`;
+      const rate = chatRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitos envios ao Google Drive em sequência. Aguarde ${rate.retryAfterSeconds}s.`,
+        });
+      }
+      chatRateLimiter.recordFailure(rateKey);
+
       const driverId = String(req.params.driverId ?? "").trim();
       const bookingId = String(req.params.bookingId ?? "").trim();
       const recordingId = String(req.params.recordingId ?? "").trim();
@@ -435,6 +487,12 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
       if (rec.recordedByRole !== resolved.actor.role) {
         return res.status(403).json({
           error: "Isolamento de segurança: você só pode enviar suas próprias gravações ao Google Drive.",
+        });
+      }
+      if (rec.status === "PURGED") {
+        return res.status(409).json({
+          code: "RECORDING_ALREADY_PURGED",
+          error: "Esta gravação já foi expurgada e não pode ser enviada ao Google Drive.",
         });
       }
 
@@ -482,7 +540,14 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
           recordingId,
           recordedByRole: rec.recordedByRole,
         });
+        if (mediaBuffer && mediaBuffer.length > 0) {
+          verifiedMime =
+            detectAllowedSafetyMediaMimeType(mediaBuffer, rec.mediaKind) ??
+            normalizeSafeMediaMimeType(rec.mimeType) ??
+            "application/octet-stream";
+        }
       }
+      verifiedMime = normalizeSafeMediaMimeType(verifiedMime) ?? "application/octet-stream";
 
       if (!mediaBuffer || mediaBuffer.length === 0) {
         return res.status(400).json({
@@ -537,6 +602,7 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
 
         const updated = multiplexer.sharedLedger.updateSafetyRecording({
           recordingId,
+          mimeType: verifiedMime,
           status: "UPLOADED_DRIVE",
           storageMode: "google_drive",
           durationSec,
@@ -625,8 +691,12 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
       return res.status(404).json({ error: "Arquivo criptografado já expurgado ou indisponível." });
     }
 
-    const ext = extensionForMime(rec.mimeType);
-    res.setHeader("Content-Type", rec.mimeType);
+    const safeMime =
+      normalizeSafeMediaMimeType(rec.mimeType) ??
+      detectAllowedSafetyMediaMimeType(buf, rec.mediaKind) ??
+      "application/octet-stream";
+    const ext = extensionForMime(safeMime);
+    res.setHeader("Content-Type", safeMime);
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="openride-${recordingId}.${ext}"`,
