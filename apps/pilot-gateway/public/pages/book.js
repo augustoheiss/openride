@@ -2173,6 +2173,7 @@ async function refreshPassengerAuthState() {
       det.classList.add("hidden");
       if (reqBanner) reqBanner.classList.add("hidden");
       void refreshPassengerRides();
+      void refreshPassengerA2aTokens();
     } else {
       loggedInPassenger = null;
       bar.classList.add("hidden");
@@ -2937,9 +2938,90 @@ async function copyPix() {
   document.getElementById("statusMsg").textContent = "Pix Copia e Cola copiado!";
 }
 
+async function refreshPassengerA2aTokens() {
+  const listEl = document.getElementById("paxA2aTokensList");
+  if (!listEl || !loggedInPassenger) return;
+  try {
+    const res = await fetch("/api/passenger/a2a-tokens", { credentials: "same-origin" });
+    if (!res.ok) return;
+    const data = await res.json();
+    const tokens = Array.isArray(data.tokens) ? data.tokens : [];
+    const activeTokens = tokens.filter((t) => t.active);
+    if (activeTokens.length === 0) {
+      listEl.textContent = `Nenhum token A2A ativo. Hub A2A: ${data.hubDiscoveryUrl || "/.well-known/agent-card.json"}`;
+      return;
+    }
+    listEl.innerHTML = activeTokens
+      .map(
+        (t) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--bg);margin-top:4px;">
+          <div>
+            <strong>${escapeHtml(t.label)}</strong> · <code>${escapeHtml(t.tokenPrefix)}</code>
+            <div class="muted" style="font-size:0.74rem;">Expira em ${escapeHtml(new Date(t.expiresAtIso).toLocaleDateString("pt-BR"))}${t.lastUsedAtIso ? ` · Último uso: ${escapeHtml(new Date(t.lastUsedAtIso).toLocaleString("pt-BR"))}` : ""}</div>
+          </div>
+          <button type="button" class="danger small" style="width:auto;margin:0;" data-action="revokePassengerA2aTokenUi" data-arg="${escapeHtml(t.tokenId)}">Revogar</button>
+        </div>`,
+      )
+      .join("");
+  } catch {
+    // ignore
+  }
+}
+
+async function createPassengerA2aTokenUi() {
+  const labelInput = document.getElementById("paxA2aTokenLabelInput");
+  const label = (labelInput && labelInput.value ? labelInput.value : "").trim() || "Meu Agente IA";
+  const res = await fetch("/api/passenger/a2a-tokens", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ label }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    if (window.openrideToast) window.openrideToast(data.error || "Não foi possível gerar o token A2A.", "error");
+    return;
+  }
+  if (labelInput) labelInput.value = "";
+  const box = document.getElementById("paxA2aNewTokenBox");
+  const valEl = document.getElementById("paxA2aNewTokenValue");
+  const hintEl = document.getElementById("paxA2aDiscoveryHint");
+  if (valEl) valEl.textContent = data.rawToken || "";
+  if (hintEl) {
+    hintEl.textContent = `Hub AgentCard: ${data.hubDiscoveryUrl || ""} · Diretório: ${data.directoryUrl || ""}`;
+  }
+  if (box) box.classList.remove("hidden");
+  await refreshPassengerA2aTokens();
+  if (window.openrideToast) window.openrideToast("Token A2A pessoal gerado!", "success");
+}
+
+async function copyNewPassengerA2aToken() {
+  const valEl = document.getElementById("paxA2aNewTokenValue");
+  const txt = valEl ? valEl.textContent.trim() : "";
+  if (!txt) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    await navigator.clipboard.writeText(txt);
+    if (window.openrideToast) window.openrideToast("Token A2A copiado!", "success");
+  }
+}
+
+async function revokePassengerA2aTokenUi(tokenId) {
+  if (!tokenId) return;
+  const res = await fetch(`/api/passenger/a2a-tokens/${encodeURIComponent(tokenId)}`, {
+    method: "DELETE",
+    credentials: "same-origin",
+  });
+  if (res.ok) {
+    await refreshPassengerA2aTokens();
+    if (window.openrideToast) window.openrideToast("Token A2A revogado imediatamente.", "success");
+  }
+}
+
 const BOOK_ACTIONS = {
   deletePassengerAccountUi: () => deletePassengerAccountUi(),
   passengerLogout: () => passengerLogout(),
+  createPassengerA2aTokenUi: () => createPassengerA2aTokenUi(),
+  copyNewPassengerA2aToken: () => copyNewPassengerA2aToken(),
+  revokePassengerA2aTokenUi: (arg) => revokePassengerA2aTokenUi(arg),
   setPaxAuthTab: (arg) => setPaxAuthTab(arg),
   switchToOpenBoardFromUnavailable: () => switchToOpenBoardFromUnavailable(),
   setDirectSubMode: (arg) => setDirectSubMode(arg),

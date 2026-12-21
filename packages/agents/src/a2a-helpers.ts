@@ -19,6 +19,9 @@ import {
   assertNoPiiInAgentCardMetadata,
   resolveDefaultJobTitle,
   signAgentCardPayload,
+  type AgentAvailabilityStatus,
+  type AgentReputationSummary,
+  type AgentSafetyCapability,
   type DriverPolicy,
   type Ed25519PublicKeyJwk,
   type OpenRideAgentCardMetadata,
@@ -26,12 +29,26 @@ import {
   type ServiceRole,
 } from "@openride/protocol";
 
+export interface AgentDiscoveryProfile {
+  availabilityStatus?: AgentAvailabilityStatus;
+  acceptsOnDemand?: boolean;
+  vehicleFeatures?: string[];
+  maxPassengers?: number;
+  luggageCapacity?: "standard" | "large" | "cargo";
+  languages?: string[];
+  reputation?: AgentReputationSummary;
+  safetyCapabilities?: AgentSafetyCapability[];
+  h3Cells?: string[];
+  requirePassengerAuth?: boolean;
+}
+
 export interface AgentCardIdentityOptions {
   agentDid: string;
   keyThumbprint: string;
   publicKeyJwk: Ed25519PublicKeyJwk;
   attestations?: string[];
   h3Cells?: string[];
+  discoveryProfile?: AgentDiscoveryProfile;
 }
 
 export interface AgentTraceEvent {
@@ -94,6 +111,25 @@ export function buildDriverAgentCard(
   ];
 
   if (identity) {
+    const dp = identity.discoveryProfile;
+    const features = dp?.vehicleFeatures ?? [];
+    const defaultMaxPassengers = features.includes("seven_seats")
+      ? 6
+      : policy.vehicleClass === "van"
+        ? 7
+        : 4;
+    const defaultLuggage: "standard" | "large" | "cargo" =
+      policy.vehicleClass === "van"
+        ? "cargo"
+        : features.includes("big_trunk") || policy.vehicleClass === "suv"
+          ? "large"
+          : "standard";
+    const cancel = policy.cancellationPolicy;
+    const cancelSummaryPtBr =
+      policy.defaultPaymentMode === "pix_api_prepaid"
+        ? `Pix antecipado: 100% grátis até ${cancel.freeGraceMinutesAfterBooking} min após reserva ou >=${cancel.freeCancelMinHoursBeforePickup}h antes; após isso, ${cancel.latePassengerRefundPercent}% estorno.`
+        : `Pix no embarque: cancelamento livre antes do início da corrida (0% taxa de plataforma).`;
+
     const universalMeta: OpenRideUniversalAgentMetadata =
       OpenRideUniversalAgentMetadataSchema.parse({
         protocolVersion: OPENRIDE_DISPATCH_PROTOCOL_VERSION,
@@ -107,7 +143,7 @@ export function buildDriverAgentCard(
         serviceRoles,
         serviceArea: {
           ...policy.serviceArea,
-          h3Cells: identity.h3Cells ?? [],
+          h3Cells: dp?.h3Cells ?? identity.h3Cells ?? [],
         },
         capabilities: policy.capabilities ?? {},
         settlementRails:
@@ -115,12 +151,48 @@ export function buildDriverAgentCard(
             ? ["pix_api_prepaid", "pix_direct", "ap2_ed25519"]
             : ["pix_direct", "ap2_ed25519"],
         acceptsScheduled: true,
-        acceptsOnDemand: true,
+        acceptsOnDemand:
+          dp?.acceptsOnDemand ??
+          (dp?.availabilityStatus !== undefined
+            ? dp.availabilityStatus === "online_available"
+            : true),
         supportsHandoff: policy.handoff.enabled,
         supportsCrossRoleComposition: serviceRoles.some(
           (r) => r.startsWith("roadside.") || r.startsWith("logistics.") || r.startsWith("commerce."),
         ),
         attestations: identity.attestations ?? [],
+        availabilityStatus: dp?.availabilityStatus,
+        workingHours: {
+          timezone: policy.timezone,
+          operates24h: policy.workingHours.length === 0,
+          windows: policy.workingHours,
+        },
+        vehicleSpecs: {
+          vehicleClass: policy.vehicleClass,
+          maxPassengers: dp?.maxPassengers ?? defaultMaxPassengers,
+          luggageCapacity: dp?.luggageCapacity ?? defaultLuggage,
+          features,
+        },
+        languages: dp?.languages ?? ["pt-BR"],
+        reputation: dp?.reputation,
+        paymentPolicy: {
+          defaultMode: policy.defaultPaymentMode,
+          zeroPlatformFee: true,
+          currency: "BRL",
+        },
+        cancellationPolicy: {
+          freeGraceMinutesAfterBooking: cancel.freeGraceMinutesAfterBooking,
+          freeCancelMinHoursBeforePickup: cancel.freeCancelMinHoursBeforePickup,
+          latePassengerRefundPercent: cancel.latePassengerRefundPercent,
+          driverCancelRefundPercent: cancel.driverCancelRefundPercent,
+          summaryPtBr: cancelSummaryPtBr,
+        },
+        safetyCapabilities: dp?.safetyCapabilities ?? [
+          "boarding_pin_4d",
+          "live_share_tracking",
+          "bilateral_safety_recording",
+          "audited_sos",
+        ],
       });
 
     assertNoPiiInAgentCardMetadata(universalMeta);
@@ -132,6 +204,17 @@ export function buildDriverAgentCard(
       params: universalMeta as unknown as Record<string, unknown>,
     });
   }
+
+  const requirePaxAuth = Boolean(identity?.discoveryProfile?.requirePassengerAuth);
+  const passengerSkillSecurity: Array<{ schemes: Record<string, { list: string[] }> }> = requirePaxAuth
+    ? [
+        { schemes: { passengerBearer: { list: ["openride:quote", "openride:book"] } } },
+        { schemes: { peerBearer: { list: ["openride:handoff"] } } },
+      ]
+    : [];
+  const rideStatusSecurity: Array<{ schemes: Record<string, { list: string[] }> }> = requirePaxAuth
+    ? [{ schemes: { passengerBearer: { list: ["openride:ride:read"] } } }]
+    : [];
 
   const isLegacyPassengerOnly =
     primaryRole === "mobility.passenger.private" && !policy.jobTitle;
@@ -164,6 +247,17 @@ export function buildDriverAgentCard(
       extensions,
     },
     securitySchemes: {
+      passengerBearer: {
+        scheme: {
+          $case: "httpAuthSecurityScheme",
+          value: {
+            description:
+              "Revocable personal Bearer token (orp_...) issued by a verified OpenRide passenger account (Google Sign-In or verified Email) via POST /api/passenger/a2a-tokens",
+            scheme: "Bearer",
+            bearerFormat: "OpenRide-Passenger-Token",
+          },
+        },
+      },
       peerBearer: {
         scheme: {
           $case: "httpAuthSecurityScheme",
@@ -188,7 +282,7 @@ export function buildDriverAgentCard(
         examples: ["Quote scheduled ride from Centro to Aeroporto Afonso Pena"],
         inputModes: ["application/json"],
         outputModes: ["application/json"],
-        securityRequirements: [],
+        securityRequirements: passengerSkillSecurity,
       },
       {
         id: "openride.accept_handoff",
@@ -203,12 +297,13 @@ export function buildDriverAgentCard(
       {
         id: "openride.confirm_booking",
         name: "Confirm Atomic Ride Booking",
-        description: "Atomically locks the driver schedule with idempotency key and direct Pix settlement.",
+        description:
+          "Atomically locks the driver schedule with idempotency key, direct Pix settlement, 4-digit boarding PIN and live read-only share URL.",
         tags: ["mobility", "booking", "pix", "openride"],
         examples: ["Confirm quoted ride with idempotency key"],
         inputModes: ["application/json"],
         outputModes: ["application/json"],
-        securityRequirements: [],
+        securityRequirements: passengerSkillSecurity,
       },
       {
         id: "openride.negotiate_exception",
@@ -219,7 +314,18 @@ export function buildDriverAgentCard(
         examples: ["Evaluate counter-offer with 15 min waiting time"],
         inputModes: ["application/json"],
         outputModes: ["application/json"],
-        securityRequirements: [],
+        securityRequirements: passengerSkillSecurity,
+      },
+      {
+        id: "openride.ride_status",
+        name: "Check Live Ride Status & Safety Shield",
+        description:
+          "Returns live ride lifecycle stage, 4-digit boarding PIN, read-only share link, ETA, recording status and SOS status for the authenticated passenger's own booking (hiding driver location while CONFIRMED).",
+        tags: ["mobility", "tracking", "safety", "openride"],
+        examples: ["Check live status of booking bk_driver_123"],
+        inputModes: ["application/json"],
+        outputModes: ["application/json"],
+        securityRequirements: rideStatusSecurity,
       },
     ],
     signatures: [],

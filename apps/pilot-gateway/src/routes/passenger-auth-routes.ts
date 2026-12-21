@@ -452,6 +452,7 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
         safetyRecordings,
         chatMessages: rideChat.listByPassenger(pax.passengerId),
         recommendations: recommendations.listByPassengerForExport(pax.passengerId),
+        a2aTokens: auth.listPassengerA2aTokens(pax.passengerId),
       };
       if (req.query.download === "1") {
         res.setHeader(
@@ -460,6 +461,68 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
         );
       }
       return res.json(payload);
+    });
+
+  router.get("/api/passenger/a2a-tokens", (req, res) => {
+      const pax = resolveSessionPassenger(req);
+      if (!pax) {
+        return res.status(401).json({ error: "Faça login como passageiro para gerenciar tokens A2A." });
+      }
+      res.setHeader("Cache-Control", "no-store");
+      return res.json({
+        ok: true,
+        hubDiscoveryUrl: `${getPublicBaseUrl(req)}/.well-known/agent-card.json`,
+        directoryUrl: `${getPublicBaseUrl(req)}/api/directory/discover`,
+        tokens: auth.listPassengerA2aTokens(pax.passengerId),
+      });
+    });
+
+  router.post("/api/passenger/a2a-tokens", (req, res) => {
+      const pax = resolveSessionPassenger(req);
+      if (!pax) {
+        return res.status(401).json({ error: "Faça login como passageiro para gerar um token A2A." });
+      }
+      res.setHeader("Cache-Control", "no-store");
+      const label = typeof req.body?.label === "string" ? req.body.label : "Meu Agente IA";
+      const scopes = Array.isArray(req.body?.scopes)
+        ? req.body.scopes.filter((x: unknown): x is string => typeof x === "string")
+        : undefined;
+      const ttlDays =
+        req.body?.expiresInDays !== undefined ? Number(req.body.expiresInDays) : 90;
+      const created = auth.createPassengerA2aToken({
+        passengerId: pax.passengerId,
+        label,
+        scopes,
+        ttlDays: Number.isFinite(ttlDays) ? ttlDays : 90,
+        nowMs: nowFn().getTime(),
+      });
+      if (!created.ok) {
+        const status =
+          created.code === "UNVERIFIED" ? 403 : created.code === "MAX_TOKENS_REACHED" ? 409 : 404;
+        return res.status(status).json({ code: created.code, error: created.error });
+      }
+      return res.status(201).json({
+        ok: true,
+        rawToken: created.rawToken,
+        token: created.token,
+        hubDiscoveryUrl: `${getPublicBaseUrl(req)}/.well-known/agent-card.json`,
+        directoryUrl: `${getPublicBaseUrl(req)}/api/directory/discover`,
+        notice:
+          "Copie este token agora — por segurança (hash SHA-256), ele não poderá ser exibido novamente.",
+      });
+    });
+
+  router.delete("/api/passenger/a2a-tokens/:tokenId", (req, res) => {
+      const pax = resolveSessionPassenger(req);
+      if (!pax) {
+        return res.status(401).json({ error: "Faça login como passageiro para revogar tokens A2A." });
+      }
+      const tokenId = String(req.params.tokenId ?? "").trim();
+      const revoked = auth.revokePassengerA2aToken(pax.passengerId, tokenId, nowFn().toISOString());
+      if (!revoked) {
+        return res.status(404).json({ error: "Token A2A não encontrado ou já revogado." });
+      }
+      return res.json({ ok: true, tokenId, revoked: true });
     });
 
   router.delete("/api/passenger/account", (req, res) => {
@@ -537,6 +600,7 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
       const purgedChatMessages = rideChat.purgeByPassenger(pax.passengerId);
       const purgedRecommendations = recommendations.purgeByPassenger(pax.passengerId);
       const purgedCarpoolBookings = carpoolStore.purgePassengerBookings(pax.passengerId, nowIso);
+      const purgedA2aTokens = auth.purgePassengerA2aTokens(pax.passengerId);
       auth.deletePassengerAccount(pax.passengerId);
       const verifiedZeroAccount = !auth.getPassengerPrivacyRecord(pax.passengerId);
 
@@ -560,6 +624,7 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
           purgedBreadcrumbs,
           purgedSafetyRecordings: purgedSafety.deletedRows,
           purgedSafetyVaultFiles,
+          purgedA2aTokens,
           verifiedZeroAccount,
           deletedAtIso: nowIso,
         },

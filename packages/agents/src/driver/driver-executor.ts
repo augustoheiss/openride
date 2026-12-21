@@ -37,6 +37,8 @@ import {
   type RideQuoteOffer,
   type RideQuoteRequest,
   type RideRejection,
+  type RideStatusQuery,
+  type RideStatusResponse,
   type RouteEstimate,
   type ScheduleLedgerPort,
 } from "@openride/protocol";
@@ -70,6 +72,20 @@ export type DriverFinanceActionHandler = (
   actor: { agentId: string; scopes: string[] },
 ) => Promise<Record<string, unknown>> | Record<string, unknown>;
 
+export type DriverBookingConfirmedHook = (input: {
+  bookingId: string;
+  driverId: string;
+  passengerId: string;
+  confirmedAtIso: string;
+}) => Promise<{ boardingPin?: string; shareTrackingUrl?: string } | void> | { boardingPin?: string; shareTrackingUrl?: string } | void;
+
+export type DriverRideStatusHandler = (input: {
+  requestId: string;
+  bookingId: string;
+  driverId: string;
+  passengerId: string;
+}) => Promise<RideStatusResponse | null> | RideStatusResponse | null;
+
 export interface DriverAgentExecutorOptions {
   policy: DriverPolicy;
   getPublicUrl: () => string;
@@ -89,6 +105,10 @@ export interface DriverAgentExecutorOptions {
   trustedMandatePublicKeys?: ReadonlyArray<Record<string, unknown>>;
   /** Private authenticated A2A finance handler (never exposed on public AgentCard) */
   financeActionHandler?: DriverFinanceActionHandler;
+  /** Optional gateway hook invoked after A2A confirm_booking to attach boarding PIN & share URL */
+  onBookingConfirmed?: DriverBookingConfirmedHook;
+  /** Optional gateway handler for openride.ride_status queries */
+  rideStatusHandler?: DriverRideStatusHandler;
   onTrace?: (event: AgentTraceEvent) => void;
 }
 
@@ -244,6 +264,51 @@ export class DriverAgentExecutor implements AgentExecutor {
     );
   }
 
+  private verifyAuthenticatedPassengerOwnership(
+    ctx: RequestContext,
+    claimedPassengerId: string,
+    requiredScope: "openride:quote" | "openride:book" | "openride:ride:read",
+    requestId: string,
+    eventBus: ExecutionEventBus,
+  ): boolean {
+    const user = ctx.context.user as
+      | { isAuthenticated?: boolean; userName?: string; role?: string; scopes?: string[] }
+      | undefined;
+    if (!user?.isAuthenticated || user.role !== "passenger") {
+      return true;
+    }
+    if (user.userName && user.userName !== claimedPassengerId) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "PASSENGER_SPOOFING_BLOCKED",
+        reason: `Token de passageiro autenticado pertence a '${user.userName}' e não pode agir em nome de '${claimedPassengerId}'.`,
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return false;
+    }
+    const scopes = Array.isArray(user.scopes) ? user.scopes : [];
+    const hasScope =
+      scopes.length === 0 ||
+      scopes.includes("openride:passenger:*") ||
+      scopes.includes(requiredScope);
+    if (!hasScope) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "UNAUTHORIZED_PEER",
+        reason: `Token A2A do passageiro não possui o escopo '${requiredScope}'.`,
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return false;
+    }
+    return true;
+  }
+
   async execute(ctx: RequestContext, eventBus: ExecutionEventBus): Promise<void> {
     // A2A v1.0 contract: ALWAYS publish a `task` or `message` event first
     this.publishInitialTask(ctx, eventBus);
@@ -267,19 +332,78 @@ export class DriverAgentExecutor implements AgentExecutor {
     const action = parsed.data;
     switch (action.kind) {
       case "openride.quote_request":
+        if (
+          !this.verifyAuthenticatedPassengerOwnership(
+            ctx,
+            action.passengerId,
+            "openride:quote",
+            action.requestId,
+            eventBus,
+          )
+        ) {
+          return;
+        }
         await this.handleQuoteRequest(action, ctx, eventBus);
         return;
       case "openride.handoff_request":
         await this.handleHandoffRequest(action, ctx, eventBus);
         return;
       case "openride.counter_offer":
+        if (
+          !this.verifyAuthenticatedPassengerOwnership(
+            ctx,
+            action.passengerId,
+            "openride:quote",
+            action.quoteId,
+            eventBus,
+          )
+        ) {
+          return;
+        }
         await this.handleCounterOffer(action, ctx, eventBus);
         return;
       case "openride.confirm_booking":
+        if (
+          !this.verifyAuthenticatedPassengerOwnership(
+            ctx,
+            action.passengerId,
+            "openride:book",
+            action.quoteId,
+            eventBus,
+          )
+        ) {
+          return;
+        }
         await this.handleConfirmBooking(action, ctx, eventBus);
         return;
       case "openride.cancel_booking":
+        if (
+          action.actor === "passenger" &&
+          !this.verifyAuthenticatedPassengerOwnership(
+            ctx,
+            action.passengerId,
+            "openride:book",
+            action.bookingId,
+            eventBus,
+          )
+        ) {
+          return;
+        }
         await this.handleCancelBooking(action, ctx, eventBus);
+        return;
+      case "openride.ride_status":
+        if (
+          !this.verifyAuthenticatedPassengerOwnership(
+            ctx,
+            action.passengerId,
+            "openride:ride:read",
+            action.requestId,
+            eventBus,
+          )
+        ) {
+          return;
+        }
+        await this.handleRideStatus(action, ctx, eventBus);
         return;
       case "openride.finance.summary":
       case "openride.finance.analyst_context":
@@ -288,6 +412,107 @@ export class DriverAgentExecutor implements AgentExecutor {
         await this.handleFinanceAction(action, ctx, eventBus);
         return;
     }
+  }
+
+  private async handleRideStatus(
+    query: RideStatusQuery,
+    ctx: RequestContext,
+    eventBus: ExecutionEventBus,
+  ): Promise<void> {
+    const slot = this.opts.ledger.getBookingById(this.opts.policy.driverId, query.bookingId);
+    const settlement = this.opts.ledger.getBookingSettlement(
+      this.opts.policy.driverId,
+      query.bookingId,
+    );
+    const ownerPassengerId = settlement?.passengerId ?? slot?.passengerId;
+    if (!ownerPassengerId || ownerPassengerId !== query.passengerId) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: query.requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "BOOKING_NOT_FOUND",
+        reason: `Reserva '${query.bookingId}' não encontrada para este passageiro.`,
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
+    let statusPayload: RideStatusResponse | null = null;
+    if (this.opts.rideStatusHandler) {
+      statusPayload = await this.opts.rideStatusHandler({
+        requestId: query.requestId,
+        bookingId: query.bookingId,
+        driverId: this.opts.policy.driverId,
+        passengerId: query.passengerId,
+      });
+    }
+    if (!statusPayload) {
+      const trk = this.opts.ledger.getBookingTracking(
+        this.opts.policy.driverId,
+        query.bookingId,
+      );
+      const liveStatus = trk?.liveStatus ?? settlement?.rideStatus ?? "CONFIRMED";
+      const hideDriverPos = liveStatus === "CONFIRMED" || liveStatus === "CANCELLED";
+      statusPayload = {
+        kind: "openride.ride_status_response",
+        requestId: query.requestId,
+        bookingId: query.bookingId,
+        driverId: this.opts.policy.driverId,
+        liveStatus,
+        boardingPinVerifiedAtIso: trk?.boardingPinVerifiedAtIso,
+        driverPosition:
+          !hideDriverPos && trk?.driverLat !== undefined && trk?.driverLng !== undefined
+            ? {
+                lat: trk.driverLat,
+                lng: trk.driverLng,
+                speedKmh: trk.driverSpeedKmh,
+                headingDeg: trk.driverHeadingDeg,
+              }
+            : undefined,
+        sosAlert: trk?.sosTriggeredAtIso
+          ? {
+              triggeredAtIso: trk.sosTriggeredAtIso,
+              triggeredBy: trk.sosTriggeredBy ?? "passenger",
+            }
+          : undefined,
+        updatedAtIso: trk?.updatedAtIso ?? settlement?.updatedAtIso ?? new Date().toISOString(),
+      };
+    }
+
+    eventBus.publish(
+      AgentEvent.artifactUpdate({
+        taskId: ctx.taskId,
+        contextId: ctx.contextId,
+        artifact: createOpenRideArtifact(
+          "openride-ride-status",
+          `Ride status ${statusPayload.bookingId} (${statusPayload.liveStatus})`,
+          statusPayload,
+        ),
+        append: false,
+        lastChunk: true,
+        metadata: undefined,
+      }),
+    );
+
+    eventBus.publish(
+      AgentEvent.statusUpdate({
+        taskId: ctx.taskId,
+        contextId: ctx.contextId,
+        status: {
+          state: TaskState.TASK_STATE_COMPLETED,
+          message: createOpenRideMessage({
+            role: Role.ROLE_AGENT,
+            data: statusPayload,
+            textSummary: `Booking ${statusPayload.bookingId} status: ${statusPayload.liveStatus}`,
+            contextId: ctx.contextId,
+            taskId: ctx.taskId,
+          }),
+          timestamp: new Date().toISOString(),
+        },
+        metadata: undefined,
+      }),
+    );
   }
 
   private async handleFinanceAction(
@@ -1257,6 +1482,15 @@ export class DriverAgentExecutor implements AgentExecutor {
       updatedAtIso: confirmedAtIso,
     });
 
+    const safetyExtras = this.opts.onBookingConfirmed
+      ? await this.opts.onBookingConfirmed({
+          bookingId: finalBookingId,
+          driverId: this.opts.policy.driverId,
+          passengerId: cmd.passengerId,
+          confirmedAtIso,
+        })
+      : undefined;
+
     const receipt: RideBookingReceipt = {
       kind: "openride.booking_receipt",
       bookingId: finalBookingId,
@@ -1274,6 +1508,8 @@ export class DriverAgentExecutor implements AgentExecutor {
       fareBrl: stored.offer.fareBrl,
       paymentSettlement: settlement,
       mandateVerification,
+      boardingPin: safetyExtras?.boardingPin,
+      shareTrackingUrl: safetyExtras?.shareTrackingUrl,
       confirmedAtIso,
     };
 

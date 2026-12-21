@@ -880,10 +880,17 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
                 .createHash("sha256")
                 .update(passengerCancelToken)
                 .digest("hex");
-              const pin = generateBoardingPin();
-              const share = generateTrackingShareToken();
-              boardingPin = pin.rawPin;
-              shareTrackingUrl = `${getPublicBaseUrl(req)}/track/${share.rawToken}`;
+              const preExistingTrk = targetSrv.ledger.getBookingTracking(
+                r.providerDriverId,
+                r.bookingId,
+              );
+              const existingPinPlain = decryptBookingSecret(preExistingTrk?.boardingPinEnc, kycVaultKey);
+              const existingSharePlain = decryptBookingSecret(preExistingTrk?.shareTokenEnc, kycVaultKey);
+              const pin = existingPinPlain ? null : generateBoardingPin();
+              const share = existingSharePlain ? null : generateTrackingShareToken();
+              boardingPin = existingPinPlain ?? pin!.rawPin;
+              const finalShareToken = existingSharePlain ?? share!.rawToken;
+              shareTrackingUrl = `${getPublicBaseUrl(req)}/track/${finalShareToken}`;
 
               targetSrv.ledger.upsertBookingSettlement({
                 bookingId: r.bookingId,
@@ -914,10 +921,10 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
                 dropoffLat: cached?.dropoff?.lat,
                 dropoffLng: cached?.dropoff?.lng,
                 dropoffLabel: cached?.dropoff?.zoneLabel,
-                boardingPinHash: pin.pinHash,
-                boardingPinEnc: encryptBookingSecret(pin.rawPin, kycVaultKey),
-                shareTokenHash: share.tokenHash,
-                shareTokenEnc: encryptBookingSecret(share.rawToken, kycVaultKey),
+                boardingPinHash: pin?.pinHash,
+                boardingPinEnc: pin ? encryptBookingSecret(pin.rawPin, kycVaultKey) : undefined,
+                shareTokenHash: share?.tokenHash,
+                shareTokenEnc: share ? encryptBookingSecret(share.rawToken, kycVaultKey) : undefined,
                 passengerNotes,
                 passengerContactEnc: passengerContact
                   ? encryptBookingSecret(passengerContact, kycVaultKey)

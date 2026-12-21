@@ -795,11 +795,26 @@ export class DriverAuthService {
         expires_at_iso TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS passenger_a2a_tokens (
+        token_id TEXT PRIMARY KEY,
+        passenger_id TEXT NOT NULL,
+        label TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        token_prefix TEXT NOT NULL,
+        scopes_json TEXT NOT NULL,
+        created_at_iso TEXT NOT NULL,
+        last_used_at_iso TEXT,
+        expires_at_iso TEXT NOT NULL,
+        revoked_at_iso TEXT,
+        FOREIGN KEY (passenger_id) REFERENCES passenger_accounts(passenger_id) ON DELETE CASCADE
+      );
+
       CREATE INDEX IF NOT EXISTS idx_trusted_devices_driver ON driver_trusted_devices (driver_id, expires_at_iso);
       CREATE INDEX IF NOT EXISTS idx_twofa_challenges_expiry ON driver_twofa_challenges (expires_at_iso);
       CREATE INDEX IF NOT EXISTS idx_passenger_sessions_expiry ON passenger_sessions (passenger_id, expires_at_iso);
       CREATE INDEX IF NOT EXISTS idx_passenger_reset_expiry ON passenger_password_reset_tokens (expires_at_iso);
       CREATE INDEX IF NOT EXISTS idx_oauth_consumed_expiry ON oauth_consumed_states (expires_at_iso);
+      CREATE INDEX IF NOT EXISTS idx_passenger_a2a_tokens_pax ON passenger_a2a_tokens (passenger_id, revoked_at_iso, expires_at_iso);
     `);
 
     this.db.exec("BEGIN IMMEDIATE;");
@@ -3604,6 +3619,239 @@ export class DriverAuthService {
     }
 
     return { ok: true, passengerId: row.passenger_id };
+  }
+
+  createPassengerA2aToken(input: {
+    passengerId: string;
+    label: string;
+    scopes?: ReadonlyArray<string>;
+    ttlDays?: number;
+    nowMs?: number;
+  }):
+    | {
+        ok: true;
+        rawToken: string;
+        token: {
+          tokenId: string;
+          label: string;
+          tokenPrefix: string;
+          scopes: string[];
+          createdAtIso: string;
+          expiresAtIso: string;
+        };
+      }
+    | { ok: false; code: "UNVERIFIED" | "MAX_TOKENS_REACHED" | "NOT_FOUND"; error: string } {
+    const nowMs = input.nowMs ?? Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const acct = this.db
+      .prepare(`SELECT passenger_id, email_verified FROM passenger_accounts WHERE passenger_id = ?`)
+      .get(input.passengerId) as { passenger_id: string; email_verified: number } | undefined;
+    if (!acct) {
+      return { ok: false, code: "NOT_FOUND", error: "Conta de passageiro não encontrada." };
+    }
+    if (acct.email_verified !== 1) {
+      return {
+        ok: false,
+        code: "UNVERIFIED",
+        error: "Confirme seu e-mail (ou entre com Google) antes de gerar tokens A2A pessoais.",
+      };
+    }
+
+    const activeCountRow = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM passenger_a2a_tokens
+         WHERE passenger_id = ? AND revoked_at_iso IS NULL AND expires_at_iso > ?`,
+      )
+      .get(input.passengerId, nowIso) as { cnt: number };
+    if (Number(activeCountRow.cnt) >= 5) {
+      return {
+        ok: false,
+        code: "MAX_TOKENS_REACHED",
+        error: "Limite de 5 tokens A2A ativos atingido. Revogue um token antigo antes de criar outro.",
+      };
+    }
+
+    const allowedScopes = new Set([
+      "openride:quote",
+      "openride:book",
+      "openride:ride:read",
+      "openride:passenger:*",
+    ]);
+    const cleanScopes =
+      input.scopes && input.scopes.length > 0
+        ? Array.from(new Set(input.scopes.map((s) => s.trim()).filter((s) => allowedScopes.has(s))))
+        : ["openride:quote", "openride:book", "openride:ride:read"];
+    const finalScopes =
+      cleanScopes.length > 0
+        ? cleanScopes
+        : ["openride:quote", "openride:book", "openride:ride:read"];
+
+    const ttlDays = Math.max(1, Math.min(365, Math.round(input.ttlDays ?? 90)));
+    const expiresAtIso = new Date(nowMs + ttlDays * 86_400_000).toISOString();
+    const tokenId = `ptok_${crypto.randomBytes(8).toString("hex")}`;
+    const rawToken = `orp_${crypto.randomBytes(32).toString("hex")}`;
+    const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
+    const tokenPrefix = `${rawToken.slice(0, 12)}…${rawToken.slice(-4)}`;
+    const cleanLabel = (input.label || "Meu Agente IA").trim().slice(0, 60) || "Meu Agente IA";
+
+    this.db
+      .prepare(
+        `INSERT INTO passenger_a2a_tokens (
+          token_id, passenger_id, label, token_hash, token_prefix, scopes_json,
+          created_at_iso, last_used_at_iso, expires_at_iso, revoked_at_iso
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL)`,
+      )
+      .run(
+        tokenId,
+        input.passengerId,
+        cleanLabel,
+        tokenHash,
+        tokenPrefix,
+        JSON.stringify(finalScopes),
+        nowIso,
+        expiresAtIso,
+      );
+
+    return {
+      ok: true,
+      rawToken,
+      token: {
+        tokenId,
+        label: cleanLabel,
+        tokenPrefix,
+        scopes: finalScopes,
+        createdAtIso: nowIso,
+        expiresAtIso,
+      },
+    };
+  }
+
+  listPassengerA2aTokens(passengerId: string): Array<{
+    tokenId: string;
+    label: string;
+    tokenPrefix: string;
+    scopes: string[];
+    createdAtIso: string;
+    lastUsedAtIso?: string;
+    expiresAtIso: string;
+    revokedAtIso?: string;
+    active: boolean;
+  }> {
+    const nowIso = new Date().toISOString();
+    const rows = this.db
+      .prepare(
+        `SELECT token_id, label, token_prefix, scopes_json, created_at_iso,
+                last_used_at_iso, expires_at_iso, revoked_at_iso
+         FROM passenger_a2a_tokens
+         WHERE passenger_id = ?
+         ORDER BY created_at_iso DESC
+         LIMIT 20`,
+      )
+      .all(passengerId) as Array<{
+      token_id: string;
+      label: string;
+      token_prefix: string;
+      scopes_json: string;
+      created_at_iso: string;
+      last_used_at_iso: string | null;
+      expires_at_iso: string;
+      revoked_at_iso: string | null;
+    }>;
+
+    return rows.map((r) => {
+      let scopes: string[] = [];
+      try {
+        const parsed = JSON.parse(r.scopes_json);
+        if (Array.isArray(parsed)) scopes = parsed.filter((x): x is string => typeof x === "string");
+      } catch {
+        scopes = [];
+      }
+      return {
+        tokenId: r.token_id,
+        label: r.label,
+        tokenPrefix: r.token_prefix,
+        scopes,
+        createdAtIso: r.created_at_iso,
+        lastUsedAtIso: r.last_used_at_iso ?? undefined,
+        expiresAtIso: r.expires_at_iso,
+        revokedAtIso: r.revoked_at_iso ?? undefined,
+        active: !r.revoked_at_iso && r.expires_at_iso > nowIso,
+      };
+    });
+  }
+
+  revokePassengerA2aToken(
+    passengerId: string,
+    tokenId: string,
+    nowIso: string = new Date().toISOString(),
+  ): boolean {
+    const res = this.db
+      .prepare(
+        `UPDATE passenger_a2a_tokens
+         SET revoked_at_iso = ?
+         WHERE passenger_id = ? AND token_id = ? AND revoked_at_iso IS NULL`,
+      )
+      .run(nowIso, passengerId, tokenId);
+    return Number(res.changes) > 0;
+  }
+
+  verifyPassengerA2aToken(
+    rawToken: string | undefined,
+    nowMs: number = Date.now(),
+  ): { passengerId: string; displayName: string; emailVerified: boolean; scopes: string[]; tokenId: string } | null {
+    const clean = (rawToken ?? "").trim();
+    if (!clean.startsWith("orp_") || clean.length < 32 || clean.length > 160) return null;
+    const tokenHash = crypto.createHash("sha256").update(clean).digest("hex");
+    const nowIso = new Date(nowMs).toISOString();
+    const row = this.db
+      .prepare(
+        `SELECT t.token_id, t.passenger_id, t.scopes_json, t.expires_at_iso, t.revoked_at_iso,
+                p.display_name, p.email_verified
+         FROM passenger_a2a_tokens t
+         JOIN passenger_accounts p ON p.passenger_id = t.passenger_id
+         WHERE t.token_hash = ?`,
+      )
+      .get(tokenHash) as
+      | {
+          token_id: string;
+          passenger_id: string;
+          scopes_json: string;
+          expires_at_iso: string;
+          revoked_at_iso: string | null;
+          display_name: string;
+          email_verified: number;
+        }
+      | undefined;
+
+    if (!row || row.revoked_at_iso || row.expires_at_iso <= nowIso || row.email_verified !== 1) {
+      return null;
+    }
+
+    this.db
+      .prepare(`UPDATE passenger_a2a_tokens SET last_used_at_iso = ? WHERE token_id = ?`)
+      .run(nowIso, row.token_id);
+
+    let scopes: string[] = [];
+    try {
+      const parsed = JSON.parse(row.scopes_json);
+      if (Array.isArray(parsed)) scopes = parsed.filter((x): x is string => typeof x === "string");
+    } catch {
+      scopes = ["openride:quote", "openride:book", "openride:ride:read"];
+    }
+    return {
+      passengerId: row.passenger_id,
+      displayName: row.display_name,
+      emailVerified: true,
+      scopes,
+      tokenId: row.token_id,
+    };
+  }
+
+  purgePassengerA2aTokens(passengerId: string): number {
+    const res = this.db
+      .prepare(`DELETE FROM passenger_a2a_tokens WHERE passenger_id = ?`)
+      .run(passengerId);
+    return Number(res.changes);
   }
 
   deletePassengerAccount(passengerId: string): boolean {

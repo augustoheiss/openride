@@ -5,11 +5,30 @@ import {
   matchesServiceRoleFilter,
   normalizeZone,
   resolveDefaultJobTitle,
+  type AgentAvailabilityStatus,
+  type AgentCancellationPolicySummary,
+  type AgentPaymentPolicy,
+  type AgentReputationSummary,
+  type AgentSafetyCapability,
+  type AgentVehicleSpecs,
+  type AgentWorkingHoursSummary,
   type ComplianceDeclaration,
   type Ed25519PublicKeyJwk,
   type ServiceRole,
   type VehicleClass,
 } from "@openride/protocol";
+
+export interface DirectoryAgentDiscoveryProfile {
+  availabilityStatus?: AgentAvailabilityStatus;
+  workingHours?: AgentWorkingHoursSummary;
+  vehicleSpecs?: AgentVehicleSpecs;
+  languages?: string[];
+  reputation?: AgentReputationSummary;
+  paymentPolicy?: AgentPaymentPolicy;
+  cancellationPolicy?: AgentCancellationPolicySummary;
+  safetyCapabilities?: AgentSafetyCapability[];
+  acceptsOnDemand?: boolean;
+}
 
 export interface DirectoryAgentRecord {
   driverId: string;
@@ -31,8 +50,17 @@ export interface DirectoryAgentRecord {
   h3Cells: string[];
   vehicleClass: VehicleClass;
   acceptsScheduled: boolean;
+  acceptsOnDemand?: boolean;
   supportsHandoff: boolean;
   compliance: ComplianceDeclaration;
+  availabilityStatus?: AgentAvailabilityStatus;
+  workingHours?: AgentWorkingHoursSummary;
+  vehicleSpecs?: AgentVehicleSpecs;
+  languages?: string[];
+  reputation?: AgentReputationSummary;
+  paymentPolicy?: AgentPaymentPolicy;
+  cancellationPolicy?: AgentCancellationPolicySummary;
+  safetyCapabilities?: AgentSafetyCapability[];
   sourceDirectory: string;
   registeredAtIso: string;
   expiresAtIso: string;
@@ -48,6 +76,11 @@ export interface DirectoryStoreQuery {
   vehicleClass?: VehicleClass;
   supportsHandoff?: boolean;
   h3SearchCells?: ReadonlySet<string>;
+  onlineOnly?: boolean;
+  feature?: string;
+  minPassengers?: number;
+  paymentMode?: "pix_on_pickup" | "pix_api_prepaid";
+  minRating?: number;
 }
 
 interface RawRow {
@@ -72,6 +105,7 @@ interface RawRow {
   accepts_scheduled: number;
   supports_handoff: number;
   compliance_json: string;
+  discovery_profile_json: string | null;
   source_directory: string;
   registered_at_iso: string;
   expires_at_iso: string;
@@ -83,6 +117,14 @@ function rowToRecord(row: RawRow): DirectoryAgentRecord {
     ? (JSON.parse(row.service_roles_json) as ServiceRole[])
     : [primaryRole];
   const serviceRoles = parsedRoles.length > 0 ? parsedRoles : [primaryRole];
+  let profile: DirectoryAgentDiscoveryProfile | undefined;
+  if (row.discovery_profile_json) {
+    try {
+      profile = JSON.parse(row.discovery_profile_json) as DirectoryAgentDiscoveryProfile;
+    } catch {
+      profile = undefined;
+    }
+  }
   return {
     driverId: row.driver_id,
     agentDid: row.agent_did ?? undefined,
@@ -112,8 +154,17 @@ function rowToRecord(row: RawRow): DirectoryAgentRecord {
     h3Cells: JSON.parse(row.h3_cells_json) as string[],
     vehicleClass: row.vehicle_class,
     acceptsScheduled: Boolean(row.accepts_scheduled),
+    acceptsOnDemand: profile?.acceptsOnDemand,
     supportsHandoff: Boolean(row.supports_handoff),
     compliance: JSON.parse(row.compliance_json) as ComplianceDeclaration,
+    availabilityStatus: profile?.availabilityStatus,
+    workingHours: profile?.workingHours,
+    vehicleSpecs: profile?.vehicleSpecs,
+    languages: profile?.languages,
+    reputation: profile?.reputation,
+    paymentPolicy: profile?.paymentPolicy,
+    cancellationPolicy: profile?.cancellationPolicy,
+    safetyCapabilities: profile?.safetyCapabilities,
     sourceDirectory: row.source_directory,
     registeredAtIso: row.registered_at_iso,
     expiresAtIso: row.expires_at_iso,
@@ -159,6 +210,7 @@ export class SqliteDirectoryStore {
         accepts_scheduled INTEGER NOT NULL,
         supports_handoff INTEGER NOT NULL,
         compliance_json TEXT NOT NULL,
+        discovery_profile_json TEXT,
         source_directory TEXT NOT NULL,
         registered_at_iso TEXT NOT NULL,
         expires_at_iso TEXT NOT NULL
@@ -183,6 +235,7 @@ export class SqliteDirectoryStore {
       ["attestations_json", "TEXT"],
       ["card_signature_verified", "INTEGER NOT NULL DEFAULT 0"],
       ["signed_at_iso", "TEXT"],
+      ["discovery_profile_json", "TEXT"],
     ];
     for (const [col, def] of additions) {
       if (!colNames.has(col)) {
@@ -210,6 +263,19 @@ export class SqliteDirectoryStore {
         : [primaryRole];
     const jobTitle = record.jobTitle || resolveDefaultJobTitle(primaryRole);
 
+    const discoveryProfile: DirectoryAgentDiscoveryProfile = {
+      availabilityStatus: record.availabilityStatus,
+      workingHours: record.workingHours,
+      vehicleSpecs: record.vehicleSpecs,
+      languages: record.languages,
+      reputation: record.reputation,
+      paymentPolicy: record.paymentPolicy,
+      cancellationPolicy: record.cancellationPolicy,
+      safetyCapabilities: record.safetyCapabilities,
+      acceptsOnDemand: record.acceptsOnDemand,
+    };
+    const hasDiscoveryProfile = Object.values(discoveryProfile).some((v) => v !== undefined);
+
     this.db
       .prepare(
         `INSERT INTO federated_agents (
@@ -218,8 +284,8 @@ export class SqliteDirectoryStore {
           card_signature_verified, signed_at_iso,
           url, city, state, coverage_zones_json,
           h3_cells_json, vehicle_class, accepts_scheduled, supports_handoff,
-          compliance_json, source_directory, registered_at_iso, expires_at_iso
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          compliance_json, discovery_profile_json, source_directory, registered_at_iso, expires_at_iso
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(driver_id) DO UPDATE SET
           agent_did = excluded.agent_did,
           key_thumbprint = excluded.key_thumbprint,
@@ -241,6 +307,7 @@ export class SqliteDirectoryStore {
           accepts_scheduled = excluded.accepts_scheduled,
           supports_handoff = excluded.supports_handoff,
           compliance_json = excluded.compliance_json,
+          discovery_profile_json = excluded.discovery_profile_json,
           source_directory = excluded.source_directory,
           registered_at_iso = excluded.registered_at_iso,
           expires_at_iso = excluded.expires_at_iso`,
@@ -267,6 +334,7 @@ export class SqliteDirectoryStore {
         record.acceptsScheduled ? 1 : 0,
         record.supportsHandoff ? 1 : 0,
         JSON.stringify(record.compliance),
+        hasDiscoveryProfile ? JSON.stringify(discoveryProfile) : null,
         record.sourceDirectory,
         record.registeredAtIso,
         record.expiresAtIso,
@@ -306,6 +374,27 @@ export class SqliteDirectoryStore {
       if (filter.h3SearchCells && filter.h3SearchCells.size > 0) {
         const hit = rec.h3Cells.some((cell) => filter.h3SearchCells!.has(cell));
         if (!hit) return false;
+      }
+      if (filter.onlineOnly && rec.availabilityStatus !== "online_available") {
+        return false;
+      }
+      if (filter.feature) {
+        const wantedFeat = filter.feature.trim().toLowerCase();
+        const feats = rec.vehicleSpecs?.features ?? [];
+        if (!feats.some((f) => f.toLowerCase() === wantedFeat)) return false;
+      }
+      if (filter.minPassengers !== undefined && Number.isFinite(filter.minPassengers)) {
+        const cap =
+          rec.vehicleSpecs?.maxPassengers ??
+          (rec.vehicleClass === "van" ? 7 : 4);
+        if (cap < filter.minPassengers) return false;
+      }
+      if (filter.paymentMode && rec.paymentPolicy?.defaultMode !== filter.paymentMode) {
+        return false;
+      }
+      if (filter.minRating !== undefined && Number.isFinite(filter.minRating)) {
+        const avg = rec.reputation?.approvedRatingAvg;
+        if (avg === null || avg === undefined || avg < filter.minRating) return false;
       }
       return true;
     });

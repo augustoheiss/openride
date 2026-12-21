@@ -36,15 +36,29 @@ import {
 import {
   buildDriverAgentCard,
   signAgentCardInPlace,
+  type AgentDiscoveryProfile,
   type AgentTraceEvent,
 } from "../a2a-helpers.js";
 import { DeterministicNegotiationAdapter } from "../llm/deterministic-fallback-adapter.js";
-import { DriverAgentExecutor, type DriverFinanceActionHandler } from "./driver-executor.js";
+import {
+  DriverAgentExecutor,
+  type DriverBookingConfirmedHook,
+  type DriverFinanceActionHandler,
+  type DriverRideStatusHandler,
+} from "./driver-executor.js";
 import { HandoffCoordinator } from "./handoff-coordinator.js";
 
 export interface AuthenticatedPeerUser extends User {
+  role?: "peer" | "passenger" | "driver";
   scopes?: string[];
 }
+
+export type PassengerA2aAuthResolver = (
+  req: express.Request,
+) =>
+  | Promise<{ passengerId: string; scopes: string[] } | null>
+  | { passengerId: string; scopes: string[] }
+  | null;
 
 interface StoredTaskEntry {
   task: Task;
@@ -253,6 +267,14 @@ export interface StartDriverAgentServerOptions {
   maxTasksInMemory?: number;
   taskTtlMs?: number;
   financeActionHandler?: DriverFinanceActionHandler;
+  /** Optional passenger A2A Bearer / cookie resolver for direct passenger agents */
+  passengerAuth?: PassengerA2aAuthResolver;
+  /** Optional post-confirmation hook (generates 4-digit boarding PIN & share URL) */
+  onBookingConfirmed?: DriverBookingConfirmedHook;
+  /** Optional live ride status handler for openride.ride_status skill */
+  rideStatusHandler?: DriverRideStatusHandler;
+  /** Optional dynamic LGPD-safe discovery profile for AgentCard */
+  discoveryProfile?: AgentDiscoveryProfile;
   /** Optional persistent Ed25519 sovereign identity (auto-generated if omitted) */
   agentIdentity?: AgentIdentityKeyPair;
   /** Optional signed Verifiable Compliance Attestation JWS strings */
@@ -325,6 +347,7 @@ export async function createDriverAgentRuntime(
     keyThumbprint: agentIdentity.keyThumbprint,
     publicKeyJwk: agentIdentity.publicKeyJwk,
     attestations,
+    discoveryProfile: options.discoveryProfile,
   });
   const agentCard = buildDriverAgentCard(policy, boundUrl, cardIdentityOpts());
   let pendingSignaturePromise: Promise<AgentCard> = signAgentCardInPlace(agentCard, agentIdentity);
@@ -356,6 +379,8 @@ export async function createDriverAgentRuntime(
     requirePassengerCancelToken: options.requirePassengerCancelToken,
     trustedMandatePublicKeys: options.trustedMandatePublicKeys,
     financeActionHandler: options.financeActionHandler,
+    onBookingConfirmed: options.onBookingConfirmed,
+    rideStatusHandler: options.rideStatusHandler,
     onTrace: options.onTrace,
   });
 
@@ -365,24 +390,43 @@ export async function createDriverAgentRuntime(
   );
   const requestHandler = new DefaultRequestHandler(agentCard, taskStore, executor);
 
-  const userBuilder: UserBuilder = options.peerAuth
-    ? async (req): Promise<AuthenticatedPeerUser> => {
-        const token = extractBearerToken(req.headers.authorization);
-        if (!token) {
+  const userBuilder: UserBuilder =
+    options.peerAuth || options.passengerAuth
+      ? async (req): Promise<AuthenticatedPeerUser> => {
+          if (options.peerAuth) {
+            const token = extractBearerToken(req.headers.authorization);
+            if (token && !token.startsWith("orp_")) {
+              try {
+                const verified = await options.peerAuth.verifyToken(token, policy.driverId);
+                return {
+                  isAuthenticated: true,
+                  userName: verified.agentId,
+                  role: "peer",
+                  scopes: verified.scopes,
+                };
+              } catch {
+                // Fall through to passenger auth if available
+              }
+            }
+          }
+          if (options.passengerAuth) {
+            try {
+              const pax = await options.passengerAuth(req);
+              if (pax) {
+                return {
+                  isAuthenticated: true,
+                  userName: pax.passengerId,
+                  role: "passenger",
+                  scopes: pax.scopes,
+                };
+              }
+            } catch {
+              // Invalid passenger credentials
+            }
+          }
           return new UnauthenticatedUser();
         }
-        try {
-          const verified = await options.peerAuth!.verifyToken(token, policy.driverId);
-          return {
-            isAuthenticated: true,
-            userName: verified.agentId,
-            scopes: verified.scopes,
-          };
-        } catch {
-          return new UnauthenticatedUser();
-        }
-      }
-    : UserBuilder.noAuthentication;
+      : UserBuilder.noAuthentication;
 
   const router = express.Router();
 

@@ -78,6 +78,12 @@ import { EncryptedKycVault } from "./kyc-vault.js";
 import { SAFETY_VAULT_DEFAULT_TTL_MS, SafetyRecordingVault } from "./safety-recording-vault.js";
 import { startRideLifecycleMonitor, type RideLifecycleMonitorHandle } from "./ride-monitor.js";
 import { decryptBookingSecret } from "./passenger-reputation.js";
+import {
+  buildDriverDiscoveryProfile,
+  buildHubRootAgentCard,
+  createGatewayA2aPassengerHooks,
+  ensureApprovedDriverAttestations,
+} from "./a2a-discovery-helpers.js";
 import { OpenRideBoardService, type OpenRideRequestPublic } from "./open-ride-board.js";
 import { SlidingWindowRateLimiter } from "./rate-limiter.js";
 import {
@@ -520,6 +526,31 @@ export async function startPilotGateway(
     };
   };
 
+  let multiplexerRef: DriverAgentMultiplexer | undefined;
+  const buildAgentDiscoveryProfile = (driverId: string, policyOverride?: DriverPolicy) => {
+    const srv = multiplexerRef?.drivers.get(driverId);
+    const policy = policyOverride ?? srv?.policy;
+    if (!policy) return undefined;
+    return buildDriverDiscoveryProfile({
+      driverId,
+      policy,
+      srv,
+      auth,
+      recommendations,
+      requirePassengerAuth,
+    });
+  };
+  const a2aPassengerHooks = createGatewayA2aPassengerHooks({
+    auth,
+    nowFn,
+    getLedger: () => multiplexer.sharedLedger,
+    kycVaultKey,
+    getPublicBaseUrlFallback: () =>
+      explicitPublicBaseUrl || resolvedPublicBaseUrl || "https://openride.network",
+    buildBookingTrackingSnapshot: (dId, bId, opts) =>
+      buildBookingTrackingSnapshot(dId, bId, opts),
+  });
+
   // Wave 3 — Single-router A2A driver multiplexer + shared SQLite ledger (db/drivers-ledger.sqlite)
   const multiplexer = new DriverAgentMultiplexer({
     dataDir,
@@ -535,9 +566,12 @@ export async function startPilotGateway(
       allowedOrigins: getLocalDriverOrigins,
     }),
     buildFinanceActionHandler: buildDriverFinanceActionHandler,
+    getDiscoveryProfile: (driverId, policy) => buildAgentDiscoveryProfile(driverId, policy),
+    ...a2aPassengerHooks,
     onTrace,
     maxWarmRuntimes: options.maxWarmDriverRuntimes ?? 100,
   });
+  multiplexerRef = multiplexer;
   multiplexer.migrateLegacyPerDriverDatabases(nowFn().toISOString());
   const carpoolStore = new SqliteCarpoolStore(multiplexer.sharedLedger.getDatabase());
 
@@ -614,10 +648,12 @@ export async function startPilotGateway(
 
   const bootAndRegisterDriver = async (policy: DriverPolicy): Promise<RunningDriverAgentServer> => {
     const identity = await agentIdentities.getOrCreateAgentIdentity(policy.driverId);
-    const attestations = agentIdentities.listActiveAttestationJws(
-      policy.driverId,
-      nowFn().getTime(),
-    );
+    const attestations = await ensureApprovedDriverAttestations({
+      policy,
+      auth,
+      agentIdentities,
+      nowMs: nowFn().getTime(),
+    });
     const srv = multiplexer.registerDriver(policy, { identity, attestations });
     await signAgentCardInPlace(srv.agentCard, identity, nowFn().toISOString());
     if (gatewayListening) {
@@ -2145,30 +2181,17 @@ export async function startPilotGateway(
   app.get("/.well-known/agent-card.json", (req, res) => {
     const pubBase = getPublicBaseUrl(req);
     const issuerDoc = agentIdentities.getCachedIssuerPublicDocument();
-    return res.json({
-      name: "OpenRide Federated Mobility & Service Hub",
-      description:
-        "Protocolo aberto A2A + MCP (RFC-0001 & RFC-0002) para mobilidade e serviços físicos descentralizados com taxa R$ 0,00, identidade Ed25519 did:key, atestações LGPD verificáveis e Pix direto.",
-      url: pubBase,
-      version: OPENRIDE_APP_VERSION,
-      protocolVersion: "1.0",
-      capabilities: {
-        streaming: true,
-        pushNotifications: false,
-      },
-      metadata: {
+    return res.json(
+      buildHubRootAgentCard({
+        pubBase,
         mode,
         requireKyc,
-        dispatchProtocolVersion: OPENRIDE_DISPATCH_PROTOCOL_VERSION,
-        dispatchExtensionUri: OPENRIDE_DISPATCH_EXTENSION_URI,
-        directoryEndpoint: `${pubBase}/api/directory/discover`,
-        issuerDocumentUrl: `${pubBase}/.well-known/openride-issuer.json`,
-        revocationsUrl: `${pubBase}/.well-known/openride-revocations.json`,
-        issuerDid: issuerDoc?.issuerDid,
-        supportedRoles: CANONICAL_SERVICE_ROLES.filter((r) => isRoleEnabled(r, enabledRoles)),
+        requirePassengerAuth,
+        enabledRoles,
         activeVerifiedDrivers: drivers.size,
-      },
-    });
+        issuerDid: issuerDoc?.issuerDid,
+      }),
+    );
   });
 
   // RFC-0002 Verifier Node Public Identity Document (Zero PII)
@@ -2272,12 +2295,17 @@ export async function startPilotGateway(
 
     const bearer = extractBearerToken(req.headers.authorization);
     let hasPeerJwt = false;
+    let verifiedPaxToken: ReturnType<typeof auth.verifyPassengerA2aToken> = null;
     if (bearer) {
-      try {
-        await peerAuth.verifyToken(bearer, driverId);
-        hasPeerJwt = true;
-      } catch {
-        hasPeerJwt = false;
+      if (bearer.startsWith("orp_")) {
+        verifiedPaxToken = auth.verifyPassengerA2aToken(bearer, nowFn().getTime());
+      } else {
+        try {
+          await peerAuth.verifyToken(bearer, driverId);
+          hasPeerJwt = true;
+        } catch {
+          hasPeerJwt = false;
+        }
       }
     }
 
@@ -2307,10 +2335,11 @@ export async function startPilotGateway(
         req.headers.cookie,
         nowFn().getTime(),
       );
-      if (!hasPeerJwt && !driverSess && (!paxSess || !paxSess.emailVerified)) {
+      if (!hasPeerJwt && !verifiedPaxToken && !driverSess && (!paxSess || !paxSess.emailVerified)) {
         return res.status(401).json({
           code: "PASSENGER_AUTH_REQUIRED",
-          error: "Autenticação de passageiro verificada (ou JWT peer autorizado) obrigatória para A2A.",
+          error:
+            "Autenticação de passageiro verificada (Cookie, Bearer orp_... ou JWT peer autorizado) obrigatória para A2A.",
         });
       }
     }
@@ -2608,6 +2637,7 @@ export async function startPilotGateway(
     executeSafeCancellation,
     verifyPassengerBookingToken,
     authorizePassengerBookingAccess,
+    buildAgentDiscoveryProfile,
   };
 
   // Mount cohesive domain routers (order preserves exact middleware & route semantics)

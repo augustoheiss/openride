@@ -275,12 +275,21 @@ export const DriverFinanceCpkCheckQuerySchema = z.object({
 });
 export type DriverFinanceCpkCheckQuery = z.infer<typeof DriverFinanceCpkCheckQuerySchema>;
 
+export const RideStatusQuerySchema = z.object({
+  kind: z.literal("openride.ride_status"),
+  requestId: z.string().min(2).max(128).default("status_req"),
+  bookingId: z.string().min(3).max(128),
+  passengerId: z.string().min(2).max(64),
+});
+export type RideStatusQuery = z.infer<typeof RideStatusQuerySchema>;
+
 export const OpenRideActionSchema = z.discriminatedUnion("kind", [
   RideQuoteRequestSchema,
   RideHandoffRequestSchema,
   RideCounterOfferSchema,
   RideConfirmCommandSchema,
   RideCancelCommandSchema,
+  RideStatusQuerySchema,
   DriverFinanceSummaryQuerySchema,
   DriverFinanceAnalystContextQuerySchema,
   DriverFinanceRecordEntryActionSchema,
@@ -350,6 +359,8 @@ export const RejectionCodeSchema = z.enum([
   "SCHEDULE_IN_PAST",
   "INVALID_CANCEL_TOKEN",
   "UNAUTHORIZED_FINANCE_ACCESS",
+  "PASSENGER_SPOOFING_BLOCKED",
+  "BOOKING_NOT_FOUND",
   "CAPABILITY_MISMATCH",
   "CARPOOL_COST_CAP_EXCEEDED",
   "INVALID_ACTION",
@@ -422,6 +433,8 @@ export const RideBookingReceiptSchema = z.object({
   fareBrl: z.number().positive(),
   paymentSettlement: PaymentSettlementReceiptSchema,
   mandateVerification: MandateVerificationSummarySchema.optional(),
+  boardingPin: z.string().regex(/^\d{4}$/).optional(),
+  shareTrackingUrl: z.string().url().optional(),
   confirmedAtIso: z.string().datetime({ offset: true }),
 });
 export type RideBookingReceipt = z.infer<typeof RideBookingReceiptSchema>;
@@ -460,11 +473,50 @@ export const DriverFinanceResponseSchema = z.object({
 });
 export type DriverFinanceResponse = z.infer<typeof DriverFinanceResponseSchema>;
 
+export const RideStatusResponseSchema = z.object({
+  kind: z.literal("openride.ride_status_response"),
+  requestId: z.string().min(1).max(128),
+  bookingId: z.string().min(3).max(128),
+  driverId: z.string().min(2).max(64),
+  liveStatus: z.enum([
+    "CONFIRMED",
+    "EN_ROUTE_PICKUP",
+    "ARRIVED_PICKUP",
+    "IN_PROGRESS",
+    "COMPLETED",
+    "CANCELLED",
+  ]),
+  boardingPin: z.string().regex(/^\d{4}$/).optional(),
+  boardingPinVerifiedAtIso: z.string().datetime({ offset: true }).optional(),
+  shareTrackingUrl: z.string().url().optional(),
+  driverPosition: z
+    .object({
+      lat: z.number().min(-90).max(90),
+      lng: z.number().min(-180).max(180),
+      speedKmh: z.number().min(0).optional(),
+      headingDeg: z.number().min(0).max(360).optional(),
+    })
+    .optional(),
+  etaMinutes: z.number().int().min(0).optional(),
+  remainingKm: z.number().min(0).optional(),
+  sosAlert: z
+    .object({
+      triggeredAtIso: z.string().datetime({ offset: true }),
+      triggeredBy: z.enum(["passenger", "driver"]),
+    })
+    .optional(),
+  recordingActiveByDriver: z.boolean().optional(),
+  recordingActiveByPassenger: z.boolean().optional(),
+  updatedAtIso: z.string().datetime({ offset: true }),
+});
+export type RideStatusResponse = z.infer<typeof RideStatusResponseSchema>;
+
 export const OpenRideResponseSchema = z.discriminatedUnion("kind", [
   RideQuoteOfferSchema,
   RideRejectionSchema,
   RideBookingReceiptSchema,
   RideCancellationReceiptSchema,
+  RideStatusResponseSchema,
   DriverFinanceResponseSchema,
 ]);
 export type OpenRideResponse = z.infer<typeof OpenRideResponseSchema>;
