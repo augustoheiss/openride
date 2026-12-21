@@ -45,6 +45,8 @@ import type { SupportPixConfig } from "../support-pix.js";
 import type { DriverAgentMultiplexer } from "../driver-multiplexer.js";
 import type { AgentIdentityStore } from "../agent-identity-store.js";
 import type { SqliteCarpoolStore } from "../carpool-store.js";
+import type { SafetyRecordingVault } from "../safety-recording-vault.js";
+import type { RideLifecycleMonitorHandle } from "../ride-monitor.js";
 
 export interface RecentOfferEntry {
   offer: RideQuoteOffer;
@@ -96,10 +98,39 @@ export interface BookingTrackingSnapshot {
   fareCents: number;
   scheduledAtIso?: string;
   estimatedEndAtIso?: string;
+  arrivedPickupAtIso?: string;
+  boardingPin?: string;
+  boardingPinVerifiedAtIso?: string;
+  shareTrackingUrl?: string;
   passengerBoardingConfirmedAtIso?: string;
   driverBoardingConfirmedAtIso?: string;
   terminatedEarlyReason?: string;
   terminatedAtPosition?: { lat: number; lng: number };
+  sosAlert?: {
+    triggeredAtIso: string;
+    triggeredBy: "passenger" | "driver";
+    lat?: number;
+    lng?: number;
+  };
+  gpsStaleWarning?: boolean;
+  recordingStatus?: {
+    passengerActive: boolean;
+    driverActive: boolean;
+    totalRecordingsByPassenger: number;
+    totalRecordingsByDriver: number;
+  };
+  dynamicEta?: {
+    target: "pickup" | "dropoff";
+    distanceKm: number;
+    etaMin: number;
+  };
+  breadcrumbs?: Array<{
+    lat: number;
+    lng: number;
+    speedKmh?: number;
+    headingDeg?: number;
+    recordedAtIso: string;
+  }>;
   cancelledBy?: string;
   cancelReason?: string;
   pickup?: { lat: number; lng: number; label: string };
@@ -108,9 +139,17 @@ export interface BookingTrackingSnapshot {
     lat: number;
     lng: number;
     speedKmh: number;
+    headingDeg?: number;
     updatedAtIso: string;
   };
   updatedAtIso: string;
+}
+
+export interface PassengerBookingAuthResult {
+  authorized: boolean;
+  mode?: "session" | "token";
+  token?: string;
+  passengerId?: string;
 }
 
 export interface GatewayRouteContext {
@@ -125,8 +164,11 @@ export interface GatewayRouteContext {
   supportPixConfig: SupportPixConfig | null | undefined;
   dataDir: string;
   networkSecret: string;
+  kycVaultKey: string;
   pixWebhookSecret: string;
   requirePassengerAuth: boolean;
+  strictRideLifecycle: boolean;
+  googleOAuthFetchImpl?: typeof fetch;
   legalOperatorName: string;
   legalContactEmail: string | null | undefined;
   reviewerAlertEmail: string | null | undefined;
@@ -140,6 +182,8 @@ export interface GatewayRouteContext {
   agentIdentities: AgentIdentityStore;
   carpoolStore: SqliteCarpoolStore;
   kycVault: EncryptedKycVault;
+  safetyVault: SafetyRecordingVault;
+  rideMonitor: RideLifecycleMonitorHandle;
   avatarStore: DriverAvatarStore;
   rideChat: RideChatService;
   recommendations: RecommendationService;
@@ -202,6 +246,7 @@ export interface GatewayRouteContext {
   liveFeedSseClients: Map<string, Set<express.Response>>;
   openRequestStreamClients: Map<string, Set<express.Response>>;
   bookingTrackingClients: Map<string, Set<express.Response>>;
+  shareTrackingClients: Map<string, Set<express.Response>>;
   telemetrySseClients: Set<express.Response>;
   telemetrySseByIp: Map<string, number>;
 
@@ -255,8 +300,19 @@ export interface GatewayRouteContext {
   buildBookingTrackingSnapshot: (
     driverId: string,
     bookingId: string,
-    passengerToken?: string,
+    passengerTokenOrOpts?:
+      | string
+      | {
+          passengerToken?: string;
+          includePrivateSecrets?: boolean;
+          publicShareMode?: boolean;
+        },
   ) => BookingTrackingSnapshot | null;
+  authorizePassengerBookingAccess: (
+    req: express.Request,
+    driverId: string,
+    bookingId: string,
+  ) => PassengerBookingAuthResult;
   pushBookingChatEvent: (driverId: string, bookingId: string, message: unknown) => void;
   pushBookingNudgeEvent: (
     driverId: string,

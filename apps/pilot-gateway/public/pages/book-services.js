@@ -391,6 +391,11 @@
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
+        if (data.code === "PASSENGER_AUTH_REQUIRED") {
+          const det = document.getElementById("paxAuthDetails");
+          if (det) det.open = true;
+          document.getElementById("passengerAuthCard")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
         if (msgEl) msgEl.innerHTML = `<span class="error">${esc(data.error || "Não foi possível reservar.")}</span>`;
         return;
       }

@@ -1,4 +1,4 @@
-const CACHE_NAME = "openride-shell-v0.19.0";
+const CACHE_NAME = "openride-shell-v0.20.0";
 const SHELL_URLS = [
   "/meu-painel",
   "/central",
@@ -6,7 +6,9 @@ const SHELL_URLS = [
   "/assets/openride-ui.css",
   "/assets/openride-ui.js",
   "/assets/openride-local-wallet.js",
+  "/assets/openride-safety-recorder.js",
   "/assets/pages/central.js",
+  "/assets/pages/track.js",
   "/assets/pages/driver/state.js",
   "/assets/pages/driver/wallet.js",
   "/assets/pages/driver/kyc.js",

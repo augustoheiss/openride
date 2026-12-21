@@ -75,6 +75,9 @@ import {
 } from "./maps-guardrail.js";
 import { parseNaturalRideIntentAsync } from "./intent-parser.js";
 import { EncryptedKycVault } from "./kyc-vault.js";
+import { SAFETY_VAULT_DEFAULT_TTL_MS, SafetyRecordingVault } from "./safety-recording-vault.js";
+import { startRideLifecycleMonitor, type RideLifecycleMonitorHandle } from "./ride-monitor.js";
+import { decryptBookingSecret } from "./passenger-reputation.js";
 import { OpenRideBoardService, type OpenRideRequestPublic } from "./open-ride-board.js";
 import { SlidingWindowRateLimiter } from "./rate-limiter.js";
 import {
@@ -115,18 +118,23 @@ import {
   type DriverFinanceContext,
 } from "./routes/wallet-routes.js";
 import {
+  computeDynamicEtaKmMin,
   getClientIp,
   safeWriteSse,
   timingSafeEqualString,
   validateRealModeSecrets,
 } from "./gateway-helpers.js";
-import type { GatewayRouteContext } from "./routes/gateway-context.js";
+import type { GatewayRouteContext, PassengerBookingAuthResult } from "./routes/gateway-context.js";
 import { createAdminRouter } from "./routes/admin-routes.js";
 import { createDriverAuthRouter } from "./routes/driver-auth-routes.js";
 import { createDriverOpsRouter } from "./routes/driver-ops-routes.js";
 import { createOpenRequestsRouter } from "./routes/open-requests-routes.js";
 import { createPassengerAuthRouter } from "./routes/passenger-auth-routes.js";
 import { createPublicBookingRouter } from "./routes/public-booking-routes.js";
+import {
+  createSafetyRecordingRouter,
+  summarizeBookingRecordingStatus,
+} from "./routes/safety-recording-routes.js";
 import { createTelemetryDirectoryRouter } from "./routes/telemetry-directory-routes.js";
 
 export { validateRealModeSecrets };
@@ -191,8 +199,14 @@ export interface PilotGatewayOptions {
   reviewerAlertEmail?: string;
   /** Legal forum description displayed on /termos and /privacidade */
   legalForum?: string;
-  /** Require passengers to log in with a verified email/Google account before requesting rides (default false) */
+  /** Require passengers to log in with a verified email/Google account before requesting rides */
   requirePassengerAuth?: boolean;
+  /** Enforce monotonic ride lifecycle (CONFIRMED -> EN_ROUTE_PICKUP -> ARRIVED_PICKUP -> IN_PROGRESS -> COMPLETED + boarding PIN) */
+  strictRideLifecycle?: boolean;
+  /** Periodic interval (ms) for scheduled ride reminders & stale-GPS watchdog (default 60_000) */
+  rideMonitorIntervalMs?: number;
+  /** Optional custom fetch implementation for Google OAuth & Google Drive uploads (for tests) */
+  googleOAuthFetchImpl?: typeof fetch;
   /** Optional Google OAuth 2.0 credentials (defaults to OPENRIDE_GOOGLE_CLIENT_ID / SECRET env) */
   googleOAuth?: Partial<GoogleOAuthConfig> | null;
   /** Optional Wave 12 zero-card Maps Guardrail configuration (HERE / Geoapify / LocationIQ + SQLite cache) */
@@ -220,6 +234,8 @@ export interface RunningPilotGateway {
   agentIdentities: AgentIdentityStore;
   carpoolStore: SqliteCarpoolStore;
   kycVault: EncryptedKycVault;
+  safetyVault: SafetyRecordingVault;
+  rideMonitor: RideLifecycleMonitorHandle;
   avatarStore: DriverAvatarStore;
   rideChat: RideChatService;
   recommendations: RecommendationService;
@@ -313,15 +329,25 @@ export async function startPilotGateway(
   );
   await agentIdentities.ensureIssuerIdentity(deriveIssuerDidFromBaseUrl(initialIssuerBase));
   const kycVault = new EncryptedKycVault(path.join(dataDir, "kyc-vault"), kycVaultKey);
+  const safetyVault = new SafetyRecordingVault(path.join(dataDir, "safety-vault"), kycVaultKey);
   const avatarStore = new DriverAvatarStore(path.join(dataDir, "avatars"));
   const rideChat = new RideChatService(path.join(dataDir, "db", "chat.sqlite"));
   const recommendations = new RecommendationService(
     path.join(dataDir, "db", "recommendations.sqlite"),
     networkSecret,
   );
+  const isProdDefault = process.env.NODE_ENV === "production";
   const requirePassengerAuth =
     options.requirePassengerAuth ??
-    process.env.OPENRIDE_REQUIRE_PASSENGER_AUTH?.toLowerCase() === "true";
+    (process.env.OPENRIDE_REQUIRE_PASSENGER_AUTH !== undefined
+      ? process.env.OPENRIDE_REQUIRE_PASSENGER_AUTH.toLowerCase() === "true"
+      : isProdDefault);
+  const strictRideLifecycle =
+    options.strictRideLifecycle ??
+    (process.env.OPENRIDE_STRICT_RIDE_LIFECYCLE !== undefined
+      ? process.env.OPENRIDE_STRICT_RIDE_LIFECYCLE.toLowerCase() === "true"
+      : isProdDefault);
+  const googleOAuthFetchImpl = options.googleOAuthFetchImpl;
   const googleOAuth =
     options.googleOAuth === null ? null : resolveGoogleOAuthConfigFromEnv(options.googleOAuth);
   // LGPD housekeeping: purge any abandoned KYC documents older than 7 days on startup & periodically,
@@ -1467,6 +1493,7 @@ export async function startPilotGateway(
 
   // Live passenger booking tracking SSE clients (keyed by `${driverId}:${bookingId}`)
   const bookingTrackingClients = new Map<string, Set<express.Response>>();
+  const shareTrackingClients = new Map<string, Set<express.Response>>();
   const buildAvatarScopedToken = (driverId: string, bookingId: string, cancelToken: string): string => {
     return crypto
       .createHmac("sha256", networkSecret)
@@ -1474,13 +1501,14 @@ export async function startPilotGateway(
       .digest("base64url");
   };
 
+  // SEC-P1-4 fix: ALWAYS derive scoped `?at=` from settlement.cancelTokenHash when bookingId is present (even on SSE without raw token)
   const buildDriverAvatarUrl = (
     driverId: string,
     bookingContext?: { bookingId: string; token?: string },
   ): string | undefined => {
     if (!avatarStore.hasAvatar(driverId)) return undefined;
     const base = `/api/public/drivers/${encodeURIComponent(driverId)}/avatar`;
-    if (bookingContext?.bookingId && bookingContext?.token) {
+    if (bookingContext?.bookingId) {
       const srv = drivers.get(driverId);
       const settlement = srv?.ledger.getBookingSettlement(driverId, bookingContext.bookingId);
       if (settlement?.cancelTokenHash) {
@@ -1491,7 +1519,9 @@ export async function startPilotGateway(
         );
         return `${base}?bookingId=${encodeURIComponent(bookingContext.bookingId)}&at=${encodeURIComponent(scopedAt)}`;
       }
-      return `${base}?bookingId=${encodeURIComponent(bookingContext.bookingId)}&token=${encodeURIComponent(bookingContext.token)}`;
+      if (bookingContext.token) {
+        return `${base}?bookingId=${encodeURIComponent(bookingContext.bookingId)}&token=${encodeURIComponent(bookingContext.token)}`;
+      }
     }
     const privacy = auth.getDriverProfilePrivacy(driverId);
     return privacy.showAvatarPublicly ? base : undefined;
@@ -1500,8 +1530,15 @@ export async function startPilotGateway(
   const buildBookingTrackingSnapshot = (
     driverId: string,
     bookingId: string,
-    passengerToken?: string,
+    passengerTokenOrOpts?: string | { passengerToken?: string; includePrivateSecrets?: boolean; publicShareMode?: boolean },
   ) => {
+    const opts = typeof passengerTokenOrOpts === "string"
+      ? { passengerToken: passengerTokenOrOpts, includePrivateSecrets: true, publicShareMode: false }
+      : {
+          passengerToken: passengerTokenOrOpts?.passengerToken,
+          includePrivateSecrets: passengerTokenOrOpts?.includePrivateSecrets ?? false,
+          publicShareMode: passengerTokenOrOpts?.publicShareMode ?? false,
+        };
     const srv = drivers.get(driverId);
     if (!srv) return null;
     const slot = srv.ledger.getBookingById(driverId, bookingId);
@@ -1510,28 +1547,55 @@ export async function startPilotGateway(
     if (!slot && !settlement && !tracking) return null;
     const vehicle = auth.getVehicleInfo(driverId);
     const hasVehicle = Boolean(vehicle.model || vehicle.color || vehicle.plate || vehicle.year);
-    const completedRidesCount = srv.ledger.countCompletedRides?.(driverId) ?? 0;
-    const driverAvatarUrl = buildDriverAvatarUrl(driverId, { bookingId, token: passengerToken });
+    const liveStatus =
+      tracking?.liveStatus ??
+      (settlement?.rideStatus === "COMPLETED" ? "COMPLETED" : settlement?.rideStatus === "CANCELLED" ? "CANCELLED" : "CONFIRMED");
+    // SEC-P0-3: Only expose live driver GPS position when actively en-route / arrived / in-progress!
+    const exposeDriverPos =
+      (liveStatus === "EN_ROUTE_PICKUP" || liveStatus === "ARRIVED_PICKUP" || liveStatus === "IN_PROGRESS") &&
+      tracking?.driverLat !== undefined &&
+      tracking?.driverLng !== undefined;
+    const driverPosition = exposeDriverPos
+      ? { lat: tracking!.driverLat!, lng: tracking!.driverLng!, speedKmh: tracking!.driverSpeedKmh ?? 0, headingDeg: tracking!.driverHeadingDeg, updatedAtIso: tracking!.updatedAtIso }
+      : undefined;
+    const etaTarget =
+      driverPosition && liveStatus === "EN_ROUTE_PICKUP" && tracking?.pickupLat !== undefined && tracking?.pickupLng !== undefined
+        ? { target: "pickup" as const, to: { lat: tracking.pickupLat, lng: tracking.pickupLng } }
+        : driverPosition && liveStatus === "IN_PROGRESS" && tracking?.dropoffLat !== undefined && tracking?.dropoffLng !== undefined
+          ? { target: "dropoff" as const, to: { lat: tracking.dropoffLat, lng: tracking.dropoffLng } }
+          : null;
+    const dynamicEta = etaTarget && driverPosition
+      ? { target: etaTarget.target, ...computeDynamicEtaKmMin(driverPosition, etaTarget.to, driverPosition.speedKmh) }
+      : undefined;
+    const breadcrumbs = liveStatus === "CONFIRMED"
+      ? []
+      : multiplexer.sharedLedger.listRouteBreadcrumbs(driverId, bookingId, 60).map((b) => ({
+          lat: b.lat, lng: b.lng, speedKmh: b.speedKmh, headingDeg: b.headingDeg, recordedAtIso: b.recordedAtIso,
+        }));
+    const recordingStatus = summarizeBookingRecordingStatus(
+      multiplexer.sharedLedger.listSafetyRecordingsForBooking(driverId, bookingId),
+    );
+    const includeSecrets = Boolean(opts.includePrivateSecrets && !opts.publicShareMode);
+    const rawPin = includeSecrets ? decryptBookingSecret(tracking?.boardingPinEnc, kycVaultKey) : undefined;
+    const rawShare = includeSecrets ? decryptBookingSecret(tracking?.shareTokenEnc, kycVaultKey) : undefined;
     return {
       bookingId,
       driverId,
       driverDisplayName: srv.policy.displayName,
       driverVehicle: hasVehicle ? vehicle : undefined,
       driverHasAvatar: avatarStore.hasAvatar(driverId),
-      driverAvatarUrl,
-      driverCompletedRidesCount: completedRidesCount,
-      liveStatus:
-        tracking?.liveStatus ??
-        (settlement?.rideStatus === "COMPLETED"
-          ? "COMPLETED"
-          : settlement?.rideStatus === "CANCELLED"
-            ? "CANCELLED"
-            : "CONFIRMED"),
+      driverAvatarUrl: buildDriverAvatarUrl(driverId, { bookingId, token: opts.passengerToken }),
+      driverCompletedRidesCount: srv.ledger.countCompletedRides?.(driverId) ?? 0,
+      liveStatus,
       paymentMethod: settlement?.paymentMethod ?? "pix_on_pickup",
       paymentStatus: settlement?.paymentStatus ?? "pay_on_pickup",
       fareCents: settlement?.grossFareCents ?? slot?.fareCents ?? 0,
       scheduledAtIso: slot?.startAtIso,
       estimatedEndAtIso: slot?.endAtIso,
+      arrivedPickupAtIso: tracking?.arrivedPickupAtIso,
+      boardingPin: rawPin,
+      boardingPinVerifiedAtIso: tracking?.boardingPinVerifiedAtIso,
+      shareTrackingUrl: rawShare ? `${resolvedPublicBaseUrl}/track/${rawShare}` : undefined,
       passengerBoardingConfirmedAtIso: tracking?.passengerBoardingConfirmedAtIso,
       driverBoardingConfirmedAtIso: tracking?.driverBoardingConfirmedAtIso,
       terminatedEarlyReason: tracking?.terminatedEarlyReason,
@@ -1539,6 +1603,13 @@ export async function startPilotGateway(
         tracking?.terminatedAtLat !== undefined && tracking?.terminatedAtLng !== undefined
           ? { lat: tracking.terminatedAtLat, lng: tracking.terminatedAtLng }
           : undefined,
+      sosAlert: tracking?.sosTriggeredAtIso
+        ? { triggeredAtIso: tracking.sosTriggeredAtIso, triggeredBy: tracking.sosTriggeredBy ?? "passenger", lat: tracking.sosLat, lng: tracking.sosLng }
+        : undefined,
+      gpsStaleWarning: rideMonitor.isGpsStale(driverId, bookingId, nowFn().getTime()),
+      recordingStatus,
+      dynamicEta,
+      breadcrumbs,
       cancelledBy: settlement?.cancelledBy,
       cancelReason: settlement?.cancelReason,
       pickup:
@@ -1549,15 +1620,7 @@ export async function startPilotGateway(
         tracking?.dropoffLat !== undefined && tracking?.dropoffLng !== undefined
           ? { lat: tracking.dropoffLat, lng: tracking.dropoffLng, label: tracking.dropoffLabel ?? "Destino" }
           : undefined,
-      driverPosition:
-        tracking?.driverLat !== undefined && tracking?.driverLng !== undefined
-          ? {
-              lat: tracking.driverLat,
-              lng: tracking.driverLng,
-              speedKmh: tracking.driverSpeedKmh ?? 0,
-              updatedAtIso: tracking.updatedAtIso,
-            }
-          : undefined,
+      driverPosition,
       updatedAtIso: tracking?.updatedAtIso ?? settlement?.updatedAtIso ?? new Date().toISOString(),
     };
   };
@@ -1595,17 +1658,66 @@ export async function startPilotGateway(
   const pushBookingTrackingUpdate = (driverId: string, bookingId: string) => {
     const key = `${driverId}:${bookingId}`;
     const targets = bookingTrackingClients.get(key);
-    if (!targets || targets.size === 0) return;
-    const snap = buildBookingTrackingSnapshot(driverId, bookingId);
-    if (!snap) return;
-    const payload = `data: ${JSON.stringify(snap)}\n\n`;
-    for (const res of [...targets]) {
-      safeWriteSse(res, payload, () => {
-        targets.delete(res);
-        if (targets.size === 0) bookingTrackingClients.delete(key);
+    if (targets && targets.size > 0) {
+      const snap = buildBookingTrackingSnapshot(driverId, bookingId, {
+        includePrivateSecrets: true,
       });
+      if (snap) {
+        const payload = `data: ${JSON.stringify(snap)}\n\n`;
+        for (const res of [...targets]) {
+          safeWriteSse(res, payload, () => {
+            targets.delete(res);
+            if (targets.size === 0) bookingTrackingClients.delete(key);
+          });
+        }
+      }
+    }
+    const shareTargets = shareTrackingClients.get(key);
+    if (shareTargets && shareTargets.size > 0) {
+      const pubSnap = buildBookingTrackingSnapshot(driverId, bookingId, {
+        publicShareMode: true,
+        includePrivateSecrets: false,
+      });
+      if (pubSnap) {
+        const payload = `data: ${JSON.stringify(pubSnap)}\n\n`;
+        for (const res of [...shareTargets]) {
+          safeWriteSse(res, payload, () => {
+            shareTargets.delete(res);
+            if (shareTargets.size === 0) shareTrackingClients.delete(key);
+          });
+        }
+      }
     }
   };
+
+  // Wave 21/22 background housekeeping: 7-day encrypted safety vault purge (respects SOS legal hold) + scheduled ride monitor
+  const runSafetyVaultPurgeSync = (nowMs: number = nowFn().getTime()) => {
+    const protectedIds = multiplexer.sharedLedger.listLegalHoldVaultFileIds();
+    const purgedIds = safetyVault.purgeExpiredFiles(SAFETY_VAULT_DEFAULT_TTL_MS, nowMs, protectedIds);
+    if (purgedIds.length > 0) {
+      multiplexer.sharedLedger.reconcilePurgedSafetyVaultFiles(
+        purgedIds,
+        new Date(nowMs).toISOString(),
+      );
+    }
+  };
+  runSafetyVaultPurgeSync();
+  const safetyVaultPurgeTimer = setInterval(() => {
+    try {
+      runSafetyVaultPurgeSync();
+    } catch {
+      // Best-effort periodic LGPD housekeeping
+    }
+  }, 6 * 3_600_000);
+  safetyVaultPurgeTimer.unref();
+
+  const rideMonitor = startRideLifecycleMonitor({
+    sharedLedger: multiplexer.sharedLedger,
+    liveNotifications,
+    onTrackingChanged: pushBookingTrackingUpdate,
+    nowFn,
+    intervalMs: options.rideMonitorIntervalMs,
+  });
 
   // Throttled 1s telemetry SSE broadcast + immediate push helper for live GPS online/offline transitions
   const telemetrySseClients = new Set<express.Response>();
@@ -1652,7 +1764,11 @@ export async function startPilotGateway(
     res.setHeader("X-Frame-Options", "DENY");
     res.setHeader(
       "Content-Security-Policy",
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https://*.tile.openstreetmap.org https://tile.openstreetmap.org; connect-src 'self'; font-src 'self' data: https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https://*.tile.openstreetmap.org https://tile.openstreetmap.org; media-src 'self' blob:; connect-src 'self'; font-src 'self' data: https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+    );
+    res.setHeader(
+      "Permissions-Policy",
+      "microphone=(self), camera=(self), geolocation=(self), payment=(), usb=()",
     );
 
     // SEC-A6: Defense-in-depth CSRF Origin / Sec-Fetch-Site verification on browser mutating requests
@@ -1769,7 +1885,10 @@ export async function startPilotGateway(
     }),
   );
 
-  // SEC-A2: Restrict global JSON body limit to 256kb; allow 8mb ONLY on explicit upload/import endpoints
+  // SEC-A2: Restrict global JSON body limit to 256kb; allow larger payloads ONLY on explicit upload/import endpoints
+  const safetyMediaJsonParser = express.json({ limit: "22mb" });
+  app.use("/api/bookings/:driverId/:bookingId/recordings/:recordingId/upload-vault", safetyMediaJsonParser);
+  app.use("/api/bookings/:driverId/:bookingId/recordings/:recordingId/upload-drive", safetyMediaJsonParser);
   const largeJsonParser = express.json({ limit: "8mb" });
   app.use("/api/me/verification/documents", largeJsonParser);
   app.use("/api/me/avatar", largeJsonParser);
@@ -1993,6 +2112,10 @@ export async function startPilotGateway(
   });
   app.get("/book/:driverId", (_req, res) => {
     res.sendFile(path.join(publicDir, "book.html"));
+  });
+  app.get("/track/:shareToken", (_req, res) => {
+    res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
+    res.sendFile(path.join(publicDir, "track.html"));
   });
   app.get("/driver/:driverId", (_req, res) => {
     res.sendFile(path.join(publicDir, "driver.html"));
@@ -2228,6 +2351,45 @@ export async function startPilotGateway(
       return timingSafeEqualString(providedHash, settlement.cancelTokenHash);
     };
 
+  const authorizePassengerBookingAccess = (
+      req: express.Request,
+      driverId: string,
+      bookingId: string,
+    ): PassengerBookingAuthResult => {
+      const srv = drivers.get(driverId);
+      const ledger = srv?.ledger ?? multiplexer.sharedLedger;
+      const settlement = ledger.getBookingSettlement(driverId, bookingId);
+      const paxSession = resolveSessionPassenger(req);
+      if (paxSession && settlement && settlement.passengerId === paxSession.passengerId) {
+        return {
+          authorized: true,
+          mode: "session",
+          passengerId: paxSession.passengerId,
+        };
+      }
+      const headerToken =
+        typeof req.headers["x-openride-booking-token"] === "string"
+          ? req.headers["x-openride-booking-token"].trim()
+          : "";
+      const bodyToken =
+        typeof req.body?.cancelToken === "string"
+          ? req.body.cancelToken.trim()
+          : typeof req.body?.token === "string"
+            ? req.body.token.trim()
+            : "";
+      const queryToken = typeof req.query.token === "string" ? req.query.token.trim() : "";
+      const rawToken = headerToken || bodyToken || queryToken;
+      if (rawToken && verifyPassengerBookingToken(driverId, bookingId, rawToken)) {
+        return {
+          authorized: true,
+          mode: "token",
+          token: rawToken,
+          passengerId: settlement?.passengerId,
+        };
+      }
+      return { authorized: false };
+    };
+
   const executeSafeCancellation = async (input: {
       srv: RunningDriverAgentServer;
       bookingId: string;
@@ -2332,8 +2494,11 @@ export async function startPilotGateway(
     supportPixConfig,
     dataDir,
     networkSecret,
+    kycVaultKey,
     pixWebhookSecret,
     requirePassengerAuth,
+    strictRideLifecycle,
+    googleOAuthFetchImpl,
     legalOperatorName,
     legalContactEmail,
     reviewerAlertEmail,
@@ -2345,6 +2510,8 @@ export async function startPilotGateway(
     agentIdentities,
     carpoolStore,
     kycVault,
+    safetyVault,
+    rideMonitor,
     avatarStore,
     rideChat,
     recommendations,
@@ -2403,6 +2570,7 @@ export async function startPilotGateway(
     liveFeedSseClients,
     openRequestStreamClients,
     bookingTrackingClients,
+    shareTrackingClients,
     telemetrySseClients,
     telemetrySseByIp,
     resolveSessionDriver,
@@ -2439,6 +2607,7 @@ export async function startPilotGateway(
     clearDriverLivePresence,
     executeSafeCancellation,
     verifyPassengerBookingToken,
+    authorizePassengerBookingAccess,
   };
 
   // Mount cohesive domain routers (order preserves exact middleware & route semantics)
@@ -2450,6 +2619,7 @@ export async function startPilotGateway(
   app.use(createTelemetryDirectoryRouter(routeCtx));
   app.use(createOpenRequestsRouter(routeCtx));
   app.use(createCarpoolRouter(routeCtx));
+  app.use(createSafetyRecordingRouter(routeCtx));
 
 
   // Mount Wave 9.3 Sovereign Driver Wallet + Assistente Moeda / Sekundo API Router
@@ -2597,6 +2767,8 @@ export async function startPilotGateway(
     agentIdentities,
     carpoolStore,
     kycVault,
+    safetyVault,
+    rideMonitor,
     avatarStore,
     rideChat,
     recommendations,
@@ -2612,9 +2784,11 @@ export async function startPilotGateway(
     server,
     async close() {
       fleetSimulator.stop();
+      rideMonitor.stop();
       clearInterval(telemetryBroadcastTimer);
       clearInterval(directoryRefreshTimer);
       clearInterval(kycPurgeTimer);
+      clearInterval(safetyVaultPurgeTimer);
       for (const res of telemetrySseClients) res.end();
       telemetrySseClients.clear();
       telemetrySseByIp.clear();
@@ -2631,6 +2805,11 @@ export async function startPilotGateway(
         for (const res of bucket) res.end();
         bucket.clear();
       }
+      for (const bucket of shareTrackingClients.values()) {
+        for (const res of bucket) res.end();
+        bucket.clear();
+      }
+      shareTrackingClients.clear();
       for (const bucket of openRequestStreamClients.values()) {
         for (const res of bucket) res.end();
         bucket.clear();
@@ -2677,7 +2856,17 @@ if (isDirectEntry) {
       );
     }
   }
-  startPilotGateway({ strictProductionSecrets: isProdReal })
+  startPilotGateway({
+    strictProductionSecrets: isProdReal,
+    requirePassengerAuth:
+      process.env.OPENRIDE_REQUIRE_PASSENGER_AUTH !== undefined
+        ? process.env.OPENRIDE_REQUIRE_PASSENGER_AUTH.toLowerCase() === "true"
+        : effectiveMode === "real",
+    strictRideLifecycle:
+      process.env.OPENRIDE_STRICT_RIDE_LIFECYCLE !== undefined
+        ? process.env.OPENRIDE_STRICT_RIDE_LIFECYCLE.toLowerCase() === "true"
+        : effectiveMode === "real",
+  })
     .then((gw) => {
       console.log(`\nOpenRide Pilot Gateway v${OPENRIDE_APP_VERSION} [MODO=${gw.mode.toUpperCase()} · KYC_CNH_EAR=${gw.requireKyc ? "ON" : "OFF"}] em ${gw.url}`);
       console.log(`  • Mapa Vivo & Raio-X da Via:   ${gw.url}/map`);

@@ -32,7 +32,7 @@ export const PASSENGER_SESSION_COOKIE_NAME = "openride_pax_session" as const;
 export const OAUTH_STATE_COOKIE_NAME = "openride_oauth_state" as const;
 export const GOOGLE_SIGNUP_COOKIE_NAME = "openride_google_signup" as const;
 export const GOOGLE_SIGNUP_TTL_SECONDS = 900 as const;
-export const CURRENT_TERMS_VERSION = "2026-12-19-v3" as const;
+export const CURRENT_TERMS_VERSION = "2026-12-20-v4" as const;
 
 export const DriverRegisterInputSchema = z.object({
   email: z.string().email().max(120),
@@ -902,6 +902,29 @@ export class DriverAuthService {
       }
       if (!accountColNames.has("last_gps_updated_at_iso")) {
         this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN last_gps_updated_at_iso TEXT;`);
+      }
+      if (!accountColNames.has("google_drive_refresh_token_enc")) {
+        this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN google_drive_refresh_token_enc TEXT;`);
+      }
+      if (!accountColNames.has("google_drive_connected_at_iso")) {
+        this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN google_drive_connected_at_iso TEXT;`);
+      }
+      if (!accountColNames.has("google_drive_folder_id")) {
+        this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN google_drive_folder_id TEXT;`);
+      }
+
+      const paxCols = this.db
+        .prepare(`PRAGMA table_info(passenger_accounts)`)
+        .all() as Array<{ name: string }>;
+      const paxColNames = new Set(paxCols.map((c) => c.name));
+      if (!paxColNames.has("google_drive_refresh_token_enc")) {
+        this.db.exec(`ALTER TABLE passenger_accounts ADD COLUMN google_drive_refresh_token_enc TEXT;`);
+      }
+      if (!paxColNames.has("google_drive_connected_at_iso")) {
+        this.db.exec(`ALTER TABLE passenger_accounts ADD COLUMN google_drive_connected_at_iso TEXT;`);
+      }
+      if (!paxColNames.has("google_drive_folder_id")) {
+        this.db.exec(`ALTER TABLE passenger_accounts ADD COLUMN google_drive_folder_id TEXT;`);
       }
       this.db.exec(
         `CREATE UNIQUE INDEX IF NOT EXISTS idx_driver_accounts_google_sub
@@ -3184,6 +3207,8 @@ export class DriverAuthService {
     authProvider: "password" | "google";
     hasPasswordConfigured: boolean;
     hasGoogleLinked: boolean;
+    googleDriveConnected: boolean;
+    googleDriveConnectedAtIso?: string;
     createdAtIso: string;
     termsVersion?: string;
     termsAcceptedAtIso?: string;
@@ -3191,6 +3216,7 @@ export class DriverAuthService {
     const row = this.db
       .prepare(
         `SELECT passenger_id, email, display_name, email_verified, password_hash, google_sub,
+                google_drive_refresh_token_enc, google_drive_connected_at_iso,
                 created_at_iso, terms_version, terms_accepted_at_iso
          FROM passenger_accounts WHERE passenger_id = ?`,
       )
@@ -3202,6 +3228,8 @@ export class DriverAuthService {
           email_verified: number;
           password_hash: string | null;
           google_sub: string | null;
+          google_drive_refresh_token_enc: string | null;
+          google_drive_connected_at_iso: string | null;
           created_at_iso: string;
           terms_version: string | null;
           terms_accepted_at_iso: string | null;
@@ -3216,10 +3244,195 @@ export class DriverAuthService {
       authProvider: row.google_sub ? "google" : "password",
       hasPasswordConfigured: Boolean(row.password_hash),
       hasGoogleLinked: Boolean(row.google_sub),
+      googleDriveConnected: Boolean(row.google_drive_refresh_token_enc),
+      googleDriveConnectedAtIso: row.google_drive_connected_at_iso ?? undefined,
       createdAtIso: row.created_at_iso,
       termsVersion: row.terms_version ?? undefined,
       termsAcceptedAtIso: row.terms_accepted_at_iso ?? undefined,
     };
+  }
+
+  getPassengerPublicReputationMeta(passengerId: string): {
+    displayName: string;
+    emailVerified: boolean;
+    authProvider: "password" | "google";
+    createdAtIso: string;
+    googleDriveConnected: boolean;
+  } | null {
+    const row = this.db
+      .prepare(
+        `SELECT display_name, email_verified, google_sub, created_at_iso, google_drive_refresh_token_enc
+         FROM passenger_accounts WHERE passenger_id = ?`,
+      )
+      .get(passengerId) as
+      | {
+          display_name: string;
+          email_verified: number;
+          google_sub: string | null;
+          created_at_iso: string;
+          google_drive_refresh_token_enc: string | null;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      displayName: row.display_name,
+      emailVerified: row.email_verified === 1,
+      authProvider: row.google_sub ? "google" : "password",
+      createdAtIso: row.created_at_iso,
+      googleDriveConnected: Boolean(row.google_drive_refresh_token_enc),
+    };
+  }
+
+  setPassengerGoogleDriveTokens(
+    passengerId: string,
+    input: { refreshToken?: string; folderId?: string; nowIso?: string },
+  ): void {
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    const existing = this.db
+      .prepare(
+        `SELECT google_drive_refresh_token_enc, google_drive_folder_id
+         FROM passenger_accounts WHERE passenger_id = ?`,
+      )
+      .get(passengerId) as
+      | { google_drive_refresh_token_enc: string | null; google_drive_folder_id: string | null }
+      | undefined;
+    if (!existing) return;
+    const nextTokenEnc = input.refreshToken
+      ? this.tokenEncryptionKey
+        ? encryptSecretToken(input.refreshToken.trim(), this.tokenEncryptionKey)
+        : input.refreshToken.trim()
+      : existing.google_drive_refresh_token_enc;
+    const nextFolderId = input.folderId ?? existing.google_drive_folder_id;
+    this.db
+      .prepare(
+        `UPDATE passenger_accounts
+         SET google_drive_refresh_token_enc = ?,
+             google_drive_connected_at_iso = COALESCE(google_drive_connected_at_iso, ?),
+             google_drive_folder_id = ?
+         WHERE passenger_id = ?`,
+      )
+      .run(nextTokenEnc, nowIso, nextFolderId, passengerId);
+  }
+
+  getPassengerGoogleDriveConfig(passengerId: string): {
+    connected: boolean;
+    refreshToken?: string;
+    folderId?: string;
+    connectedAtIso?: string;
+  } {
+    const row = this.db
+      .prepare(
+        `SELECT google_drive_refresh_token_enc, google_drive_folder_id, google_drive_connected_at_iso
+         FROM passenger_accounts WHERE passenger_id = ?`,
+      )
+      .get(passengerId) as
+      | {
+          google_drive_refresh_token_enc: string | null;
+          google_drive_folder_id: string | null;
+          google_drive_connected_at_iso: string | null;
+        }
+      | undefined;
+    if (!row?.google_drive_refresh_token_enc) {
+      return { connected: false };
+    }
+    const refreshToken = this.tokenEncryptionKey
+      ? decryptSecretToken(row.google_drive_refresh_token_enc, this.tokenEncryptionKey)
+      : row.google_drive_refresh_token_enc;
+    if (!refreshToken) return { connected: false };
+    return {
+      connected: true,
+      refreshToken,
+      folderId: row.google_drive_folder_id ?? undefined,
+      connectedAtIso: row.google_drive_connected_at_iso ?? undefined,
+    };
+  }
+
+  disconnectPassengerGoogleDrive(passengerId: string): void {
+    this.db
+      .prepare(
+        `UPDATE passenger_accounts
+         SET google_drive_refresh_token_enc = NULL,
+             google_drive_connected_at_iso = NULL,
+             google_drive_folder_id = NULL
+         WHERE passenger_id = ?`,
+      )
+      .run(passengerId);
+  }
+
+  setDriverGoogleDriveTokens(
+    driverId: string,
+    input: { refreshToken?: string; folderId?: string; nowIso?: string },
+  ): void {
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    const existing = this.db
+      .prepare(
+        `SELECT google_drive_refresh_token_enc, google_drive_folder_id
+         FROM driver_accounts WHERE driver_id = ?`,
+      )
+      .get(driverId) as
+      | { google_drive_refresh_token_enc: string | null; google_drive_folder_id: string | null }
+      | undefined;
+    if (!existing) return;
+    const nextTokenEnc = input.refreshToken
+      ? this.tokenEncryptionKey
+        ? encryptSecretToken(input.refreshToken.trim(), this.tokenEncryptionKey)
+        : input.refreshToken.trim()
+      : existing.google_drive_refresh_token_enc;
+    const nextFolderId = input.folderId ?? existing.google_drive_folder_id;
+    this.db
+      .prepare(
+        `UPDATE driver_accounts
+         SET google_drive_refresh_token_enc = ?,
+             google_drive_connected_at_iso = COALESCE(google_drive_connected_at_iso, ?),
+             google_drive_folder_id = ?
+         WHERE driver_id = ?`,
+      )
+      .run(nextTokenEnc, nowIso, nextFolderId, driverId);
+  }
+
+  getDriverGoogleDriveConfig(driverId: string): {
+    connected: boolean;
+    refreshToken?: string;
+    folderId?: string;
+    connectedAtIso?: string;
+  } {
+    const row = this.db
+      .prepare(
+        `SELECT google_drive_refresh_token_enc, google_drive_folder_id, google_drive_connected_at_iso
+         FROM driver_accounts WHERE driver_id = ?`,
+      )
+      .get(driverId) as
+      | {
+          google_drive_refresh_token_enc: string | null;
+          google_drive_folder_id: string | null;
+          google_drive_connected_at_iso: string | null;
+        }
+      | undefined;
+    if (!row?.google_drive_refresh_token_enc) {
+      return { connected: false };
+    }
+    const refreshToken = this.tokenEncryptionKey
+      ? decryptSecretToken(row.google_drive_refresh_token_enc, this.tokenEncryptionKey)
+      : row.google_drive_refresh_token_enc;
+    if (!refreshToken) return { connected: false };
+    return {
+      connected: true,
+      refreshToken,
+      folderId: row.google_drive_folder_id ?? undefined,
+      connectedAtIso: row.google_drive_connected_at_iso ?? undefined,
+    };
+  }
+
+  disconnectDriverGoogleDrive(driverId: string): void {
+    this.db
+      .prepare(
+        `UPDATE driver_accounts
+         SET google_drive_refresh_token_enc = NULL,
+             google_drive_connected_at_iso = NULL,
+             google_drive_folder_id = NULL
+         WHERE driver_id = ?`,
+      )
+      .run(driverId);
   }
 
   verifyPassengerPassword(passengerId: string, password: string): boolean {
@@ -3403,6 +3616,8 @@ export class DriverAuthService {
   getDriverExtendedPrivacyExport(driverId: string, nowMs: number = Date.now()): {
     publicSlug: string | null;
     hasGoogleLinked: boolean;
+    googleDriveConnected: boolean;
+    googleDriveConnectedAtIso?: string;
     publicProfileDiscreet: boolean;
     showAvatarPublicly: boolean;
     vehicle: {
@@ -3425,7 +3640,8 @@ export class DriverAuthService {
   } | null {
     const row = this.db
       .prepare(
-        `SELECT public_slug, google_sub, public_profile_discreet, show_avatar_publicly,
+        `SELECT public_slug, google_sub, google_drive_refresh_token_enc, google_drive_connected_at_iso,
+                public_profile_discreet, show_avatar_publicly,
                 vehicle_model, vehicle_color, vehicle_year, vehicle_plate_enc, vehicle_features_json
          FROM driver_accounts WHERE driver_id = ?`,
       )
@@ -3433,6 +3649,8 @@ export class DriverAuthService {
       | {
           public_slug: string | null;
           google_sub: string | null;
+          google_drive_refresh_token_enc: string | null;
+          google_drive_connected_at_iso: string | null;
           public_profile_discreet: number;
           show_avatar_publicly: number;
           vehicle_model: string | null;
@@ -3458,6 +3676,8 @@ export class DriverAuthService {
     return {
       publicSlug: row.public_slug ?? null,
       hasGoogleLinked: Boolean(row.google_sub),
+      googleDriveConnected: Boolean(row.google_drive_refresh_token_enc),
+      googleDriveConnectedAtIso: row.google_drive_connected_at_iso ?? undefined,
       publicProfileDiscreet: row.public_profile_discreet !== 0,
       showAvatarPublicly: row.show_avatar_publicly === 1,
       vehicle: {

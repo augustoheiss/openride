@@ -12,6 +12,10 @@ let currentDriverCompletedRides = 0;
 let currentLiveStatus = null;
 let prevLiveStatus = null;
 let currentCancelToken = null;
+let currentBoardingPin = null;
+let currentShareTrackingUrl = null;
+let passengerSafetyRecorderCtrl = null;
+let passengerRidesCache = [];
 let currentOpenRequest = null;
 let currentOpenRequestToken = null;
 let openRequestEvt = null;
@@ -37,6 +41,7 @@ let lastRouteCoordinates = null;
 // Live tracking map after booking confirmation
 let liveRideMap = null;
 let liveBaseLayer = null;
+let liveBreadcrumbLine = null;
 let liveCarMarker = null;
 let livePassengerGpsLayer = null;
 let passengerGpsWatchId = null;
@@ -116,6 +121,10 @@ async function initLiveRideMap(pickup, dropoff) {
   } else {
     liveBaseLayer.clearLayers();
     if (livePassengerGpsLayer) livePassengerGpsLayer.clearLayers();
+    if (liveBreadcrumbLine) {
+      liveRideMap.removeLayer(liveBreadcrumbLine);
+      liveBreadcrumbLine = null;
+    }
     if (liveCarMarker) {
       liveRideMap.removeLayer(liveCarMarker);
       liveCarMarker = null;
@@ -225,7 +234,7 @@ function renderLiveTrackingUpdate(snap) {
     }
   }
 
-  const order = ["CONFIRMED", "EN_ROUTE_PICKUP", "IN_PROGRESS", "COMPLETED"];
+  const order = ["CONFIRMED", "EN_ROUTE_PICKUP", "ARRIVED_PICKUP", "IN_PROGRESS", "COMPLETED"];
   const currentIdx = order.indexOf(snap.liveStatus);
   const chips = document.querySelectorAll("#rideStepper .step-chip");
   chips.forEach((chip) => {
@@ -240,19 +249,65 @@ function renderLiveTrackingUpdate(snap) {
     }
   });
 
+  if (snap.boardingPin) {
+    currentBoardingPin = snap.boardingPin;
+    const pinEl = document.getElementById("boardingPinBadge");
+    if (pinEl) pinEl.textContent = snap.boardingPin;
+  }
+  if (snap.shareTrackingUrl) {
+    currentShareTrackingUrl = snap.shareTrackingUrl;
+    document.getElementById("shareLiveLinkBtn")?.classList.remove("hidden");
+  }
+
+  const etaEl = document.getElementById("liveEtaBadge");
+  if (etaEl) {
+    if (snap.dynamicEta) {
+      const targetTxt = snap.dynamicEta.target === "pickup" ? "até embarque" : "até destino";
+      etaEl.textContent = `⏱ ~${snap.dynamicEta.etaMin} min (${formatBrl(snap.dynamicEta.distanceKm)} km ${targetTxt})`;
+      etaEl.classList.remove("hidden");
+    } else {
+      etaEl.classList.add("hidden");
+    }
+  }
+
+  const staleEl = document.getElementById("liveGpsStaleBanner");
+  if (staleEl) staleEl.classList.toggle("hidden", !snap.gpsStaleWarning);
+
+  const sosBanner = document.getElementById("liveSosBanner");
+  const sosDetails = document.getElementById("liveSosDetails");
+  if (sosBanner && sosDetails) {
+    if (snap.sosAlert) {
+      const who = snap.sosAlert.triggeredBy === "driver" ? "Motorista" : "Passageiro";
+      sosDetails.textContent = `Acionado por ${who} às ${new Date(snap.sosAlert.triggeredAtIso).toLocaleTimeString("pt-BR")}. Gravações de segurança travadas em retenção legal.`;
+      sosBanner.classList.remove("hidden");
+    } else {
+      sosBanner.classList.add("hidden");
+    }
+  }
+
   const banner = document.getElementById("liveStatusBanner");
   const speedTxt =
     snap.driverPosition && snap.driverPosition.speedKmh > 0
       ? ` · ${Math.round(snap.driverPosition.speedKmh)} km/h`
       : "";
   const statusMessages = {
-    CONFIRMED: "Reserva confirmada — confira o carro e o motorista ao embarcar.",
+    CONFIRMED: "Reserva confirmada — confira o carro e informe seu PIN ao embarcar.",
     EN_ROUTE_PICKUP: `Motorista a caminho do local de embarque (A)${speedTxt}.`,
+    ARRIVED_PICKUP: "Motorista CHEGOU ao ponto de embarque (A)! Confira o veículo e informe seu PIN de 4 dígitos.",
     IN_PROGRESS: `Corrida EM ANDAMENTO — seguindo pela rota até o destino (B)${speedTxt}.`,
     COMPLETED: "Corrida CONCLUÍDA! Obrigado por viajar via OpenRide (0% taxa de plataforma).",
     CANCELLED: "Esta corrida foi cancelada.",
   };
   banner.textContent = statusMessages[snap.liveStatus] || snap.liveStatus;
+
+  if (liveRideMap && Array.isArray(snap.breadcrumbs) && snap.breadcrumbs.length >= 2) {
+    const coords = snap.breadcrumbs.map((b) => [b.lat, b.lng]);
+    if (!liveBreadcrumbLine) {
+      liveBreadcrumbLine = L.polyline(coords, { color: "#10b981", weight: 5, opacity: 0.92 }).addTo(liveRideMap);
+    } else {
+      liveBreadcrumbLine.setLatLngs(coords);
+    }
+  }
 
   const cancelBtn = document.getElementById("cancelRideBtn");
   if (
@@ -332,7 +387,9 @@ function connectLiveBookingStream(driverId, bookingId, token) {
     liveBookingEvt.close();
     liveBookingEvt = null;
   }
-  const url = `/api/public/booking-stream/${encodeURIComponent(driverId)}/${encodeURIComponent(bookingId)}?token=${encodeURIComponent(token)}`;
+  const baseUrl = `/api/public/booking-stream/${encodeURIComponent(driverId)}/${encodeURIComponent(bookingId)}`;
+  // Prefer HttpOnly passenger cookie session (zero ?token= in URL) when authenticated!
+  const url = loggedInPassenger || !token ? baseUrl : `${baseUrl}?token=${encodeURIComponent(token)}`;
   liveBookingEvt = new EventSource(url);
   liveBookingEvt.onmessage = (e) => {
     const snap = JSON.parse(e.data);
@@ -1461,10 +1518,18 @@ async function renderConfirmedReceipt(data, pickup, dropoff) {
   currentDriverCompletedRides = Number(data.driverCompletedRidesCount || 0);
   currentLiveStatus = "CONFIRMED";
   currentCancelToken = data.passengerCancelToken || null;
+  currentBoardingPin = data.boardingPin || null;
+  currentShareTrackingUrl = data.shareTrackingUrl || null;
   chatMessagesCache = [];
   if (pickup) selectedPickup = pickup;
   if (dropoff) selectedDropoff = dropoff;
   document.getElementById("boardingCodeBadge").textContent = deriveBoardingCode(r.bookingId);
+  const pinBadgeEl = document.getElementById("boardingPinBadge");
+  if (pinBadgeEl) pinBadgeEl.textContent = currentBoardingPin || "----";
+  document.getElementById("shareLiveLinkBtn")?.classList.toggle("hidden", !currentShareTrackingUrl);
+  document.getElementById("liveSosBanner")?.classList.add("hidden");
+  document.getElementById("liveGpsStaleBanner")?.classList.add("hidden");
+  document.getElementById("liveEtaBadge")?.classList.add("hidden");
   document.getElementById("driverCancelSafetyAlert").classList.add("hidden");
   document.getElementById("recommendationWrap").classList.add("hidden");
   const boardingBtn = document.getElementById("confirmBoardingBtn");
@@ -1533,7 +1598,7 @@ async function renderConfirmedReceipt(data, pickup, dropoff) {
   }
   const cancelBtn = document.getElementById("cancelRideBtn");
   document.getElementById("cancelResultBox").textContent = "";
-  if (currentCancelToken) {
+  if (currentCancelToken || loggedInPassenger) {
     cancelBtn.disabled = false;
     cancelBtn.classList.remove("hidden");
   } else {
@@ -1563,15 +1628,81 @@ async function renderConfirmedReceipt(data, pickup, dropoff) {
   document.getElementById("receiptCard").classList.remove("hidden");
   updateSafetyDialogContent();
   await initLiveRideMap(selectedPickup, selectedDropoff);
-  if (currentCancelToken) {
+  if (currentCancelToken || loggedInPassenger) {
     document.getElementById("rideChatWrap").classList.remove("hidden");
     connectLiveBookingStream(r.providerDriverId, r.bookingId, currentCancelToken);
     loadPassengerChat();
+    const recHost = document.getElementById("passengerSafetyRecorderWrap");
+    if (recHost && window.OpenRideSafetyRecorder) {
+      if (passengerSafetyRecorderCtrl) passengerSafetyRecorderCtrl.destroy();
+      recHost.classList.remove("hidden");
+      passengerSafetyRecorderCtrl = window.OpenRideSafetyRecorder.mount({
+        container: recHost,
+        driverId: r.providerDriverId,
+        bookingId: r.bookingId,
+        role: "passenger",
+        cancelToken: currentCancelToken || undefined,
+        nextUrl: location.pathname,
+      });
+    }
+  }
+}
+
+async function copyShareTrackingLink() {
+  if (!currentShareTrackingUrl) return;
+  if (window.openrideCopyText) {
+    await window.openrideCopyText(currentShareTrackingUrl, "Link de acompanhamento ao vivo (somente leitura) copiado!");
+  } else {
+    await navigator.clipboard.writeText(currentShareTrackingUrl);
+  }
+}
+
+async function triggerPassengerSos() {
+  if (!currentReceipt || (!currentCancelToken && !loggedInPassenger)) return;
+  const confirmed = window.openrideConfirmModal
+    ? await window.openrideConfirmModal({
+        title: "🚨 Acionar Alerta SOS de Emergência?",
+        message:
+          "Isso registrará um alerta de emergência auditado com suas coordenadas atuais, notificará o motorista e o operador, e travará suas gravações em retenção legal. Em caso de risco imediato, ligue também para 190.",
+        confirmLabel: "Sim, acionar SOS agora",
+        cancelLabel: "Cancelar",
+        danger: true,
+      })
+    : window.confirm("Acionar alerta SOS de emergência nesta corrida?");
+  if (!confirmed) return;
+
+  const btn = document.getElementById("safetyTriggerSosBtn");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch(
+      `/api/public/bookings/${encodeURIComponent(currentReceipt.providerDriverId)}/${encodeURIComponent(currentReceipt.bookingId)}/sos`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          ...(currentCancelToken ? { "x-openride-booking-token": currentCancelToken } : {}),
+        },
+        body: JSON.stringify({
+          lat: lastPassengerCoords?.lat,
+          lng: lastPassengerCoords?.lng,
+        }),
+      },
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (window.openrideToast) window.openrideToast(data.error || "Falha ao registrar SOS.", "error");
+      return;
+    }
+    if (data.tracking) renderLiveTrackingUpdate(data.tracking);
+    if (window.openrideToast) window.openrideToast("🚨 SOS registrado e gravações protegidas!", "success");
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
 async function confirmPassengerBoarding() {
-  if (!currentReceipt || !currentCancelToken) return;
+  if (!currentReceipt || (!currentCancelToken && !loggedInPassenger)) return;
   const btn = document.getElementById("confirmBoardingBtn");
   const badge = document.getElementById("boardingStatusBadge");
   btn.disabled = true;
@@ -1581,8 +1712,12 @@ async function confirmPassengerBoarding() {
       `/api/public/bookings/${encodeURIComponent(currentReceipt.providerDriverId)}/${encodeURIComponent(currentReceipt.bookingId)}/confirm-boarding`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cancelToken: currentCancelToken }),
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          ...(currentCancelToken ? { "x-openride-booking-token": currentCancelToken } : {}),
+        },
+        body: JSON.stringify({ cancelToken: currentCancelToken || undefined }),
       },
     );
     const data = await res.json();
@@ -1766,11 +1901,11 @@ function renderPassengerChatMessages() {
 }
 
 async function loadPassengerChat() {
-  if (!currentReceipt || !currentCancelToken) return;
+  if (!currentReceipt || (!currentCancelToken && !loggedInPassenger)) return;
   try {
-    const res = await fetch(
-      `/api/public/bookings/${encodeURIComponent(currentReceipt.providerDriverId)}/${encodeURIComponent(currentReceipt.bookingId)}/chat?token=${encodeURIComponent(currentCancelToken)}`,
-    );
+    const base = `/api/public/bookings/${encodeURIComponent(currentReceipt.providerDriverId)}/${encodeURIComponent(currentReceipt.bookingId)}/chat`;
+    const url = loggedInPassenger || !currentCancelToken ? base : `${base}?token=${encodeURIComponent(currentCancelToken)}`;
+    const res = await fetch(url, { credentials: "same-origin" });
     if (!res.ok) return;
     const data = await res.json();
     chatMessagesCache = data.messages || [];
@@ -1782,7 +1917,7 @@ async function loadPassengerChat() {
 
 document.getElementById("rideChatForm").addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!currentReceipt || !currentCancelToken) return;
+  if (!currentReceipt || (!currentCancelToken && !loggedInPassenger)) return;
   const input = document.getElementById("rideChatInput");
   const text = input.value.trim();
   if (!text) return;
@@ -1793,9 +1928,12 @@ document.getElementById("rideChatForm").addEventListener("submit", async (e) => 
       {
         method: "POST",
         credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(currentCancelToken ? { "x-openride-booking-token": currentCancelToken } : {}),
+        },
         body: JSON.stringify({
-          cancelToken: currentCancelToken,
+          cancelToken: currentCancelToken || undefined,
           text,
           senderLabel: loggedInPassenger?.displayName || document.getElementById("passengerName")?.value?.trim() || "Passageiro",
         }),
@@ -1816,7 +1954,7 @@ document.getElementById("rideChatForm").addEventListener("submit", async (e) => 
 });
 
 async function submitPassengerRecommendation() {
-  if (!currentReceipt || !currentCancelToken) return;
+  if (!currentReceipt || (!currentCancelToken && !loggedInPassenger)) return;
   const rating = Number(document.getElementById("recRatingSelect").value);
   const comment = document.getElementById("recCommentInput").value.trim();
   const msg = document.getElementById("recSubmitMsg");
@@ -1832,8 +1970,12 @@ async function submitPassengerRecommendation() {
       `/api/public/bookings/${encodeURIComponent(currentReceipt.providerDriverId)}/${encodeURIComponent(currentReceipt.bookingId)}/recommendation`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cancelToken: currentCancelToken, rating, comment }),
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          ...(currentCancelToken ? { "x-openride-booking-token": currentCancelToken } : {}),
+        },
+        body: JSON.stringify({ cancelToken: currentCancelToken || undefined, rating, comment }),
       },
     );
     const data = await res.json();
@@ -1865,6 +2007,102 @@ function setPaxAuthTab(tab) {
   document.getElementById("paxAuthMsg").textContent = "";
 }
 
+function updateGoogleAuthHref() {
+  const gBtn = document.getElementById("paxGoogleBtn");
+  const driveCheck = document.getElementById("paxGoogleIncludeDriveCheck");
+  if (!gBtn) return;
+  const incDrive = driveCheck && driveCheck.checked ? "&includeDrive=1" : "";
+  gBtn.href = `/api/auth/google/start?role=passenger${incDrive}&next=${encodeURIComponent(location.pathname)}`;
+}
+
+async function disconnectPassengerDrive() {
+  const res = await fetch("/api/passenger/drive/disconnect", {
+    method: "POST",
+    credentials: "same-origin",
+  });
+  if (res.ok) {
+    await refreshPassengerAuthState();
+    if (window.openrideToast) window.openrideToast("Google Drive desconectado.", "success");
+  }
+}
+
+async function refreshPassengerRides() {
+  const listEl = document.getElementById("paxMyRidesList");
+  if (!loggedInPassenger || !listEl) return;
+  listEl.textContent = "Carregando suas viagens...";
+  try {
+    const res = await fetch("/api/passenger/rides", { credentials: "same-origin" });
+    if (!res.ok) {
+      listEl.textContent = "Não foi possível carregar suas viagens.";
+      return;
+    }
+    const data = await res.json();
+    const bookings = Array.isArray(data.bookings) ? data.bookings : [];
+    passengerRidesCache = bookings;
+    const summaryEl = document.getElementById("paxMyRidesSummary");
+    const activeCount = bookings.filter((b) => b.rideStatus === "CONFIRMED").length;
+    if (summaryEl) {
+      summaryEl.textContent = `🗓️ Minhas viagens (${bookings.length} total${activeCount > 0 ? ` · ${activeCount} ativa(s)` : ""})`;
+    }
+    if (bookings.length === 0) {
+      listEl.textContent = "Você ainda não possui corridas confirmadas nesta conta.";
+      return;
+    }
+    listEl.innerHTML = bookings
+      .slice(0, 10)
+      .map((b) => {
+        const t = b.tracking;
+        const status = t?.liveStatus || b.rideStatus;
+        const route = t?.pickup && t?.dropoff ? `${t.pickup.label} → ${t.dropoff.label}` : b.bookingId;
+        const pinHtml = t?.boardingPin && b.rideStatus === "CONFIRMED" ? ` · PIN: <strong>${escapeHtml(t.boardingPin)}</strong>` : "";
+        const fare = formatBrl((b.grossFareCents || 0) / 100);
+        return `<div style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div>
+            <strong>${escapeHtml(t?.driverDisplayName || b.driverId)}</strong> · <span class="pill" style="font-size:0.7rem;">${escapeHtml(status)}</span> · R$ ${fare}${pinHtml}
+            <div class="muted" style="font-size:0.78rem;">${escapeHtml(route)}</div>
+          </div>
+          <button type="button" class="green small" style="width:auto;margin:0;" data-action="openPassengerRideFromList" data-arg="${escapeHtml(b.bookingId)}">Acompanhar →</button>
+        </div>`;
+      })
+      .join("");
+  } catch {
+    listEl.textContent = "Erro de rede ao consultar viagens.";
+  }
+}
+
+async function openPassengerRideFromList(bookingId) {
+  const item = passengerRidesCache.find((b) => b.bookingId === bookingId);
+  if (!item || !item.tracking) return;
+  const t = item.tracking;
+  await renderConfirmedReceipt(
+    {
+      response: {
+        kind: "openride.booking_receipt",
+        bookingId: item.bookingId,
+        providerDriverId: item.driverId,
+        providerDisplayName: t.driverDisplayName || item.driverId,
+        fareCents: item.grossFareCents,
+        fareBrl: (item.grossFareCents || 0) / 100,
+        scheduledAtIso: t.scheduledAtIso || item.bookedAtIso,
+        paymentSettlement: {
+          method: item.paymentMethod,
+          status: item.paymentStatus,
+        },
+        handoffChain: [item.driverId],
+      },
+      boardingPin: t.boardingPin || null,
+      shareTrackingUrl: t.shareTrackingUrl || null,
+      driverVehicle: t.driverVehicle || null,
+      driverAvatarUrl: t.driverAvatarUrl || null,
+      driverCompletedRidesCount: t.driverCompletedRidesCount || 0,
+    },
+    t.pickup || null,
+    t.dropoff || null,
+  );
+  renderLiveTrackingUpdate(t);
+  document.getElementById("receiptCard")?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
 async function refreshPassengerAuthState() {
   try {
     const res = await fetch("/api/passenger/auth/me", { credentials: "same-origin" });
@@ -1875,29 +2113,73 @@ async function refreshPassengerAuthState() {
     const gWrap = document.getElementById("paxGoogleWrap");
     if (gWrap) {
       gWrap.classList.toggle("hidden", !googleOAuthEnabledFlag);
-      const gBtn = document.getElementById("paxGoogleBtn");
-      if (gBtn) gBtn.href = `/api/auth/google/start?role=passenger&next=${encodeURIComponent(location.pathname)}`;
+      updateGoogleAuthHref();
     }
     const bar = document.getElementById("paxLoggedInBar");
     const det = document.getElementById("paxAuthDetails");
+    const reqBanner = document.getElementById("paxAuthRequiredBanner");
     if (data.authenticated && data.passenger) {
       loggedInPassenger = data.passenger;
-      passengerRequestedRidesCount = Number(data.requestedRidesCount || 0);
+      const stats = data.profileStats || {};
+      passengerRequestedRidesCount = Number(stats.totalRequestedRides ?? data.requestedRidesCount ?? 0);
+      const completedCount = Number(stats.completedRidesCount ?? 0);
+      const provPill = document.getElementById("paxProviderPill");
+      if (provPill) {
+        provPill.textContent = data.passenger.authProvider === "google" ? "✓ Conta Google Verificada" : "✓ E-mail Verificado";
+      }
       document.getElementById("paxAccountName").textContent = data.passenger.displayName;
       document.getElementById("paxAccountStats").textContent =
-        `· ${passengerRequestedRidesCount} ${passengerRequestedRidesCount === 1 ? "viagem solicitada" : "viagens solicitadas"}`;
+        `· ${passengerRequestedRidesCount} ${passengerRequestedRidesCount === 1 ? "corrida pedida" : "corridas pedidas"} · ${completedCount} ${completedCount === 1 ? "concluída" : "concluídas"}`;
+
+      const repRow = document.getElementById("paxReputationSummaryRow");
+      const recsDetails = document.getElementById("paxMyRecsDetails");
+      const recsList = document.getElementById("paxMyRecsList");
+      const recsSummary = document.getElementById("paxMyRecsSummary");
+      const recs = Array.isArray(data.anonymousRecommendations) ? data.anonymousRecommendations : [];
+      if (repRow) {
+        const ratingTxt = stats.approvedRatingAvg
+          ? `★ ${Number(stats.approvedRatingAvg).toFixed(1)} (${Number(stats.approvedRecommendationsCount || recs.length)} recomendações anônimas de motoristas)`
+          : "Ainda sem recomendações anônimas — ao concluir corridas, motoristas podem recomendar seu perfil.";
+        repRow.textContent = `Reputação do passageiro: ${ratingTxt}`;
+      }
+      if (recsDetails && recsList && recsSummary) {
+        recsDetails.classList.toggle("hidden", recs.length === 0);
+        if (recs.length > 0) {
+          recsSummary.textContent = `⭐ Ver minhas ${recs.length} recomendações anônimas de motoristas`;
+          recsList.innerHTML = recs
+            .map(
+              (r) => `<div style="padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--bg);font-size:0.82rem;">
+                <div><strong>${"★".repeat(Math.max(1, Math.min(5, r.rating || 5)))}</strong> · <span class="muted">${escapeHtml(r.authorLabel || "Motorista anônimo")}</span></div>
+                <div style="margin-top:3px;">${escapeHtml(r.comment)}</div>
+              </div>`,
+            )
+            .join("");
+        }
+      }
+
+      const driveConnBtn = document.getElementById("paxDriveConnectBtn");
+      const driveDiscBtn = document.getElementById("paxDriveDisconnectBtn");
+      if (driveConnBtn && driveDiscBtn) {
+        const connected = Boolean(data.googleDriveConnected);
+        driveConnBtn.classList.toggle("hidden", !googleOAuthEnabledFlag || connected);
+        driveDiscBtn.classList.toggle("hidden", !googleOAuthEnabledFlag || !connected);
+      }
+
       const nameInput = document.getElementById("passengerName");
       if (nameInput && !nameInput.value.trim()) {
         nameInput.value = data.passenger.displayName;
       }
       bar.classList.remove("hidden");
       det.classList.add("hidden");
+      if (reqBanner) reqBanner.classList.add("hidden");
+      void refreshPassengerRides();
     } else {
       loggedInPassenger = null;
       bar.classList.add("hidden");
       det.classList.remove("hidden");
+      if (reqBanner) reqBanner.classList.toggle("hidden", !requirePassengerAuthFlag);
       document.getElementById("paxAuthSummaryLabel").textContent = requirePassengerAuthFlag
-        ? "Login obrigatório de Passageiro (e-mail verificado ou Google)"
+        ? "Login obrigatório de Passageiro (Google ou E-mail verificado)"
         : "Entrar ou Criar Conta de Passageiro (opcional — mostra seu histórico de viagens)";
       if (requirePassengerAuthFlag) det.open = true;
     }
@@ -2241,6 +2523,10 @@ async function init() {
   if (params.get("emailVerified") === "1" && window.openrideToast) {
     window.openrideToast("E-mail confirmado com sucesso! Sua conta está ativa.", "success");
   }
+  if (params.get("driveConnected") === "1" && window.openrideToast) {
+    window.openrideToast("☁️ Google Drive conectado! Suas gravações podem ser salvas na pasta OpenRide Segurança.", "success");
+  }
+  document.getElementById("paxGoogleIncludeDriveCheck")?.addEventListener("change", updateGoogleAuthHref);
   const paxResetTokenParam = params.get("paxResetToken");
   if (paxResetTokenParam && paxResetTokenParam.length >= 16) {
     pendingPaxResetToken = paxResetTokenParam;
@@ -2605,11 +2891,12 @@ async function cancelMyBooking() {
   try {
     const res = await fetch("/api/public/cancel", {
       method: "POST",
+      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         bookingId: currentReceipt.bookingId,
         driverId: currentReceipt.providerDriverId,
-        cancelToken: currentCancelToken,
+        cancelToken: currentCancelToken || undefined,
         reason: "passenger_cancelled_from_web",
       }),
     });
@@ -2681,6 +2968,11 @@ const BOOK_ACTIONS = {
   closeSafetyCenter: () => closeSafetyCenter(),
   refreshSafetyLocation: () => refreshSafetyLocation(),
   copySafetyLocation: () => copySafetyLocation(),
+  copyShareTrackingLink: () => copyShareTrackingLink(),
+  triggerPassengerSos: () => triggerPassengerSos(),
+  disconnectPassengerDrive: () => disconnectPassengerDrive(),
+  refreshPassengerRides: () => refreshPassengerRides(),
+  openPassengerRideFromList: (arg) => openPassengerRideFromList(arg),
 };
 
 document.addEventListener("click", (ev) => {

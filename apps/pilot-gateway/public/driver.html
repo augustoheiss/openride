@@ -1159,6 +1159,13 @@
               <span>Vincular conta Google</span>
             </a>
           </div>
+          <div id="driverDriveRow" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span id="driverDriveStatusText" class="muted" style="font-size:0.82rem;">☁️ Google Drive (Gravações de Segurança): desconectado</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <a id="driverDriveConnectBtn" href="/api/auth/google/start?role=driver_drive&amp;next=/meu-painel?tab=conta" class="btn secondary small" style="width:auto;margin:0;">☁️ Conectar Meu Google Drive</a>
+              <button type="button" id="driverDriveDisconnectBtn" class="danger small hidden" style="width:auto;margin:0;" data-action="disconnectDriverGoogleDrive">Desconectar Drive</button>
+            </div>
+          </div>
         </section>
 
         <section class="card hidden" id="passwordCard">
@@ -1232,6 +1239,27 @@
       </form>
     </dialog>
 
+    <!-- Segurança & Gravação da Corrida (Motorista) -->
+    <dialog id="driverSafetyDialog" class="or-dialog" aria-labelledby="driverSafetyTitle">
+      <div class="or-dialog-head">
+        <div>
+          <span class="pill" style="margin-bottom:4px;">🛡️ Segurança &amp; Gravação da Corrida</span>
+          <h2 id="driverSafetyTitle" style="margin:0;font-size:1.05rem;">Gravação &amp; SOS</h2>
+        </div>
+        <button type="button" class="or-dialog-close" data-action="closeDriverSafetyModal" aria-label="Fechar Segurança">✕</button>
+      </div>
+      <div id="driverSafetyRecorderHost" style="margin-bottom:14px;"></div>
+      <div style="padding-top:12px;border-top:1px dashed var(--border);display:grid;gap:8px;">
+        <button type="button" id="driverSosTriggerBtn" class="danger" style="margin:0;" data-action="triggerDriverSos">
+          🚨 Acionar Alerta SOS de Emergência (Travar Gravações)
+        </button>
+        <div class="or-emergency-grid">
+          <a href="tel:190" class="or-emergency-btn">190 — Polícia</a>
+          <a href="tel:192" class="or-emergency-btn">192 — SAMU</a>
+        </div>
+      </div>
+    </dialog>
+
     <footer class="or-footer">
       <div class="or-footer-inner">
         <div><strong style="color:var(--text);">OpenRide</strong> · Taxa 0% · Código Aberto (Apache-2.0)</div>
@@ -1247,6 +1275,7 @@
     </footer>
 
     <script src="/vendor/leaflet/leaflet.js"></script>
+    <script src="/assets/openride-safety-recorder.js"></script>
     <script type="module" src="/assets/pages/driver/main.js"></script>
   </body>
 </html>

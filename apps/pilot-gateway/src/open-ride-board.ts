@@ -863,6 +863,7 @@ export class OpenRideBoardService {
     requestId: string,
     passengerToken: string,
     nowIso: string = new Date().toISOString(),
+    authenticatedPassengerId?: string,
   ):
     | null
     | { authorized: false }
@@ -874,7 +875,9 @@ export class OpenRideBoardService {
         .prepare(`SELECT * FROM open_ride_requests WHERE request_id = ?`)
         .get(requestId) as OpenRequestRow | undefined;
       if (!row) return null;
-      if (!tokenMatchesHash(passengerToken, row.passenger_token_hash)) {
+      const isOwnerBySession =
+        Boolean(authenticatedPassengerId) && row.passenger_id === authenticatedPassengerId;
+      if (!isOwnerBySession && !tokenMatchesHash(passengerToken, row.passenger_token_hash)) {
         return { authorized: false as const };
       }
       let confirmedBooking: unknown;
@@ -897,6 +900,7 @@ export class OpenRideBoardService {
     requestId: string,
     passengerToken: string,
     nowIso: string = new Date().toISOString(),
+    authenticatedPassengerId?: string,
   ): CancelOpenRequestResult {
     const now = new Date(nowIso).toISOString();
     return this.withImmediateTx<CancelOpenRequestResult>(() => {
@@ -907,7 +911,9 @@ export class OpenRideBoardService {
       if (!row) {
         return { ok: false, code: "NOT_FOUND", reason: "Pedido aberto não encontrado." };
       }
-      if (!tokenMatchesHash(passengerToken, row.passenger_token_hash)) {
+      const isOwnerBySession =
+        Boolean(authenticatedPassengerId) && row.passenger_id === authenticatedPassengerId;
+      if (!isOwnerBySession && !tokenMatchesHash(passengerToken, row.passenger_token_hash)) {
         return { ok: false, code: "UNAUTHORIZED", reason: "Token de acompanhamento inválido." };
       }
       if (row.status !== "OPEN" && row.status !== "DECLINED") {
@@ -1097,6 +1103,7 @@ export class OpenRideBoardService {
     requestId: string,
     passengerToken: string,
     nowIso: string = new Date().toISOString(),
+    authenticatedPassengerId?: string,
   ): PromoteOpenRequestResult {
     const now = new Date(nowIso).toISOString();
     const nowMs = Date.parse(now);
@@ -1108,7 +1115,9 @@ export class OpenRideBoardService {
       if (!row) {
         return { ok: false, code: "NOT_FOUND", reason: "Proposta não encontrada." };
       }
-      if (!tokenMatchesHash(passengerToken, row.passenger_token_hash)) {
+      const isOwnerBySession =
+        Boolean(authenticatedPassengerId) && row.passenger_id === authenticatedPassengerId;
+      if (!isOwnerBySession && !tokenMatchesHash(passengerToken, row.passenger_token_hash)) {
         return { ok: false, code: "UNAUTHORIZED", reason: "Token de acompanhamento inválido." };
       }
       if (row.visibility === "open" && row.status === "OPEN") {

@@ -1,6 +1,7 @@
 import express from "express";
 import { formatPassengerEmailVerificationEmail, formatPasswordResetEmail, normalizeEmailAddress } from "../email-alerts.js";
 import { CURRENT_TERMS_VERSION, buildClearPassengerSessionCookieHeader, buildPassengerSessionCookieHeader } from "../driver-auth.js";
+import { buildPassengerReputationSummary } from "../passenger-reputation.js";
 import crypto from "node:crypto";
 import { getClientIp } from "../gateway-helpers.js";
 import { type GatewayRouteContext } from "./gateway-context.js";
@@ -9,6 +10,7 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
   const router = express.Router();
   const {
     auth,
+    buildBookingTrackingSnapshot,
     carpoolStore,
     emailAlertNotifier,
     forgotIpRateLimiter,
@@ -17,6 +19,7 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
     googleOAuth,
     legalOperatorName,
     liveNotifications,
+    multiplexer,
     nowFn,
     openRideBoard,
     passengerAuthRateLimiter,
@@ -25,7 +28,18 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
     requirePassengerAuth,
     resolveSessionPassenger,
     rideChat,
+    safetyVault,
   } = ctx;
+
+  const getPassengerReputation = (passengerId: string) =>
+    buildPassengerReputationSummary({
+      passengerId,
+      auth,
+      openRideBoard,
+      sharedLedger: multiplexer.sharedLedger,
+      carpoolStore,
+      recommendations,
+    });
 
   router.post("/api/passenger/auth/register", async (req, res) => {
       const rateKey = `paxreg:${getClientIp(req)}`;
@@ -119,10 +133,14 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
       if (redirectOnSuccess && !req.headers.accept?.includes("application/json")) {
         return res.redirect(302, "/book?emailVerified=1");
       }
+      const rep = getPassengerReputation(result.passenger.passengerId);
       return res.json({
         ok: true,
         passenger: result.passenger,
-        requestedRidesCount: openRideBoard.countRequestsByPassenger(result.passenger.passengerId),
+        requestedRidesCount: rep.totalRequestedRides,
+        googleDriveConnected: rep.googleDriveConnected,
+        profileStats: rep,
+        anonymousRecommendations: rep.anonymousRecommendations,
       });
     };
 
@@ -200,10 +218,14 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
         "Set-Cookie",
         buildPassengerSessionCookieHeader(session.rawToken, session.maxAgeSeconds, isHttps),
       );
+      const rep = getPassengerReputation(pax.passengerId);
       return res.json({
         ok: true,
         passenger: pax,
-        requestedRidesCount: openRideBoard.countRequestsByPassenger(pax.passengerId),
+        requestedRidesCount: rep.totalRequestedRides,
+        googleDriveConnected: rep.googleDriveConnected,
+        profileStats: rep,
+        anonymousRecommendations: rep.anonymousRecommendations,
       });
     });
 
@@ -352,12 +374,58 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
           googleOAuthEnabled: Boolean(googleOAuth),
         });
       }
+      const rep = getPassengerReputation(pax.passengerId);
       return res.json({
         authenticated: true,
         requirePassengerAuth,
         googleOAuthEnabled: Boolean(googleOAuth),
         passenger: pax,
-        requestedRidesCount: openRideBoard.countRequestsByPassenger(pax.passengerId),
+        requestedRidesCount: rep.totalRequestedRides,
+        googleDriveConnected: rep.googleDriveConnected,
+        profileStats: rep,
+        anonymousRecommendations: rep.anonymousRecommendations,
+      });
+    });
+
+  router.get("/api/passenger/rides", (req, res) => {
+      const pax = resolveSessionPassenger(req);
+      if (!pax) {
+        return res.status(401).json({
+          code: "PASSENGER_AUTH_REQUIRED",
+          error: "Faça login como passageiro para ver suas corridas e agendamentos.",
+        });
+      }
+      res.setHeader("Cache-Control", "no-store");
+      const settlements = multiplexer.sharedLedger.listPassengerSettlements(pax.passengerId, 50);
+      const bookings = settlements.map((s) => {
+        const tracking = buildBookingTrackingSnapshot(s.driverId, s.bookingId, {
+          includePrivateSecrets: true,
+        });
+        return {
+          bookingId: s.bookingId,
+          driverId: s.driverId,
+          rideStatus: s.rideStatus,
+          paymentMethod: s.paymentMethod,
+          paymentStatus: s.paymentStatus,
+          grossFareCents: s.grossFareCents,
+          bookedAtIso: s.bookedAtIso,
+          startedAtIso: s.startedAtIso,
+          completedAtIso: s.completedAtIso,
+          cancelledAtIso: s.cancelledAtIso,
+          cancelReason: s.cancelReason,
+          tracking,
+        };
+      });
+      const openRequests = openRideBoard.listRequestsByPassenger(pax.passengerId, 30);
+      const carpoolBookings = carpoolStore.listByPassenger(pax.passengerId);
+      const profileStats = getPassengerReputation(pax.passengerId);
+      return res.json({
+        ok: true,
+        passenger: pax,
+        profileStats,
+        openRequests,
+        bookings,
+        carpoolBookings,
       });
     });
 
@@ -367,13 +435,21 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
         return res.status(401).json({ error: "Faça login como passageiro para exportar seus dados." });
       }
       res.setHeader("Cache-Control", "no-store");
+      const directBookings = multiplexer.sharedLedger
+        .listPassengerSettlements(pax.passengerId, 500)
+        .map((s) => ({ ...s, cancelTokenHash: undefined }));
+      const safetyRecordings = multiplexer.sharedLedger
+        .listSafetyRecordingsByPassenger(pax.passengerId, 500)
+        .map((r) => ({ ...r, vaultFileId: r.vaultFileId ? "[encrypted-vault]" : undefined }));
       const payload = {
         exportedAtIso: nowFn().toISOString(),
         termsVersion: CURRENT_TERMS_VERSION,
         legalOperatorName,
         account: auth.getPassengerPrivacyRecord(pax.passengerId) ?? null,
         openRideRequests: openRideBoard.listRequestsByPassenger(pax.passengerId),
+        directBookings,
         carpoolBookings: carpoolStore.listByPassenger(pax.passengerId),
+        safetyRecordings,
         chatMessages: rideChat.listByPassenger(pax.passengerId),
         recommendations: recommendations.listByPassengerForExport(pax.passengerId),
       };
@@ -390,6 +466,12 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
       const pax = resolveSessionPassenger(req);
       if (!pax) {
         return res.status(401).json({ error: "Faça login como passageiro para excluir sua conta." });
+      }
+      if (multiplexer.sharedLedger.hasActiveInProgressRideForPassenger(pax.passengerId)) {
+        return res.status(409).json({
+          code: "ACTIVE_RIDE_IN_PROGRESS",
+          error: "Aguarde a conclusão da sua corrida em andamento antes de excluir sua conta.",
+        });
       }
       const rateKey = `paxdel:${pax.passengerId}`;
       const rate = passengerAuthRateLimiter.check(rateKey);
@@ -425,9 +507,32 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
 
       const nowIso = nowFn().toISOString();
       const boardPurge = openRideBoard.purgePassengerData(pax.passengerId, nowIso);
+      const directSettlements = multiplexer.sharedLedger.listPassengerSettlements(pax.passengerId, 500);
+      const uniqueBookingKeys = new Set<string>();
       let purgedPushSubs = 0;
       for (const bk of boardPurge.relatedBookings) {
-        purgedPushSubs += liveNotifications.purgeByBooking(bk.driverId, bk.bookingId).deletedSubs;
+        const k = `${bk.driverId}:${bk.bookingId}`;
+        if (!uniqueBookingKeys.has(k)) {
+          uniqueBookingKeys.add(k);
+          purgedPushSubs += liveNotifications.purgeByBooking(bk.driverId, bk.bookingId).deletedSubs;
+        }
+      }
+      for (const s of directSettlements) {
+        const k = `${s.driverId}:${s.bookingId}`;
+        if (!uniqueBookingKeys.has(k)) {
+          uniqueBookingKeys.add(k);
+          purgedPushSubs += liveNotifications.purgeByBooking(s.driverId, s.bookingId).deletedSubs;
+        }
+      }
+      const purgedBreadcrumbs = multiplexer.sharedLedger.purgeRouteBreadcrumbsByPassenger(
+        pax.passengerId,
+      );
+      const purgedSafety = multiplexer.sharedLedger.purgeSafetyRecordingsByPassenger(pax.passengerId);
+      let purgedSafetyVaultFiles = 0;
+      for (const vfId of purgedSafety.vaultFileIds) {
+        if (safetyVault.purgeRecording(vfId)) {
+          purgedSafetyVaultFiles += 1;
+        }
       }
       const purgedChatMessages = rideChat.purgeByPassenger(pax.passengerId);
       const purgedRecommendations = recommendations.purgeByPassenger(pax.passengerId);
@@ -452,6 +557,9 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
           purgedChatMessages,
           purgedRecommendations,
           purgedPushSubs,
+          purgedBreadcrumbs,
+          purgedSafetyRecordings: purgedSafety.deletedRows,
+          purgedSafetyVaultFiles,
           verifiedZeroAccount,
           deletedAtIso: nowIso,
         },
