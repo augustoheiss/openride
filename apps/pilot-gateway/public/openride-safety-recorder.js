@@ -156,6 +156,7 @@
       startedAtMs: 0,
       timerId: null,
       localBlobs: new Map(), // recordingId -> { blob, mimeType, sha256, durationSec }
+      orphanChunkCounts: new Map(), // recordingId -> number of recovered IndexedDB chunks
       serverRecordings: [],
       recordingStatus: null,
       googleDriveConnected: false,
@@ -164,6 +165,7 @@
 
     const el = config.container;
     if (!el) return null;
+    const listenerAbort = new AbortController();
 
     function apiBase() {
       return `/api/bookings/${encodeURIComponent(config.driverId)}/${encodeURIComponent(config.bookingId)}/recordings`;
@@ -197,9 +199,69 @@
         state.recordingStatus = data.recordingStatus || null;
         state.googleDriveConnected = Boolean(data.googleDriveConnected);
         state.googleOAuthEnabled = Boolean(data.googleOAuthEnabled);
+
+        // BUG-FE-2: Check IndexedDB for orphaned chunks from recordings interrupted by page reload/crash
+        state.orphanChunkCounts.clear();
+        for (const r of state.serverRecordings) {
+          if (r.status === "RECORDING" && (!state.recording || state.recordingId !== r.recordingId)) {
+            const chunks = await loadChunksFromIdb(r.recordingId);
+            state.orphanChunkCounts.set(r.recordingId, chunks.length);
+          }
+        }
         renderBody();
       } catch {
         // ignore transient network errors
+      }
+    }
+
+    async function recoverOrphanRecording(recordingId, btn) {
+      if (btn) btn.disabled = true;
+      try {
+        const rec = state.serverRecordings.find((r) => r.recordingId === recordingId);
+        const chunks = await loadChunksFromIdb(recordingId);
+        if (!chunks || chunks.length === 0) {
+          setMsg("Nenhum bloco local encontrado no navegador para esta gravação interrompida. Você pode descartá-la.", true);
+          return;
+        }
+        const mimeType = (rec?.mimeType || (rec?.mediaKind === "video" ? "video/webm" : "audio/webm")).split(";")[0];
+        const fullBlob = new Blob(chunks, { type: mimeType });
+        const hash = await sha256Hex(fullBlob);
+        const startedMs = rec?.startedAtIso ? Date.parse(rec.startedAtIso) : NaN;
+        const durationSec = Number.isFinite(startedMs)
+          ? Math.max(1, Math.min(86_400, Math.round((Date.now() - startedMs) / 1000)))
+          : Math.max(1, chunks.length * 10);
+
+        state.localBlobs.set(recordingId, {
+          blob: fullBlob,
+          mimeType,
+          sha256: hash,
+          durationSec,
+        });
+
+        const res = await fetch(`${apiBase()}/${encodeURIComponent(recordingId)}/seal`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: buildAuthHeaders(config.cancelToken),
+          body: JSON.stringify({
+            role: config.role,
+            manifestSha256: hash,
+            durationSec,
+            byteSize: fullBlob.size,
+            chunkCount: chunks.length,
+            storageMode: "local_device",
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setMsg(esc(data.error || "Não foi possível selar gravação recuperada."), true);
+          return;
+        }
+        setMsg(
+          `<span class="ok">♻️ Gravação recuperada do aparelho e selada com SHA-256 (${esc(hash.slice(0, 12))}…) · ${formatBytes(fullBlob.size)}.</span>`,
+        );
+        await refreshFromServer();
+      } finally {
+        if (btn) btn.disabled = false;
       }
     }
 
@@ -557,7 +619,13 @@
                           ? "Excluído"
                           : "● Gravando";
                 const holdBadge = r.legalHold ? ` · <strong style="color:var(--red,#ef4444);">Retenção SOS</strong>` : "";
+                const isOrphanRecording =
+                  r.status === "RECORDING" && (!state.recording || state.recordingId !== r.recordingId);
+                const orphanChunks = state.orphanChunkCounts.get(r.recordingId) || 0;
                 const btns = [];
+                if (isOrphanRecording && orphanChunks > 0) {
+                  btns.push(`<button type="button" class="green small" style="width:auto;margin:0;" data-srec-op="recover-orphan" data-rec-id="${esc(r.recordingId)}">♻️ Recuperar &amp; Selar (${orphanChunks} blocos)</button>`);
+                }
                 if (local?.blob) {
                   btns.push(`<button type="button" class="secondary small" style="width:auto;margin:0;" data-srec-op="download-local" data-rec-id="${esc(r.recordingId)}">⬇️ Baixar</button>`);
                   if (!r.hasVaultCopy && r.status !== "PURGED") {
@@ -565,7 +633,8 @@
                   }
                 }
                 if (r.hasVaultCopy && r.status !== "PURGED") {
-                  const dlUrl = `${apiBase()}/${encodeURIComponent(r.recordingId)}/download?role=${encodeURIComponent(config.role)}${config.cancelToken ? `&token=${encodeURIComponent(config.cancelToken)}` : ""}`;
+                  const includeQueryToken = !config.useSessionCookie && config.role !== "driver" && config.cancelToken;
+                  const dlUrl = `${apiBase()}/${encodeURIComponent(r.recordingId)}/download?role=${encodeURIComponent(config.role)}${includeQueryToken ? `&token=${encodeURIComponent(config.cancelToken)}` : ""}`;
                   btns.push(`<a class="btn secondary small" style="width:auto;margin:0;" href="${esc(dlUrl)}">⬇️ Baixar do Cofre</a>`);
                 }
                 if (state.googleOAuthEnabled && !r.driveFileId && r.status !== "PURGED" && (local?.blob || r.hasVaultCopy)) {
@@ -574,8 +643,8 @@
                 if (r.driveWebUrl) {
                   btns.push(`<a class="btn secondary small" style="width:auto;margin:0;" href="${esc(r.driveWebUrl)}" target="_blank" rel="noopener">Abrir no Drive ↗</a>`);
                 }
-                if (r.status !== "PURGED" && !r.legalHold && r.status !== "RECORDING") {
-                  btns.push(`<button type="button" class="danger small" style="width:auto;margin:0;" data-srec-op="delete" data-rec-id="${esc(r.recordingId)}">Excluir</button>`);
+                if (r.status !== "PURGED" && !r.legalHold && (r.status !== "RECORDING" || isOrphanRecording)) {
+                  btns.push(`<button type="button" class="danger small" style="width:auto;margin:0;" data-srec-op="delete" data-rec-id="${esc(r.recordingId)}">${isOrphanRecording ? "Descartar" : "Excluir"}</button>`);
                 }
                 return `<div style="padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--bg);display:grid;gap:6px;">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:0.82rem;">
@@ -614,27 +683,36 @@
       `;
     }
 
-    el.addEventListener("click", (ev) => {
-      const btn = ev.target instanceof Element ? ev.target.closest("[data-srec-op]") : null;
-      if (!btn) return;
-      const op = btn.getAttribute("data-srec-op");
-      const recId = btn.getAttribute("data-rec-id");
-      if (op === "start-audio") void startRecording("audio");
-      else if (op === "start-video") void startRecording("video");
-      else if (op === "stop") stopRecording();
-      else if (op === "download-local" && recId) downloadLocal(recId);
-      else if (op === "upload-vault" && recId) void uploadToVault(recId, btn);
-      else if (op === "upload-drive" && recId) void uploadToDrive(recId, btn);
-      else if (op === "delete" && recId) void deleteRecording(recId, btn);
-    });
+    el.addEventListener(
+      "click",
+      (ev) => {
+        const btn = ev.target instanceof Element ? ev.target.closest("[data-srec-op]") : null;
+        if (!btn) return;
+        const op = btn.getAttribute("data-srec-op");
+        const recId = btn.getAttribute("data-rec-id");
+        if (op === "start-audio") void startRecording("audio");
+        else if (op === "start-video") void startRecording("video");
+        else if (op === "stop") stopRecording();
+        else if (op === "recover-orphan" && recId) void recoverOrphanRecording(recId, btn);
+        else if (op === "download-local" && recId) downloadLocal(recId);
+        else if (op === "upload-vault" && recId) void uploadToVault(recId, btn);
+        else if (op === "upload-drive" && recId) void uploadToDrive(recId, btn);
+        else if (op === "delete" && recId) void deleteRecording(recId, btn);
+      },
+      { signal: listenerAbort.signal },
+    );
 
-    el.addEventListener("change", (ev) => {
-      const input = ev.target instanceof HTMLInputElement ? ev.target : null;
-      if (!input || !input.hasAttribute("data-srec-external-file")) return;
-      const file = input.files?.[0];
-      if (file) void sealExternalFile(file);
-      input.value = "";
-    });
+    el.addEventListener(
+      "change",
+      (ev) => {
+        const input = ev.target instanceof HTMLInputElement ? ev.target : null;
+        if (!input || !input.hasAttribute("data-srec-external-file")) return;
+        const file = input.files?.[0];
+        if (file) void sealExternalFile(file);
+        input.value = "";
+      },
+      { signal: listenerAbort.signal },
+    );
 
     renderBody();
     void refreshFromServer();
@@ -642,6 +720,7 @@
     return {
       refresh: refreshFromServer,
       destroy: () => {
+        listenerAbort.abort();
         if (state.recording) stopRecording();
       },
     };

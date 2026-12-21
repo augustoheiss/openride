@@ -49,11 +49,18 @@ import {
 import { HandoffCoordinator } from "./handoff-coordinator.js";
 
 export interface AuthenticatedPeerUser extends User {
-  role?: "peer" | "passenger" | "driver";
+  role?: "peer" | "passenger" | "driver" | "gateway_internal";
   scopes?: string[];
 }
 
 export type PassengerA2aAuthResolver = (
+  req: express.Request,
+) =>
+  | Promise<{ passengerId: string; scopes: string[] } | null>
+  | { passengerId: string; scopes: string[] }
+  | null;
+
+export type GatewayInternalA2aAuthResolver = (
   req: express.Request,
 ) =>
   | Promise<{ passengerId: string; scopes: string[] } | null>
@@ -81,8 +88,15 @@ export class BoundedInMemoryTaskStore implements TaskStore {
 
   private scopeKey(context: ServerCallContext): string {
     const tenant = context.tenant ?? "";
-    const owner = context.user?.userName || "unknown";
-    return `${tenant}\0${owner}`;
+    const user = context.user as AuthenticatedPeerUser | undefined;
+    if (!user?.isAuthenticated || !user.userName) {
+      return `${tenant}\0unauthenticated`;
+    }
+    const roleBucket =
+      user.role === "gateway_internal" || user.role === "passenger"
+        ? "passenger"
+        : user.role ?? "authenticated";
+    return `${tenant}\0${roleBucket}\0${user.userName}`;
   }
 
   private pruneExpired(nowMs: number = Date.now()): void {
@@ -168,6 +182,18 @@ export class BoundedInMemoryTaskStore implements TaskStore {
   }
 
   async list(params: ListTasksRequest, context: ServerCallContext): Promise<ListTasksResponse> {
+    const pageSize = Math.max(1, Math.min(100, params.pageSize ?? 50));
+    const user = context.user as AuthenticatedPeerUser | undefined;
+    // SEC-P0-A: Never dump tasks from the shared unauthenticated bucket via ListTasks.
+    if (!user?.isAuthenticated || !user.userName) {
+      return {
+        tasks: [],
+        nextPageToken: "",
+        pageSize,
+        totalSize: 0,
+      };
+    }
+
     const nowMs = Date.now();
     this.pruneExpired(nowMs);
     const sKey = this.scopeKey(context);
@@ -217,7 +243,6 @@ export class BoundedInMemoryTaskStore implements TaskStore {
       }
     }
 
-    const pageSize = Math.max(1, Math.min(100, params.pageSize ?? 50));
     const slice = filtered.slice(startIndex, startIndex + pageSize);
     const hasMore = startIndex + slice.length < totalSize;
     const last = slice[slice.length - 1];
@@ -269,6 +294,10 @@ export interface StartDriverAgentServerOptions {
   financeActionHandler?: DriverFinanceActionHandler;
   /** Optional passenger A2A Bearer / cookie resolver for direct passenger agents */
   passengerAuth?: PassengerA2aAuthResolver;
+  /** Optional internal gateway header resolver binding proxied calls to the authenticated passenger */
+  gatewayInternalAuth?: GatewayInternalA2aAuthResolver;
+  /** Require authenticated passenger (or internal gateway auth) for passenger A2A actions */
+  requireAuthenticatedPassenger?: boolean;
   /** Optional post-confirmation hook (generates 4-digit boarding PIN & share URL) */
   onBookingConfirmed?: DriverBookingConfirmedHook;
   /** Optional live ride status handler for openride.ride_status skill */
@@ -374,6 +403,7 @@ export async function createDriverAgentRuntime(
     handoffCoordinator,
     requirePeerAuthForHandoff:
       options.requirePeerAuthForHandoff ?? Boolean(options.peerAuth),
+    requireAuthenticatedPassenger: options.requireAuthenticatedPassenger,
     enforceFutureSchedule: options.enforceFutureSchedule,
     now: options.now,
     requirePassengerCancelToken: options.requirePassengerCancelToken,
@@ -391,8 +421,23 @@ export async function createDriverAgentRuntime(
   const requestHandler = new DefaultRequestHandler(agentCard, taskStore, executor);
 
   const userBuilder: UserBuilder =
-    options.peerAuth || options.passengerAuth
+    options.gatewayInternalAuth || options.peerAuth || options.passengerAuth
       ? async (req): Promise<AuthenticatedPeerUser> => {
+          if (options.gatewayInternalAuth) {
+            try {
+              const internal = await options.gatewayInternalAuth(req);
+              if (internal) {
+                return {
+                  isAuthenticated: true,
+                  userName: internal.passengerId,
+                  role: "gateway_internal",
+                  scopes: internal.scopes,
+                };
+              }
+            } catch {
+              // Invalid internal gateway auth
+            }
+          }
           if (options.peerAuth) {
             const token = extractBearerToken(req.headers.authorization);
             if (token && !token.startsWith("orp_")) {

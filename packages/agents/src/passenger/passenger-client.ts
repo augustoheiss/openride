@@ -73,7 +73,10 @@ export class PassengerAgentClient {
     this.getTrustedHeadersForOrigin = options.getTrustedHeadersForOrigin;
   }
 
-  private createScopedClientDeps(expectedOrigin: string): {
+  private createScopedClientDeps(
+    expectedOrigin: string,
+    perCallTrustedHeaders?: Record<string, string>,
+  ): {
     cardResolver: DefaultAgentCardResolver;
     factory: ClientFactory;
   } {
@@ -83,8 +86,10 @@ export class PassengerAgentClient {
       timeoutMs: this.timeoutMs,
       requiredOrigin: expectedOrigin,
     });
+    const trustedOriginHeaders = this.getTrustedHeadersForOrigin?.(expectedOrigin);
     const extraHeaders: Record<string, string> = {
-      ...(this.getTrustedHeadersForOrigin?.(expectedOrigin) ?? {}),
+      ...(trustedOriginHeaders ?? {}),
+      ...(trustedOriginHeaders && perCallTrustedHeaders ? perCallTrustedHeaders : {}),
     };
     if (this.bearerToken && !extraHeaders.Authorization && !extraHeaders.authorization) {
       extraHeaders.Authorization = `Bearer ${this.bearerToken}`;
@@ -140,6 +145,17 @@ export class PassengerAgentClient {
     };
   }
 
+  private static extractTrustedPassengerHeader(
+    payload: unknown,
+  ): Record<string, string> | undefined {
+    if (!payload || typeof payload !== "object") return undefined;
+    const pid = (payload as Record<string, unknown>).passengerId;
+    if (typeof pid === "string" && pid.trim().length > 0 && pid.trim().length <= 120) {
+      return { "x-openride-gateway-passenger-id": pid.trim() };
+    }
+    return undefined;
+  }
+
   private async sendAction(
     driverBaseUrl: string,
     payload: unknown,
@@ -147,7 +163,10 @@ export class PassengerAgentClient {
     taskRef?: { taskId?: string; contextId?: string },
   ): Promise<A2AActionResult> {
     const safeUrl = await assertSafeAgentUrlWithDns(driverBaseUrl, this.securityOptions);
-    const { factory } = this.createScopedClientDeps(safeUrl.origin);
+    const { factory } = this.createScopedClientDeps(
+      safeUrl.origin,
+      PassengerAgentClient.extractTrustedPassengerHeader(payload),
+    );
     const client = await factory.createFromUrl(ensureTrailingSlash(safeUrl.toString()));
     const raw = await client.sendMessage({
       tenant: "",
@@ -233,7 +252,10 @@ export class PassengerAgentClient {
     cmd: RideCancelCommand,
   ): Promise<{ raw: Task | Message }> {
     const safeUrl = await assertSafeAgentUrlWithDns(driverBaseUrl, this.securityOptions);
-    const { factory } = this.createScopedClientDeps(safeUrl.origin);
+    const { factory } = this.createScopedClientDeps(
+      safeUrl.origin,
+      PassengerAgentClient.extractTrustedPassengerHeader(cmd),
+    );
     const client = await factory.createFromUrl(ensureTrailingSlash(safeUrl.toString()));
     const raw = await client.sendMessage({
       tenant: "",

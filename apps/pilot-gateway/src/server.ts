@@ -567,6 +567,22 @@ export async function startPilotGateway(
     }),
     buildFinanceActionHandler: buildDriverFinanceActionHandler,
     getDiscoveryProfile: (driverId, policy) => buildAgentDiscoveryProfile(driverId, policy),
+    requireAuthenticatedPassenger: requirePassengerAuth,
+    gatewayInternalAuth: (req) => {
+      const hdr = req.headers["x-openride-gateway-auth"];
+      if (typeof hdr !== "string" || !timingSafeEqualString(hdr, internalGatewaySecret)) {
+        return null;
+      }
+      const rawPaxId = req.headers["x-openride-gateway-passenger-id"];
+      const passengerId =
+        typeof rawPaxId === "string" && rawPaxId.trim().length > 0 && rawPaxId.trim().length <= 120
+          ? rawPaxId.trim()
+          : "__gateway_internal__";
+      return {
+        passengerId,
+        scopes: ["openride:passenger:*"],
+      };
+    },
     ...a2aPassengerHooks,
     onTrace,
     maxWarmRuntimes: options.maxWarmDriverRuntimes ?? 100,
@@ -643,7 +659,7 @@ export async function startPilotGateway(
       return new Map<string, Ed25519PublicKeyJwk>([[doc.issuerDid, doc.publicKeyJwk]]);
     },
     revokedAttestationIds: () =>
-      new Set(agentIdentities.listRevocations(500).map((r) => r.attestationId)),
+      new Set(agentIdentities.listRevocations(5000, nowFn().toISOString()).map((r) => r.attestationId)),
   });
 
   const bootAndRegisterDriver = async (policy: DriverPolicy): Promise<RunningDriverAgentServer> => {
@@ -1545,8 +1561,8 @@ export async function startPilotGateway(
     if (!avatarStore.hasAvatar(driverId)) return undefined;
     const base = `/api/public/drivers/${encodeURIComponent(driverId)}/avatar`;
     if (bookingContext?.bookingId) {
-      const srv = drivers.get(driverId);
-      const settlement = srv?.ledger.getBookingSettlement(driverId, bookingContext.bookingId);
+      const ledger = drivers.get(driverId)?.ledger ?? multiplexer.sharedLedger;
+      const settlement = ledger.getBookingSettlement(driverId, bookingContext.bookingId);
       if (settlement?.cancelTokenHash) {
         const scopedAt = buildAvatarScopedToken(
           driverId,
@@ -1576,11 +1592,14 @@ export async function startPilotGateway(
           publicShareMode: passengerTokenOrOpts?.publicShareMode ?? false,
         };
     const srv = drivers.get(driverId);
-    if (!srv) return null;
-    const slot = srv.ledger.getBookingById(driverId, bookingId);
-    const settlement = srv.ledger.getBookingSettlement(driverId, bookingId);
-    const tracking = srv.ledger.getBookingTracking(driverId, bookingId);
+    // BUG-BE-4: Fall back to sharedLedger when driver is offline/suspended so passenger booking history stays accessible.
+    const ledger = srv?.ledger ?? multiplexer.sharedLedger;
+    const slot = ledger.getBookingById(driverId, bookingId);
+    const settlement = ledger.getBookingSettlement(driverId, bookingId);
+    const tracking = ledger.getBookingTracking(driverId, bookingId);
     if (!slot && !settlement && !tracking) return null;
+    const driverDisplayName =
+      srv?.policy.displayName ?? auth.getAccountPrivacyRecord(driverId)?.displayName ?? driverId;
     const vehicle = auth.getVehicleInfo(driverId);
     const hasVehicle = Boolean(vehicle.model || vehicle.color || vehicle.plate || vehicle.year);
     const liveStatus =
@@ -1617,11 +1636,11 @@ export async function startPilotGateway(
     return {
       bookingId,
       driverId,
-      driverDisplayName: srv.policy.displayName,
+      driverDisplayName,
       driverVehicle: hasVehicle ? vehicle : undefined,
       driverHasAvatar: avatarStore.hasAvatar(driverId),
       driverAvatarUrl: buildDriverAvatarUrl(driverId, { bookingId, token: opts.passengerToken }),
-      driverCompletedRidesCount: srv.ledger.countCompletedRides?.(driverId) ?? 0,
+      driverCompletedRidesCount: ledger.countCompletedRides?.(driverId) ?? 0,
       liveStatus,
       paymentMethod: settlement?.paymentMethod ?? "pix_on_pickup",
       paymentStatus: settlement?.paymentStatus ?? "pay_on_pickup",
@@ -1808,14 +1827,20 @@ export async function startPilotGateway(
     );
 
     // SEC-A6: Defense-in-depth CSRF Origin / Sec-Fetch-Site verification on browser mutating requests
-    // (exempts machine-to-machine webhooks, A2A JSON-RPC, and API-key finance endpoints)
+    // (exempts machine-to-machine webhooks, Bearer/internal A2A JSON-RPC, and API-key finance endpoints;
+    //  cookie-authenticated browser requests to /a2a/* ARE checked against CSRF!)
     const method = req.method.toUpperCase();
     const isMutating = method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
+    const isCookieOnlyA2a =
+      req.path.startsWith("/a2a/") &&
+      Boolean(req.headers.cookie) &&
+      !req.headers.authorization &&
+      !req.headers["x-openride-gateway-auth"];
     if (
       isMutating &&
       !req.path.startsWith("/webhooks/") &&
-      !req.path.startsWith("/a2a/") &&
-      !req.path.startsWith("/api/v1/finance/")
+      !req.path.startsWith("/api/v1/finance/") &&
+      (!req.path.startsWith("/a2a/") || isCookieOnlyA2a)
     ) {
       const secFetchSite = String(req.headers["sec-fetch-site"] ?? "").trim().toLowerCase();
       if (secFetchSite === "cross-site") {
@@ -2217,11 +2242,12 @@ export async function startPilotGateway(
   app.get("/.well-known/openride-revocations.json", (_req, res) => {
     const issuerDoc = agentIdentities.getCachedIssuerPublicDocument();
     res.setHeader("Cache-Control", "public, max-age=60");
+    const nowIso = nowFn().toISOString();
     return res.json({
       protocolVersion: OPENRIDE_DISPATCH_PROTOCOL_VERSION,
       issuerDid: issuerDoc?.issuerDid ?? "did:web:openride.network",
-      updatedAtIso: nowFn().toISOString(),
-      revocations: agentIdentities.listRevocations(500),
+      updatedAtIso: nowIso,
+      revocations: agentIdentities.listRevocations(5000, nowIso),
     });
   });
 
@@ -2328,14 +2354,13 @@ export async function startPilotGateway(
       return res.status(404).json({ error: "Agente do motorista indisponível ou não verificado." });
     }
 
-    // SEC-C1: When requirePassengerAuth is enabled, prevent unauthenticated external A2A callers from bypassing it
+    // SEC-C1 / SEC-P0-A: When requirePassengerAuth is enabled, prevent unauthenticated or driver-cookie callers from bypassing it
     if (requirePassengerAuth && !hasInternalGatewayAuth) {
-      const driverSess = resolveSessionDriver(req);
       const paxSess = auth.verifyPassengerSessionFromCookieHeader(
         req.headers.cookie,
         nowFn().getTime(),
       );
-      if (!hasPeerJwt && !verifiedPaxToken && !driverSess && (!paxSess || !paxSess.emailVerified)) {
+      if (!hasPeerJwt && !verifiedPaxToken && (!paxSess || !paxSess.emailVerified)) {
         return res.status(401).json({
           code: "PASSENGER_AUTH_REQUIRED",
           error:

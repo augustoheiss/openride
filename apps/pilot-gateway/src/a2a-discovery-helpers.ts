@@ -67,7 +67,7 @@ export function createGatewayA2aPassengerHooks(input: {
     driverId,
     confirmedAtIso,
   }) => {
-    const { rawPin, pinHash } = generateBoardingPin();
+    const { rawPin, pinHash } = generateBoardingPin(input.kycVaultKey, bookingId);
     const { rawToken, tokenHash } = generateTrackingShareToken();
     input.getLedger().upsertBookingTracking({
       bookingId,

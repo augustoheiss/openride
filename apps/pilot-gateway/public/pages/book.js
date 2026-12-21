@@ -1161,7 +1161,8 @@ function connectOpenRequestStream(requestId, token) {
     openRequestEvt.close();
     openRequestEvt = null;
   }
-  const url = `/api/public/open-requests/${encodeURIComponent(requestId)}/stream?token=${encodeURIComponent(token)}`;
+  const baseUrl = `/api/public/open-requests/${encodeURIComponent(requestId)}/stream`;
+  const url = loggedInPassenger || !token ? baseUrl : `${baseUrl}?token=${encodeURIComponent(token)}`;
   openRequestEvt = new EventSource(url);
   openRequestEvt.onmessage = async (e) => {
     const ev = JSON.parse(e.data);
@@ -1213,14 +1214,17 @@ async function restoreActiveOpenRequestIfPresent() {
     clearOpenRequestFromStorage();
     return false;
   }
-  if (!saved?.requestId || !saved?.passengerToken) {
+  if (!saved?.requestId || (!saved?.passengerToken && !loggedInPassenger)) {
     clearOpenRequestFromStorage();
     return false;
   }
   try {
-    const res = await fetch(
-      `/api/public/open-requests/${encodeURIComponent(saved.requestId)}?token=${encodeURIComponent(saved.passengerToken)}`,
-    );
+    const baseUrl = `/api/public/open-requests/${encodeURIComponent(saved.requestId)}`;
+    const reqUrl =
+      loggedInPassenger || !saved.passengerToken
+        ? baseUrl
+        : `${baseUrl}?token=${encodeURIComponent(saved.passengerToken)}`;
+    const res = await fetch(reqUrl, { credentials: "same-origin" });
     if (!res.ok) {
       if (res.status === 403 || res.status === 404) {
         clearOpenRequestFromStorage();
@@ -1641,7 +1645,8 @@ async function renderConfirmedReceipt(data, pickup, dropoff) {
         driverId: r.providerDriverId,
         bookingId: r.bookingId,
         role: "passenger",
-        cancelToken: currentCancelToken || undefined,
+        useSessionCookie: Boolean(loggedInPassenger),
+        cancelToken: loggedInPassenger ? undefined : (currentCancelToken || undefined),
         nextUrl: location.pathname,
       });
     }
@@ -2418,13 +2423,17 @@ async function restoreActiveBookingIfPresent(requestedDriverId) {
   }
   const r = saved?.receipt;
   const token = saved?.cancelToken;
-  if (!r?.providerDriverId || !r?.bookingId || !token) {
+  if (!r?.providerDriverId || !r?.bookingId || (!token && !loggedInPassenger)) {
     clearActiveBookingFromStorage();
     return;
   }
   try {
     const statusRes = await fetch(
-      `/api/public/booking-status/${encodeURIComponent(r.providerDriverId)}/${encodeURIComponent(r.bookingId)}?token=${encodeURIComponent(token)}`,
+      `/api/public/booking-status/${encodeURIComponent(r.providerDriverId)}/${encodeURIComponent(r.bookingId)}`,
+      {
+        credentials: "same-origin",
+        headers: !loggedInPassenger && token ? { "x-openride-booking-token": token } : {},
+      },
     );
     if (!statusRes.ok) {
       if (statusRes.status === 403 || statusRes.status === 404) {

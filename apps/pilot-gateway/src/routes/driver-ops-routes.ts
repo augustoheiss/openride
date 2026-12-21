@@ -1558,12 +1558,48 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       const rawPin = typeof req.body?.boardingPin === "string" ? req.body.boardingPin.trim() : "";
       let pinVerifiedNow = false;
       if (rawPin) {
-        if (!existing?.boardingPinHash || !verifyBookingPinHash(rawPin, existing.boardingPinHash)) {
+        if (
+          existing?.boardingPinLockedUntilIso &&
+          Date.parse(existing.boardingPinLockedUntilIso) > nowMs
+        ) {
+          const retryAfterSeconds = Math.max(
+            1,
+            Math.ceil((Date.parse(existing.boardingPinLockedUntilIso) - nowMs) / 1000),
+          );
+          res.setHeader("Retry-After", String(retryAfterSeconds));
+          return res.status(429).json({
+            code: "BOARDING_PIN_LOCKED",
+            error: `Muitas tentativas incorretas de PIN para esta corrida. Aguarde ${retryAfterSeconds}s ou peça ao passageiro para confirmar o embarque no app dele.`,
+          });
+        }
+        if (
+          !existing?.boardingPinHash ||
+          !verifyBookingPinHash(rawPin, existing.boardingPinHash, kycVaultKey, bookingId)
+        ) {
+          const attempt = srv.ledger.recordFailedBoardingPinAttempt?.({
+            driverId: session.driverId,
+            bookingId,
+            nowIso,
+            maxAttempts: 5,
+            lockMinutes: 15,
+          });
+          if (attempt?.locked) {
+            const retryAfterSeconds = attempt.lockedUntilIso
+              ? Math.max(1, Math.ceil((Date.parse(attempt.lockedUntilIso) - nowMs) / 1000))
+              : 15 * 60;
+            res.setHeader("Retry-After", String(retryAfterSeconds));
+            return res.status(429).json({
+              code: "BOARDING_PIN_LOCKED",
+              error: `PIN bloqueado temporariamente após 5 tentativas incorretas. Aguarde ${retryAfterSeconds}s ou peça ao passageiro para confirmar o embarque no app dele.`,
+            });
+          }
           return res.status(422).json({
             code: "INVALID_BOARDING_PIN",
+            remainingAttempts: Math.max(0, 5 - (attempt?.failedAttempts ?? 1)),
             error: "PIN de embarque incorreto. Peça ao passageiro o código de 4 dígitos exibido na tela dele.",
           });
         }
+        srv.ledger.resetBoardingPinAttempts?.(session.driverId, bookingId, nowIso);
         pinVerifiedNow = true;
       }
 
@@ -1591,18 +1627,37 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         }
       }
 
-      const lat =
-        req.body?.lat !== undefined && Number.isFinite(Number(req.body.lat))
-          ? Number(req.body.lat)
-          : nextStatus === "IN_PROGRESS" && existing?.pickupLat !== undefined
-            ? existing.pickupLat
-            : existing?.driverLat ?? srv.policy.baseLocation.lat;
-      const lng =
-        req.body?.lng !== undefined && Number.isFinite(Number(req.body.lng))
-          ? Number(req.body.lng)
-          : nextStatus === "IN_PROGRESS" && existing?.pickupLng !== undefined
-            ? existing.pickupLng
-            : existing?.driverLng ?? srv.policy.baseLocation.lng;
+      const hasExplicitCoords = req.body?.lat !== undefined || req.body?.lng !== undefined;
+      let lat: number | undefined;
+      let lng: number | undefined;
+      if (hasExplicitCoords) {
+        const parsedLat = Number(req.body?.lat);
+        const parsedLng = Number(req.body?.lng);
+        if (
+          !Number.isFinite(parsedLat) ||
+          !Number.isFinite(parsedLng) ||
+          Math.abs(parsedLat) > 90 ||
+          Math.abs(parsedLng) > 180
+        ) {
+          return res.status(400).json({ error: "Coordenadas lat/lng inválidas." });
+        }
+        lat = parsedLat;
+        lng = parsedLng;
+      } else if (
+        nextStatus === "IN_PROGRESS" &&
+        existing?.pickupLat !== undefined &&
+        existing?.pickupLng !== undefined
+      ) {
+        lat = existing.pickupLat;
+        lng = existing.pickupLng;
+      } else {
+        // SEC-P1-8: NEVER fall back to driver home baseLocation when transitioning status without GPS!
+        const liveCoords = driverLastKnownCoords.get(session.driverId);
+        const freshLive =
+          liveCoords && nowMs - liveCoords.updatedAtMs <= 10 * 60_000 ? liveCoords : undefined;
+        lat = freshLive?.lat ?? existing?.driverLat;
+        lng = freshLive?.lng ?? existing?.driverLng;
+      }
       const speedKmh =
         req.body?.speedKmh !== undefined && Number.isFinite(Number(req.body.speedKmh))
           ? Math.max(0, Math.min(180, Number(req.body.speedKmh)))
@@ -1622,13 +1677,13 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         liveStatus: nextStatus,
         driverLat: lat,
         driverLng: lng,
-        driverSpeedKmh: speedKmh,
+        driverSpeedKmh: lat !== undefined && lng !== undefined ? speedKmh : undefined,
         driverHeadingDeg: headingDeg,
         arrivedPickupAtIso: nextStatus === "ARRIVED_PICKUP" ? nowIso : undefined,
         boardingPinVerifiedAtIso: pinVerifiedNow ? nowIso : undefined,
         updatedAtIso: nowIso,
       });
-      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      if (lat !== undefined && lng !== undefined && Number.isFinite(lat) && Number.isFinite(lng)) {
         srv.ledger.appendRouteBreadcrumb?.({
           bookingId,
           driverId: session.driverId,
@@ -1789,6 +1844,16 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
 
   router.post("/api/me/bookings/:bookingId/sos", requireOwnDriverSession, async (req, res) => {
       const session = getDriverSession(req);
+      const sosRateKey = `sos:drv:${session.driverId}`;
+      const sosRate = alertTestIpRateLimiter.check(sosRateKey);
+      if (!sosRate.allowed) {
+        res.setHeader("Retry-After", String(sosRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitos alertas SOS em sequência. Aguarde ${sosRate.retryAfterSeconds}s.`,
+        });
+      }
+      alertTestIpRateLimiter.recordFailure(sosRateKey);
+
       const srv = drivers.get(session.driverId);
       if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
 
@@ -1796,6 +1861,9 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       const lat = Number.isFinite(Number(req.body?.lat)) ? Number(req.body.lat) : undefined;
       const lng = Number.isFinite(Number(req.body?.lng)) ? Number(req.body.lng) : undefined;
       const nowIso = nowFn().toISOString();
+
+      const existingBefore = srv.ledger.getBookingTracking(session.driverId, bookingId);
+      const isFirstSos = !existingBefore?.sosTriggeredAtIso;
 
       const updated = srv.ledger.recordSosAlert?.({
         driverId: session.driverId,
@@ -1814,27 +1882,29 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         nowIso,
       );
       pushBookingTrackingUpdate(session.driverId, bookingId);
-      await liveNotifications.publish({
-        ownerType: "passenger_booking",
-        ownerId: `${session.driverId}:${bookingId}`,
-        category: "safety_sos",
-        title: "🚨 Alerta SOS acionado pelo motorista",
-        body: `O motorista acionou alerta de emergência na corrida ${bookingId}.`,
-        url: "/book",
-        badge: "SOS",
-        nudge: true,
-        pushTag: `sos-${bookingId}`,
-        metadata: { bookingId, triggeredBy: "driver", lat, lng },
-      });
-      if (reviewerAlertEmail && emailAlertNotifier.providerName !== "disabled") {
-        void emailAlertNotifier
-          .sendEmailAlert({
-            toEmail: reviewerAlertEmail,
-            subject: `🚨 [OpenRide SOS] Emergência acionada pelo motorista na corrida ${bookingId}`,
-            text: `Alerta SOS acionado pelo MOTORISTA.\nCorrida: ${bookingId}\nMotorista: ${session.driverId}\nHorário: ${nowIso}\nCoordenadas: ${lat ?? "N/D"}, ${lng ?? "N/D"}\nGravações em retenção legal: ${lockedRecordings}`,
-            priority: "critical",
-          })
-          .catch(() => {});
+      if (isFirstSos) {
+        await liveNotifications.publish({
+          ownerType: "passenger_booking",
+          ownerId: `${session.driverId}:${bookingId}`,
+          category: "safety_sos",
+          title: "🚨 Alerta SOS acionado pelo motorista",
+          body: `O motorista acionou alerta de emergência na corrida ${bookingId}.`,
+          url: "/book",
+          badge: "SOS",
+          nudge: true,
+          pushTag: `sos-${bookingId}`,
+          metadata: { bookingId, triggeredBy: "driver", lat, lng },
+        });
+        if (reviewerAlertEmail && emailAlertNotifier.providerName !== "disabled") {
+          void emailAlertNotifier
+            .sendEmailAlert({
+              toEmail: reviewerAlertEmail,
+              subject: `🚨 [OpenRide SOS] Emergência acionada pelo motorista na corrida ${bookingId}`,
+              text: `Alerta SOS acionado pelo MOTORISTA.\nCorrida: ${bookingId}\nMotorista: ${session.driverId}\nHorário: ${nowIso}\nCoordenadas: ${lat ?? "N/D"}, ${lng ?? "N/D"}\nGravações em retenção legal: ${lockedRecordings}`,
+              priority: "critical",
+            })
+            .catch(() => {});
+        }
       }
       return res.status(201).json({
         ok: true,
@@ -2646,7 +2716,16 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           ...s,
           cancelTokenHash: undefined,
         })),
-        trackings: srv.ledger.listBookingTrackings(srv.driverId),
+        // SEC-P0-C: Sanitize tracking secrets (boardingPinHash/Enc, shareTokenHash/Enc, passengerContactEnc)
+        trackings: srv.ledger.listBookingTrackings(srv.driverId).map((t) => ({
+          ...t,
+          boardingPinHash: undefined,
+          boardingPinEnc: undefined,
+          boardingPinRequired: Boolean(t.boardingPinHash),
+          shareTokenHash: undefined,
+          shareTokenEnc: undefined,
+          passengerContactEnc: undefined,
+        })),
         recentTraces: traces.filter((t) => t.agentId === srv.driverId).slice(-25),
       });
     });
@@ -2657,21 +2736,30 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       if (!srv) return res.status(404).json({ error: "Driver not found" });
       try {
         const editable = pickEditablePolicyFields(req.body);
-        const updated = srv.updatePolicy({
+        const candidatePolicy = {
           ...srv.policy,
           ...editable,
           driverId,
           // Never allow overriding compliance or bypassing anti-SSRF via trustedPeers here
           compliance: srv.policy.compliance,
           trustedPeers: srv.policy.trustedPeers,
+        };
+        assertNoPiiInAgentCardMetadata(candidatePolicy);
+        const updated = srv.updatePolicy(candidatePolicy);
+        auth.updateAccountProfile(driverId, {
+          displayName: updated.displayName,
+          city: updated.serviceArea.city,
         });
         saveDriverPolicyAtomic(path.join(dataDir, "policies", `${driverId}.json`), updated);
-        await directory.registerAgent({
-          url: srv.url,
-          baseLocation: srv.policy.baseLocation,
-          ttlSeconds: 600,
-          allowLoopbackOverride: true,
-        }).catch(() => {});
+        await directory
+          .registerAgent({
+            url: srv.url,
+            baseLocation: srv.policy.baseLocation,
+            ttlSeconds: 600,
+            allowLoopbackOverride: true,
+            trustedLocalRegistration: true,
+          })
+          .catch(() => {});
         return res.json({ ok: true, policy: updated });
       } catch (err) {
         return res.status(422).json({ error: err instanceof Error ? err.message : String(err) });

@@ -369,8 +369,8 @@ export async function verifyAgentCardSelfSignature(
       );
 
       const keyThumbprint = await computeEd25519Thumbprint(pubJwk);
-      // Prefer cryptographically signed `signedAtIso` from the JWS protected header
-      // so intermediaries cannot tamper with timestamps to bypass anti-downgrade checks.
+      // SEC-P1-9: ONLY trust cryptographically signed `signedAtIso` from the JWS protected header —
+      // never fall back to unprotected header metadata that intermediaries could forge!
       const protectedSignedAt =
         typeof protectedJson.signedAtIso === "string" ? protectedJson.signedAtIso : undefined;
       const unprotectedSignedAt =
@@ -381,7 +381,11 @@ export async function verifyAgentCardSelfSignature(
         lastError = "AgentCard unprotected signedAtIso header does not match signed protected header";
         continue;
       }
-      const signedAtIso = protectedSignedAt ?? unprotectedSignedAt;
+      if (!protectedSignedAt && unprotectedSignedAt) {
+        lastError = "AgentCard signedAtIso must be signed inside the JWS protected header";
+        continue;
+      }
+      const signedAtIso = protectedSignedAt;
 
       return {
         valid: true,
@@ -499,9 +503,13 @@ export async function verifyComplianceAttestation(
     );
   }
   const nowMs = opts.nowMs ?? Date.now();
+  const issuedMs = Date.parse(payload.issuedAtIso);
   const expMs = Date.parse(payload.expiresAtIso);
-  if (!Number.isFinite(expMs) || expMs <= nowMs) {
-    throw new Error("Compliance attestation has expired");
+  if (!Number.isFinite(issuedMs) || issuedMs > nowMs + 60_000) {
+    throw new Error("Compliance attestation issuedAtIso is invalid or in the future");
+  }
+  if (!Number.isFinite(expMs) || expMs <= nowMs || expMs <= issuedMs) {
+    throw new Error("Compliance attestation has expired or has an invalid validity window");
   }
   if (opts.revokedAttestationIds?.has(payload.attestationId)) {
     throw new Error(`Compliance attestation '${payload.attestationId}' has been revoked`);

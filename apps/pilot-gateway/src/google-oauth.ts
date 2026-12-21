@@ -274,6 +274,10 @@ export async function uploadSafetyRecordingToGoogleDrive(input: {
 }): Promise<{ fileId: string; webViewLink?: string }> {
   const fetchFn = input.fetchImpl ?? fetch;
   const safeName = input.fileName.replace(/[^\w.\- ()]/g, "_").slice(0, 120) || "openride-recording.webm";
+  const rawBaseMime = String(input.mimeType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+  const safeMime = /^(?:audio|video)\/[a-z0-9.+-]{1,32}$/.test(rawBaseMime)
+    ? rawBaseMime
+    : "application/octet-stream";
   const boundary = `openride_drive_${crypto.randomBytes(12).toString("hex")}`;
   const metadataJson = JSON.stringify({
     name: safeName,
@@ -284,7 +288,7 @@ export async function uploadSafetyRecordingToGoogleDrive(input: {
   const body = Buffer.concat([
     Buffer.from(
       `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadataJson}\r\n` +
-        `--${boundary}\r\nContent-Type: ${input.mimeType}\r\n\r\n`,
+        `--${boundary}\r\nContent-Type: ${safeMime}\r\n\r\n`,
       "utf8",
     ),
     input.content,

@@ -53,10 +53,32 @@ export interface CarpoolCostCapEvaluation {
   violations: Array<{ code: RejectionCode; reason: string }>;
 }
 
+function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+}
+
+function computeWaypointChainKm(waypoints: ReadonlyArray<CarpoolWaypoint>): number {
+  let totalKm = 0;
+  for (let i = 1; i < waypoints.length; i += 1) {
+    const prev = waypoints[i - 1]!;
+    const curr = waypoints[i]!;
+    totalKm += haversineKm(prev.lat, prev.lng, curr.lat, curr.lng);
+  }
+  return totalKm;
+}
+
 /**
  * Deterministic 0-token Inverted PolicyGuard for `mobility.carpool.cost_share` (BlaBlaCar model).
  * Enforces the Brazilian legal non-profit cost-sharing ceiling (`CARPOOL_COST_CAP_EXCEEDED`),
- * driver-chosen fixed pickup/dropoff meeting points, and LGPD Zero-PII on route metadata.
+ * physical waypoint distance & toll sanity bounds, driver-chosen fixed pickup/dropoff meeting points,
+ * and LGPD Zero-PII on route metadata.
  */
 export function evaluateCarpoolCostCap(
   rawInput: CarpoolRoutePublishInput,
@@ -90,8 +112,35 @@ export function evaluateCarpoolCostCap(
     });
   }
 
-  const fuelCostCents = Math.round(input.estimatedDistanceKm * input.fuelCentsPerKm);
-  const totalSharedCostCents = fuelCostCents + input.estimatedTollsCents;
+  // SEC-P1-3: Anchor self-reported distance & tolls to physical Haversine waypoint chain distance
+  // so a driver cannot inflate estimatedDistanceKm=3500 / estimatedTollsCents=200000 on a short route.
+  const waypointChainKm = computeWaypointChainKm(input.waypoints);
+  if (waypointChainKm < 2) {
+    violations.push({
+      code: "INVALID_ACTION",
+      reason:
+        "Os pontos fixos da carona devem percorrer distância física mínima de 2 km entre embarque e desembarque.",
+    });
+  }
+  const maxPlausibleRoadKm = Math.max(10, Math.ceil(waypointChainKm * 1.6 + 15));
+  if (input.estimatedDistanceKm > maxPlausibleRoadKm) {
+    violations.push({
+      code: "CARPOOL_COST_CAP_EXCEEDED",
+      reason: `Distância informada (${input.estimatedDistanceKm} km) excede o máximo plausível (${maxPlausibleRoadKm} km) para os pontos físicos da rota (${waypointChainKm.toFixed(1)} km em linha reta).`,
+    });
+  }
+  const effectiveDistanceKm = Math.min(input.estimatedDistanceKm, maxPlausibleRoadKm);
+  const maxPlausibleTollsCents = Math.min(200_000, Math.round(effectiveDistanceKm * 65) + 4_500);
+  if (input.estimatedTollsCents > maxPlausibleTollsCents) {
+    violations.push({
+      code: "CARPOOL_COST_CAP_EXCEEDED",
+      reason: `Pedágios informados (R$ ${centsToBrl(input.estimatedTollsCents).toFixed(2)}) excedem o limite plausível de R$ ${centsToBrl(maxPlausibleTollsCents).toFixed(2)} para uma rota de ${effectiveDistanceKm.toFixed(0)} km.`,
+    });
+  }
+  const effectiveTollsCents = Math.min(input.estimatedTollsCents, maxPlausibleTollsCents);
+
+  const fuelCostCents = Math.round(effectiveDistanceKm * input.fuelCentsPerKm);
+  const totalSharedCostCents = fuelCostCents + effectiveTollsCents;
   // Driver ALWAYS shares trip costs as one occupant (seatsTotal + 1 >= 2)
   const occupantsDivisor = Math.max(2, input.seatsTotal + 1);
   const maxAllowedSeatCents = Math.max(
@@ -102,7 +151,7 @@ export function evaluateCarpoolCostCap(
   if (input.costSharePerSeatCents > maxAllowedSeatCents) {
     violations.push({
       code: "CARPOOL_COST_CAP_EXCEEDED",
-      reason: `Rateio solicitado (R$ ${centsToBrl(input.costSharePerSeatCents).toFixed(2)}/vaga) excede o teto legal não-lucrativo de ajuda de custo (R$ ${centsToBrl(maxAllowedSeatCents).toFixed(2)}/vaga para ${input.estimatedDistanceKm} km + pedágios divididos por ${occupantsDivisor} ocupantes). Carona solidária sem EAR não pode ter finalidade lucrativa.`,
+      reason: `Rateio solicitado (R$ ${centsToBrl(input.costSharePerSeatCents).toFixed(2)}/vaga) excede o teto legal não-lucrativo de ajuda de custo (R$ ${centsToBrl(maxAllowedSeatCents).toFixed(2)}/vaga para ${effectiveDistanceKm} km + pedágios divididos por ${occupantsDivisor} ocupantes). Carona solidária sem EAR não pode ter finalidade lucrativa.`,
     });
   }
 

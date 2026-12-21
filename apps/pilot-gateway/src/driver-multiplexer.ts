@@ -24,6 +24,7 @@ import {
   type DriverBookingConfirmedHook,
   type DriverFinanceActionHandler,
   type DriverRideStatusHandler,
+  type GatewayInternalA2aAuthResolver,
   type PassengerA2aAuthResolver,
   type RunningDriverAgentServer,
 } from "@openride/agents";
@@ -81,6 +82,8 @@ export interface DriverAgentMultiplexerOptions {
   ) => DriverFinanceActionHandler;
   getDiscoveryProfile?: (driverId: string, policy: DriverPolicy) => AgentDiscoveryProfile | undefined;
   passengerAuth?: PassengerA2aAuthResolver;
+  gatewayInternalAuth?: GatewayInternalA2aAuthResolver;
+  requireAuthenticatedPassenger?: boolean;
   onBookingConfirmed?: DriverBookingConfirmedHook;
   rideStatusHandler?: DriverRideStatusHandler;
   onTrace: (event: AgentTraceEvent) => void;
@@ -561,6 +564,8 @@ export class DriverAgentMultiplexer {
         attestations: idInfo?.attestations,
         discoveryProfile: this.opts.getDiscoveryProfile?.(driverId, handle.policy),
         passengerAuth: this.opts.passengerAuth,
+        gatewayInternalAuth: this.opts.gatewayInternalAuth,
+        requireAuthenticatedPassenger: this.opts.requireAuthenticatedPassenger,
         onBookingConfirmed: this.opts.onBookingConfirmed,
         rideStatusHandler: this.opts.rideStatusHandler,
         financeActionHandler: this.opts.buildFinanceActionHandler(

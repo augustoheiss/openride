@@ -134,26 +134,58 @@ export function decryptBookingSecret(stored: string | undefined, secret: string)
   }
 }
 
-export function generateBoardingPin(): { rawPin: string; pinHash: string } {
+const PIN_HMAC_V2_PREFIX = "hmac-v2:";
+
+export function generateBoardingPin(
+  secret?: string,
+  bookingId?: string,
+): { rawPin: string; pinHash: string } {
   let num = crypto.randomInt(1000, 10000);
   if (num === 1234 || num === 1111 || num === 9999) {
     num = crypto.randomInt(2000, 9000);
   }
   const rawPin = String(num);
-  const pinHash = hashBookingPin(rawPin);
+  const pinHash = hashBookingPin(rawPin, secret, bookingId);
   return { rawPin, pinHash };
 }
 
-export function hashBookingPin(rawPin: string): string {
-  return crypto.createHash("sha256").update(`openride-pin-v1:${rawPin.trim()}`).digest("hex");
+export function hashBookingPin(rawPin: string, secret?: string, bookingId?: string): string {
+  const clean = rawPin.trim();
+  if (secret && secret.trim().length > 0) {
+    const key = deriveBookingSecretKey32(secret);
+    const mac = crypto
+      .createHmac("sha256", key)
+      .update(`openride-pin-v2:${bookingId ?? ""}:${clean}`)
+      .digest("hex");
+    return `${PIN_HMAC_V2_PREFIX}${mac}`;
+  }
+  return crypto.createHash("sha256").update(`openride-pin-v1:${clean}`).digest("hex");
 }
 
-export function verifyBookingPinHash(rawPin: string, storedHashHex: string): boolean {
+export function verifyBookingPinHash(
+  rawPin: string,
+  storedHashHex: string,
+  secret?: string,
+  bookingId?: string,
+): boolean {
   const clean = rawPin.trim();
   if (!/^\d{4}$/.test(clean)) return false;
-  const actual = Buffer.from(hashBookingPin(clean), "hex");
+  if (storedHashHex.startsWith(PIN_HMAC_V2_PREFIX)) {
+    if (!secret || secret.trim().length === 0) return false;
+    const expectedHex = storedHashHex.slice(PIN_HMAC_V2_PREFIX.length);
+    const actualHex = hashBookingPin(clean, secret, bookingId).slice(PIN_HMAC_V2_PREFIX.length);
+    const actual = Buffer.from(actualHex, "hex");
+    const expected = Buffer.from(expectedHex, "hex");
+    if (actual.length === 0 || actual.length !== expected.length) return false;
+    return crypto.timingSafeEqual(actual, expected);
+  }
+  // Legacy unsalted v1 SHA-256 verification (for in-flight bookings created prior to Wave 25)
+  const actual = Buffer.from(
+    crypto.createHash("sha256").update(`openride-pin-v1:${clean}`).digest("hex"),
+    "hex",
+  );
   const expected = Buffer.from(storedHashHex, "hex");
-  if (actual.length !== expected.length) return false;
+  if (actual.length === 0 || actual.length !== expected.length) return false;
   return crypto.timingSafeEqual(actual, expected);
 }
 
