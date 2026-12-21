@@ -301,6 +301,27 @@
               <div id="paxMyRidesList" class="muted" style="font-size:0.82rem;">Carregando suas viagens...</div>
             </div>
           </details>
+          <details id="paxA2aTokensDetails" class="trust-details" style="margin-top:0;">
+            <summary>🤖 Conectar meu Agente de IA pessoal (A2A Bearer Token)</summary>
+            <div style="margin-top:8px;display:grid;gap:8px;">
+              <div class="muted" style="font-size:0.8rem;">
+                Gere um token pessoal revogável (<code>Authorization: Bearer orp_...</code>) para que seu assistente de IA consulte o diretório A2A, peça cotações, agende corridas e monitore o status com segurança.
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <input id="paxA2aTokenLabelInput" maxlength="60" placeholder="Nome do agente (ex.: Meu Gemini Pessoal)" style="flex:1;min-width:180px;margin:0;" />
+                <button type="button" class="green small" style="width:auto;margin:0;" data-action="createPassengerA2aTokenUi">Gerar Token A2A</button>
+              </div>
+              <div id="paxA2aNewTokenBox" class="notice-box hidden" style="border-color:var(--green);font-size:0.8rem;">
+                <strong>🔑 Copie seu novo token agora (exibido apenas uma vez):</strong>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;">
+                  <code id="paxA2aNewTokenValue" style="word-break:break-all;font-size:0.78rem;"></code>
+                  <button type="button" class="secondary small" style="width:auto;margin:0;" data-action="copyNewPassengerA2aToken">Copiar Token</button>
+                </div>
+                <div id="paxA2aDiscoveryHint" class="muted" style="margin-top:6px;font-size:0.76rem;"></div>
+              </div>
+              <div id="paxA2aTokensList" class="muted" style="font-size:0.8rem;">Carregando tokens A2A...</div>
+            </div>
+          </details>
         </div>
         <details id="paxAuthDetails">
           <summary style="cursor:pointer;font-weight:700;font-size:0.9rem;">

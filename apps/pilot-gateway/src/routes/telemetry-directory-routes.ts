@@ -2,17 +2,23 @@ import express from "express";
 import { type VehicleClass } from "@openride/protocol";
 import { SsrfBlockedError, assertSafeAgentUrlWithDns } from "@openride/directory";
 import { getClientIp, safeWriteSse } from "../gateway-helpers.js";
+import { formatDirectoryAgentForPublicDiscovery } from "../a2a-discovery-helpers.js";
 import { type GatewayRouteContext } from "./gateway-context.js";
 
 export function createTelemetryDirectoryRouter(ctx: GatewayRouteContext): express.Router {
   const router = express.Router();
   const {
+    agentIdentities,
     auth,
+    buildAgentDiscoveryProfile,
     directory,
+    drivers,
     enforceAllApprovedCnhValidity,
     fleetSimulator,
+    getPublicBaseUrl,
     isLegacyDevAdminToken,
     mode,
+    nowFn,
     resolveSessionDriver,
     telemetry,
     telemetryPingRateLimiter,
@@ -155,8 +161,30 @@ export function createTelemetryDirectoryRouter(ctx: GatewayRouteContext): expres
           : undefined;
       const verifiedOnly =
         req.query.verifiedOnly === "true" || req.query.verifiedOnly === "1";
+      const onlineOnly =
+        req.query.onlineOnly === "true" || req.query.onlineOnly === "1";
+      const feature =
+        typeof req.query.feature === "string" && req.query.feature.trim().length > 0
+          ? req.query.feature.trim().toLowerCase()
+          : undefined;
+      const minPassengersRaw =
+        req.query.minPassengers !== undefined ? Number(req.query.minPassengers) : undefined;
+      const minPassengers =
+        minPassengersRaw !== undefined && Number.isFinite(minPassengersRaw) && minPassengersRaw > 0
+          ? Math.floor(minPassengersRaw)
+          : undefined;
+      const paymentMode =
+        req.query.paymentMode === "pix_on_pickup" || req.query.paymentMode === "pix_api_prepaid"
+          ? req.query.paymentMode
+          : undefined;
+      const minRatingRaw =
+        req.query.minRating !== undefined ? Number(req.query.minRating) : undefined;
+      const minRating =
+        minRatingRaw !== undefined && Number.isFinite(minRatingRaw) && minRatingRaw >= 1
+          ? minRatingRaw
+          : undefined;
 
-      const agents = directory.discover({
+      const rawAgents = directory.discover({
         city: typeof req.query.city === "string" ? req.query.city : undefined,
         state: typeof req.query.state === "string" ? req.query.state : undefined,
         zone: typeof req.query.zone === "string" ? req.query.zone : undefined,
@@ -168,6 +196,42 @@ export function createTelemetryDirectoryRouter(ctx: GatewayRouteContext): expres
         lng: Number.isFinite(lng) ? lng : undefined,
         radiusRings: Number.isFinite(radiusRings) ? radiusRings : undefined,
       });
+
+      const pubBase = getPublicBaseUrl(req);
+      const nowMs = nowFn().getTime();
+      const agents = rawAgents
+        .map((rec) => {
+          const localDriver = drivers.get(rec.driverId);
+          return formatDirectoryAgentForPublicDiscovery({
+            record: rec,
+            pubBase,
+            localDriver,
+            publicSlug: localDriver ? (auth.getPublicSlug(rec.driverId) ?? undefined) : undefined,
+            liveProfile: localDriver ? buildAgentDiscoveryProfile(rec.driverId) : undefined,
+            activeAttestations: localDriver
+              ? agentIdentities.listActiveAttestationJws(rec.driverId, nowMs)
+              : undefined,
+          });
+        })
+        .filter((agent) => {
+          if (onlineOnly && agent.availabilityStatus !== "online_available") return false;
+          if (feature) {
+            const feats = agent.vehicleSpecs?.features ?? [];
+            if (!feats.some((f) => f.toLowerCase() === feature)) return false;
+          }
+          if (minPassengers !== undefined) {
+            const cap =
+              agent.vehicleSpecs?.maxPassengers ??
+              (agent.vehicleClass === "van" ? 7 : 4);
+            if (cap < minPassengers) return false;
+          }
+          if (paymentMode && agent.paymentPolicy?.defaultMode !== paymentMode) return false;
+          if (minRating !== undefined) {
+            const avg = agent.reputation?.approvedRatingAvg;
+            if (avg === null || avg === undefined || avg < minRating) return false;
+          }
+          return true;
+        });
 
       res.json({
         mode,

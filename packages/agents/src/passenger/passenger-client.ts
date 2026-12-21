@@ -19,6 +19,7 @@ import {
   type RideCounterOffer,
   type RideQuoteOffer,
   type RideQuoteRequest,
+  type RideStatusQuery,
   type SafeUrlOptions,
 } from "@openride/protocol";
 import {
@@ -46,6 +47,8 @@ export interface A2AActionResult {
 
 export interface PassengerAgentClientOptions extends SafeUrlOptions {
   timeoutMs?: number;
+  /** Optional revocable OpenRide passenger A2A Bearer token (`orp_...`) */
+  bearerToken?: string;
   /** Optional trusted internal headers attached ONLY for matching allowedOrigins (never sent to external peers) */
   getTrustedHeadersForOrigin?: (origin: string) => Record<string, string> | undefined;
 }
@@ -57,6 +60,7 @@ function ensureTrailingSlash(url: string): string {
 export class PassengerAgentClient {
   private readonly timeoutMs: number;
   private readonly securityOptions: SafeUrlOptions;
+  private readonly bearerToken?: string;
   private readonly getTrustedHeadersForOrigin?: (origin: string) => Record<string, string> | undefined;
 
   constructor(options: PassengerAgentClientOptions = {}) {
@@ -65,6 +69,7 @@ export class PassengerAgentClient {
       allowLoopback: options.allowLoopback ?? true,
       allowedOrigins: options.allowedOrigins,
     };
+    this.bearerToken = options.bearerToken?.trim() || undefined;
     this.getTrustedHeadersForOrigin = options.getTrustedHeadersForOrigin;
   }
 
@@ -78,8 +83,14 @@ export class PassengerAgentClient {
       timeoutMs: this.timeoutMs,
       requiredOrigin: expectedOrigin,
     });
-    const extraHeaders = this.getTrustedHeadersForOrigin?.(expectedOrigin);
-    const safeFetch: typeof fetch = extraHeaders
+    const extraHeaders: Record<string, string> = {
+      ...(this.getTrustedHeadersForOrigin?.(expectedOrigin) ?? {}),
+    };
+    if (this.bearerToken && !extraHeaders.Authorization && !extraHeaders.authorization) {
+      extraHeaders.Authorization = `Bearer ${this.bearerToken}`;
+    }
+    const hasExtraHeaders = Object.keys(extraHeaders).length > 0;
+    const safeFetch: typeof fetch = hasExtraHeaders
       ? (input, init) => {
           const merged = new Headers(init?.headers);
           for (const [k, v] of Object.entries(extraHeaders)) {
@@ -203,6 +214,17 @@ export class PassengerAgentClient {
       cmd,
       `Confirm booking for quote ${cmd.quoteId}`,
       isSameOriginTask ? taskRef : undefined,
+    );
+  }
+
+  async queryRideStatus(
+    driverBaseUrl: string,
+    query: RideStatusQuery,
+  ): Promise<A2AActionResult> {
+    return this.sendAction(
+      driverBaseUrl,
+      query,
+      `Query live ride status for booking ${query.bookingId}`,
     );
   }
 

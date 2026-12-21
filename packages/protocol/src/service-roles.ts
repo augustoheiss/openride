@@ -363,6 +363,68 @@ export const RoadsideAssistanceCapabilitiesSchema = z.object({
 });
 export type RoadsideAssistanceCapabilities = z.infer<typeof RoadsideAssistanceCapabilitiesSchema>;
 
+export const AgentAvailabilityStatusSchema = z.enum([
+  "online_available",
+  "on_trip",
+  "scheduled_only",
+  "offline",
+]);
+export type AgentAvailabilityStatus = z.infer<typeof AgentAvailabilityStatusSchema>;
+
+export const AgentWorkingHoursSummarySchema = z.object({
+  timezone: z.string().min(3).max(64).optional(),
+  operates24h: z.boolean(),
+  windows: z
+    .array(
+      z.object({
+        dayOfWeek: z.number().int().min(0).max(6),
+        startHour: z.number().int().min(0).max(23),
+        endHour: z.number().int().min(1).max(24),
+      }),
+    )
+    .max(21),
+});
+export type AgentWorkingHoursSummary = z.infer<typeof AgentWorkingHoursSummarySchema>;
+
+export const AgentVehicleSpecsSchema = z.object({
+  vehicleClass: z.enum(["sedan", "suv", "executive", "van"]),
+  maxPassengers: z.number().int().min(1).max(30),
+  luggageCapacity: z.enum(["standard", "large", "cargo"]),
+  features: z.array(z.string().min(2).max(40)).max(16).default([]),
+});
+export type AgentVehicleSpecs = z.infer<typeof AgentVehicleSpecsSchema>;
+
+export const AgentReputationSummarySchema = z.object({
+  completedRidesCount: z.number().int().min(0),
+  approvedRecommendationsCount: z.number().int().min(0),
+  approvedRatingAvg: z.number().min(1).max(5).nullable(),
+});
+export type AgentReputationSummary = z.infer<typeof AgentReputationSummarySchema>;
+
+export const AgentPaymentPolicySchema = z.object({
+  defaultMode: z.enum(["pix_on_pickup", "pix_api_prepaid"]),
+  zeroPlatformFee: z.literal(true).default(true),
+  currency: z.literal("BRL").default("BRL"),
+});
+export type AgentPaymentPolicy = z.infer<typeof AgentPaymentPolicySchema>;
+
+export const AgentCancellationPolicySummarySchema = z.object({
+  freeGraceMinutesAfterBooking: z.number().int().min(0).max(60),
+  freeCancelMinHoursBeforePickup: z.number().min(0).max(72),
+  latePassengerRefundPercent: z.number().int().min(0).max(100),
+  driverCancelRefundPercent: z.number().int().min(100).max(100),
+  summaryPtBr: z.string().min(4).max(260),
+});
+export type AgentCancellationPolicySummary = z.infer<typeof AgentCancellationPolicySummarySchema>;
+
+export const AgentSafetyCapabilitySchema = z.enum([
+  "boarding_pin_4d",
+  "live_share_tracking",
+  "bilateral_safety_recording",
+  "audited_sos",
+]);
+export type AgentSafetyCapability = z.infer<typeof AgentSafetyCapabilitySchema>;
+
 export const OpenRideUniversalAgentMetadataSchema = z.object({
   protocolVersion: z.literal(OPENRIDE_DISPATCH_PROTOCOL_VERSION),
   agentId: z.string().regex(/^[A-Za-z0-9._:-]{2,64}$/),
@@ -394,5 +456,14 @@ export const OpenRideUniversalAgentMetadataSchema = z.object({
   supportsHandoff: z.boolean().default(true),
   supportsCrossRoleComposition: z.boolean().default(false),
   attestations: z.array(z.string().min(20).max(4096)).max(16).default([]),
+  /** Wave 24 LGPD-safe routing & selection metadata (strictly zero PII) */
+  availabilityStatus: AgentAvailabilityStatusSchema.optional(),
+  workingHours: AgentWorkingHoursSummarySchema.optional(),
+  vehicleSpecs: AgentVehicleSpecsSchema.optional(),
+  languages: z.array(z.string().min(2).max(16)).max(8).optional(),
+  reputation: AgentReputationSummarySchema.optional(),
+  paymentPolicy: AgentPaymentPolicySchema.optional(),
+  cancellationPolicy: AgentCancellationPolicySummarySchema.optional(),
+  safetyCapabilities: z.array(AgentSafetyCapabilitySchema).max(8).optional(),
 });
 export type OpenRideUniversalAgentMetadata = z.infer<typeof OpenRideUniversalAgentMetadataSchema>;

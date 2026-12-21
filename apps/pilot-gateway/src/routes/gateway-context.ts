@@ -14,6 +14,7 @@ import type {
 } from "@openride/mcp-driver-tools";
 import type { SqliteDriverFinanceStore } from "@openride/finance-engine";
 import type {
+  AgentDiscoveryProfile,
   AgentTraceEvent,
   PassengerAgentClient,
   RunningDriverAgentServer,
@@ -339,4 +340,5 @@ export interface GatewayRouteContext {
     bookingId: string,
     token: string,
   ) => boolean;
+  buildAgentDiscoveryProfile: (driverId: string) => AgentDiscoveryProfile | undefined;
 }

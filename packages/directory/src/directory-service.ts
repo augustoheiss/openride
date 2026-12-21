@@ -2,6 +2,13 @@ import { AgentCard } from "@a2a-js/sdk";
 import { DefaultAgentCardResolver } from "@a2a-js/sdk/client";
 import { gridDisk, latLngToCell } from "h3-js";
 import {
+  AgentAvailabilityStatusSchema,
+  AgentCancellationPolicySummarySchema,
+  AgentPaymentPolicySchema,
+  AgentReputationSummarySchema,
+  AgentSafetyCapabilitySchema,
+  AgentVehicleSpecsSchema,
+  AgentWorkingHoursSummarySchema,
   DID_KEY_RE,
   Ed25519PublicKeyJwkSchema,
   OPENRIDE_DISPATCH_EXTENSION_URI,
@@ -24,7 +31,13 @@ import { z } from "zod";
 import { SqliteDirectoryStore, type DirectoryAgentRecord } from "./directory-store.js";
 import { assertSafeAgentUrlWithDns, createPinnedSafeFetch } from "./ssrf-guard.js";
 
-const H3_DIR_RESOLUTION = 9;
+// LGPD privacy-by-design (Wave 24): H3 resolution 7 (~1.22 km edge / ~5.16 km² neighborhood hexagon)
+// prevents pinpointing a driver's residential block from public /api/directory/discover h3Cells.
+export const H3_DIR_RESOLUTION = 7;
+
+export function computeCoarseDirectoryH3Cells(baseLocation: GeoPoint): string[] {
+  return gridDisk(latLngToCell(baseLocation.lat, baseLocation.lng, H3_DIR_RESOLUTION), 1);
+}
 
 export interface FederatedDirectoryOptions {
   nodeId: string;
@@ -63,6 +76,11 @@ export interface DiscoverAgentsQuery {
   lat?: number;
   lng?: number;
   radiusRings?: number;
+  onlineOnly?: boolean;
+  feature?: string;
+  minPassengers?: number;
+  paymentMode?: "pix_on_pickup" | "pix_api_prepaid";
+  minRating?: number;
   nowMs?: number;
 }
 
@@ -88,12 +106,21 @@ const PeerDiscoveryResponseSchema = z.object({
       h3Cells: z.array(z.string()).default([]),
       vehicleClass: z.enum(["sedan", "suv", "executive", "van"]).default("sedan"),
       acceptsScheduled: z.boolean().default(true),
+      acceptsOnDemand: z.boolean().optional(),
       supportsHandoff: z.boolean().default(true),
       compliance: z.object({
         hasEarDeclaration: z.boolean(),
         hasAppInsuranceDeclaration: z.boolean(),
         verificationLevel: z.enum(["self_declared", "network_vouched", "kyc_verified"]),
       }),
+      availabilityStatus: AgentAvailabilityStatusSchema.optional(),
+      workingHours: AgentWorkingHoursSummarySchema.optional(),
+      vehicleSpecs: AgentVehicleSpecsSchema.optional(),
+      languages: z.array(z.string().min(2).max(16)).max(8).optional(),
+      reputation: AgentReputationSummarySchema.optional(),
+      paymentPolicy: AgentPaymentPolicySchema.optional(),
+      cancellationPolicy: AgentCancellationPolicySummarySchema.optional(),
+      safetyCapabilities: z.array(AgentSafetyCapabilitySchema).max(8).optional(),
       registeredAtIso: z.string().datetime({ offset: true }),
       expiresAtIso: z.string().datetime({ offset: true }),
     }),
@@ -317,14 +344,23 @@ export class FederatedDirectoryService {
       state: serviceArea.state,
       coverageZones: serviceArea.coverageZones,
       h3Cells: computedH3Cells,
-      vehicleClass: metaV1?.vehicleClass ?? "sedan",
+      vehicleClass: metaV1?.vehicleClass ?? metaV2?.vehicleSpecs?.vehicleClass ?? "sedan",
       acceptsScheduled: metaV1?.acceptsScheduled ?? metaV2?.acceptsScheduled ?? true,
+      acceptsOnDemand: metaV2?.acceptsOnDemand,
       supportsHandoff: metaV1?.supportsHandoff ?? metaV2?.supportsHandoff ?? true,
       compliance: {
         hasEarDeclaration: metaV1?.compliance.hasEarDeclaration ?? false,
         hasAppInsuranceDeclaration: metaV1?.compliance.hasAppInsuranceDeclaration ?? false,
         verificationLevel: effectiveVerificationLevel,
       },
+      availabilityStatus: metaV2?.availabilityStatus,
+      workingHours: metaV2?.workingHours,
+      vehicleSpecs: metaV2?.vehicleSpecs,
+      languages: metaV2?.languages,
+      reputation: metaV2?.reputation,
+      paymentPolicy: metaV2?.paymentPolicy,
+      cancellationPolicy: metaV2?.cancellationPolicy,
+      safetyCapabilities: metaV2?.safetyCapabilities,
       sourceDirectory: this.options.nodeId,
       registeredAtIso: new Date(nowMs).toISOString(),
       expiresAtIso: new Date(nowMs + ttlSeconds * 1000).toISOString(),
@@ -356,6 +392,11 @@ export class FederatedDirectoryService {
         vehicleClass: query.vehicleClass,
         supportsHandoff: query.supportsHandoff,
         h3SearchCells,
+        onlineOnly: query.onlineOnly,
+        feature: query.feature,
+        minPassengers: query.minPassengers,
+        paymentMode: query.paymentMode,
+        minRating: query.minRating,
       },
       nowIso,
     );

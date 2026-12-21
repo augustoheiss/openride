@@ -18,9 +18,13 @@ import {
   buildDriverAgentCard,
   createDriverAgentRuntime,
   signAgentCardInPlace,
+  type AgentDiscoveryProfile,
   type AgentTraceEvent,
   type DriverAgentRuntime,
+  type DriverBookingConfirmedHook,
   type DriverFinanceActionHandler,
+  type DriverRideStatusHandler,
+  type PassengerA2aAuthResolver,
   type RunningDriverAgentServer,
 } from "@openride/agents";
 import { SqliteScheduleLedger } from "@openride/mcp-driver-tools";
@@ -75,6 +79,10 @@ export interface DriverAgentMultiplexerOptions {
     getPolicy: () => DriverPolicy,
     ledger: SqliteScheduleLedger,
   ) => DriverFinanceActionHandler;
+  getDiscoveryProfile?: (driverId: string, policy: DriverPolicy) => AgentDiscoveryProfile | undefined;
+  passengerAuth?: PassengerA2aAuthResolver;
+  onBookingConfirmed?: DriverBookingConfirmedHook;
+  rideStatusHandler?: DriverRideStatusHandler;
   onTrace: (event: AgentTraceEvent) => void;
   /** Maximum number of simultaneously warm A2A/MCP runtimes kept in RAM (LRU eviction above this cap). */
   maxWarmRuntimes?: number;
@@ -342,6 +350,7 @@ export class DriverAgentMultiplexer {
     const srv = this.drivers.get(input.driverId);
     if (!srv) return null;
     const idInfo = this.driverIdentities.get(input.driverId);
+    const discoveryProfile = this.opts.getDiscoveryProfile?.(input.driverId, srv.policy);
     const cacheKey = `${input.driverId}|${input.interfaceBase}|${input.pubBase}|${input.slugOrId}`;
     const fingerprint = crypto
       .createHash("sha256")
@@ -350,6 +359,7 @@ export class DriverAgentMultiplexer {
           policy: srv.policy,
           agentDid: idInfo?.identity.agentDid ?? null,
           attestations: idInfo?.attestations ?? [],
+          discoveryProfile: discoveryProfile ?? null,
           interfaceBase: input.interfaceBase,
           pubBase: input.pubBase,
           slugOrId: input.slugOrId,
@@ -362,7 +372,16 @@ export class DriverAgentMultiplexer {
       return hit.signedJson;
     }
 
-    const card = structuredClone(srv.agentCard);
+    const baseCardUrl = `${input.interfaceBase}/a2a/${encodeURIComponent(input.driverId)}`;
+    const card = idInfo
+      ? buildDriverAgentCard(srv.policy, baseCardUrl, {
+          agentDid: idInfo.identity.agentDid,
+          keyThumbprint: idInfo.identity.keyThumbprint,
+          publicKeyJwk: idInfo.identity.publicKeyJwk,
+          attestations: idInfo.attestations,
+          discoveryProfile,
+        })
+      : structuredClone(srv.agentCard);
     if (card.supportedInterfaces?.[0]) {
       card.supportedInterfaces[0].url =
         `${input.interfaceBase}/a2a/${encodeURIComponent(input.driverId)}/jsonrpc`;
@@ -423,6 +442,7 @@ export class DriverAgentMultiplexer {
     const initialUrl = this.buildDriverBaseUrl(driverId);
     const buildUnsignedCard = (p: DriverPolicy, baseUrl: string): AgentCard => {
       const idInfo = this.driverIdentities.get(driverId);
+      const discoveryProfile = this.opts.getDiscoveryProfile?.(driverId, p);
       const card = buildDriverAgentCard(
         p,
         baseUrl,
@@ -432,6 +452,7 @@ export class DriverAgentMultiplexer {
               keyThumbprint: idInfo.identity.keyThumbprint,
               publicKeyJwk: idInfo.identity.publicKeyJwk,
               attestations: idInfo.attestations,
+              discoveryProfile,
             }
           : undefined,
       );
@@ -538,6 +559,10 @@ export class DriverAgentMultiplexer {
         taskTtlMs: this.opts.taskTtlMs ?? 2 * 3_600_000,
         agentIdentity: idInfo?.identity,
         attestations: idInfo?.attestations,
+        discoveryProfile: this.opts.getDiscoveryProfile?.(driverId, handle.policy),
+        passengerAuth: this.opts.passengerAuth,
+        onBookingConfirmed: this.opts.onBookingConfirmed,
+        rideStatusHandler: this.opts.rideStatusHandler,
         financeActionHandler: this.opts.buildFinanceActionHandler(
           driverId,
           () => handle.policy,
