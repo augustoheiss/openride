@@ -4,6 +4,7 @@ import path from "node:path";
 import fs from "node:fs";
 import {
   DriverPolicySchema,
+  SAFE_IDENTIFIER_RE,
   aggregateRoleCompliance,
   type CnhCategory,
   type KycDocumentKind,
@@ -131,7 +132,10 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
     });
 
   router.post("/api/admin/verifications/:driverId/decision", requireReviewerSession, async (req, res) => {
-      const driverId = String(req.params.driverId);
+      const driverId = String(req.params.driverId ?? "").trim();
+      if (!SAFE_IDENTIFIER_RE.test(driverId)) {
+        return res.status(400).json({ error: "Identificador de motorista inválido." });
+      }
       const decision = String(req.body?.decision ?? "").toUpperCase();
       if (decision !== "APPROVED" && decision !== "REJECTED" && decision !== "SUSPENDED") {
         return res.status(400).json({ error: "Decisão inválida. Use APPROVED, REJECTED ou SUSPENDED." });

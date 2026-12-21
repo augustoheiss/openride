@@ -74,6 +74,7 @@ export interface DriverAgentMultiplexerOptions {
   now: () => Date;
   requirePassengerCancelToken: boolean;
   trustedMandatePublicKeys: ReadonlyArray<Record<string, unknown>>;
+  enabledRoles?: ReadonlySet<string> | null;
   getPeerNetworkSecurity: () => SafeUrlOptions;
   buildFinanceActionHandler: (
     driverId: string,
@@ -557,6 +558,7 @@ export class DriverAgentMultiplexer {
         now: this.opts.now,
         requirePassengerCancelToken: this.opts.requirePassengerCancelToken,
         trustedMandatePublicKeys: this.opts.trustedMandatePublicKeys,
+        enabledRoles: this.opts.enabledRoles,
         peerNetworkSecurity: this.opts.getPeerNetworkSecurity(),
         maxTasksInMemory: this.opts.maxTasksPerRuntime ?? 500,
         taskTtlMs: this.opts.taskTtlMs ?? 2 * 3_600_000,

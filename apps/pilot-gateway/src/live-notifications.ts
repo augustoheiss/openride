@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { createPinnedSafeFetch } from "@openride/protocol";
 import { assertSafeAgentUrlWithDns } from "@openride/directory";
 
 export type LiveActivityCategory =
@@ -416,10 +417,16 @@ export class LiveNotificationService {
   private closed = false;
 
   constructor(dbPath: string, options: LiveNotificationServiceOptions = {}) {
-    this.fetchImpl = options.fetchImpl ?? fetch;
     this.allowInsecureForTests = Boolean(options.allowInsecureEndpointsForTests);
     this.allowAnyPublicHttps = Boolean(options.allowAnyPublicHttpsEndpoint);
     this.pushTimeoutMs = options.pushTimeoutMs ?? 6000;
+    // P3: Pin resolved DNS IP on real Web Push deliveries to prevent DNS rebinding
+    this.fetchImpl =
+      options.fetchImpl ??
+      createPinnedSafeFetch({
+        allowLoopback: this.allowInsecureForTests,
+        timeoutMs: this.pushTimeoutMs,
+      });
     this.nowFn = options.now ?? (() => new Date());
     this.vapidAesKey = options.vapidEncryptionSecret
       ? deriveVapidAesKey(options.vapidEncryptionSecret)

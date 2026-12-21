@@ -276,5 +276,31 @@ export function createCarpoolRouter(ctx: GatewayRouteContext): express.Router {
     }
   });
 
+  // P3: Authenticated passenger cancels their own future carpool booking and restores seats atomically
+  router.delete("/api/public/carpool/bookings/:bookingId", (req, res) => {
+    const paxSession = resolveSessionPassenger(req);
+    if (!paxSession) {
+      return res.status(401).json({
+        code: "PASSENGER_AUTH_REQUIRED",
+        error: "Faça login com sua conta de passageiro para cancelar sua vaga de carona.",
+      });
+    }
+    const bookingId = String(req.params.bookingId ?? "").trim();
+    const cancelled = carpoolStore.cancelSeatBooking(
+      bookingId,
+      paxSession.passengerId,
+      nowFn().toISOString(),
+    );
+    if (!cancelled.ok) {
+      const status = cancelled.code === "NOT_FOUND" ? 404 : 409;
+      return res.status(status).json({ code: cancelled.code, error: cancelled.reason });
+    }
+    return res.json({
+      ok: true,
+      booking: cancelled.booking,
+      route: cancelled.route,
+    });
+  });
+
   return router;
 }

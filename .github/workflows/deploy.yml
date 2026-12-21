@@ -28,10 +28,10 @@ jobs:
       cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: "npm"
@@ -190,8 +190,8 @@ jobs:
                 docker logs --tail 80 "${CONTAINER}" 2>&1 || true
                 exit 1
               }
-              # Verify online SQLite VACUUM INTO backup works inside the production container
-              docker exec "${CONTAINER}" ./node_modules/.bin/tsx scripts/backup-sqlite.ts --mode=real --data-dir=/app/data/pilot-real
+              # Verify online SQLite VACUUM INTO backup works inside the pruned production container (zero tsx!)
+              docker exec "${CONTAINER}" node scripts/dist/scripts/backup-sqlite.js --mode=real --data-dir=/app/data/pilot-real --backup-dir=/app/backups
             fi
 
             docker exec "${CONTAINER}" rm -rf /app/data/pilot-real >/dev/null 2>&1 || true
@@ -218,7 +218,7 @@ jobs:
           echo "Verified production deploy ref: ${GITHUB_REF}"
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Deploy over SSH (with pre-deploy backup & automatic rollback)
         env:

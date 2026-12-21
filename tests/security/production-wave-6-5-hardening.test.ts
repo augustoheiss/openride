@@ -193,7 +193,7 @@ describe("Onda 6.5 — Production Hardening Regression Suite (P0 + P1 + P2)", ()
       const row = authDb
         .prepare(`SELECT api_token FROM driver_pix_api_configs WHERE driver_id = ?`)
         .get(driverId) as { api_token: string };
-      expect(row.api_token).toMatch(/^enc:v1:/);
+      expect(row.api_token).toMatch(/^enc:v2:/);
       expect(row.api_token).not.toContain(plainBankToken);
     } finally {
       authDb.close();

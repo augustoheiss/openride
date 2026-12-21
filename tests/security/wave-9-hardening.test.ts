@@ -166,7 +166,7 @@ describe("Onda 9.1 — Blindagem P0/P1 (XSS, SSRF, Rate-Limit, Termos, Schedule 
       const row = rawAuth
         .prepare(`SELECT pix_key FROM driver_accounts WHERE driver_id = ?`)
         .get(driverId) as { pix_key: string };
-      expect(row.pix_key).toMatch(/^enc:v1:/);
+      expect(row.pix_key).toMatch(/^enc:v2:/);
       expect(row.pix_key).not.toContain("sec-pix@openride.dev");
     } finally {
       rawAuth.close();

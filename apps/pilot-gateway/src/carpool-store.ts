@@ -502,6 +502,27 @@ export class SqliteCarpoolStore {
         };
       }
 
+      // P3 anti-griefing: cap simultaneous active future carpool reservations per passenger (max 5)
+      if (!input.passengerId.startsWith("guest_")) {
+        const activeCountRow = this.db
+          .prepare(
+            `SELECT COUNT(*) AS cnt
+             FROM carpool_seat_bookings b
+             JOIN carpool_routes r ON r.route_id = b.route_id
+             WHERE b.passenger_id = ? AND b.status = 'CONFIRMED'
+               AND r.status IN ('OPEN', 'FULL') AND r.departure_at_iso > ?`,
+          )
+          .get(input.passengerId, nowIso) as { cnt: number } | undefined;
+        if (Number(activeCountRow?.cnt ?? 0) >= 5) {
+          return {
+            ok: false,
+            code: "SEATS_EXHAUSTED",
+            reason:
+              "Limite de 5 reservas ativas simultâneas de carona atingido. Cancele uma reserva anterior antes de reservar outra.",
+          };
+        }
+      }
+
       const pickupIdx = route.waypoints.findIndex(
         (w) => w.pointId === input.pickupPointId && (w.kind === "pickup" || w.kind === "both"),
       );
@@ -597,6 +618,65 @@ export class SqliteCarpoolStore {
         )
         .all(passengerId) as unknown as RawBookingRow[]
     ).map(rowToBooking);
+  }
+
+  /** P3: Atomic passenger carpool seat cancellation restoring available seats on future routes */
+  cancelSeatBooking(
+    bookingId: string,
+    passengerId: string,
+    nowIso: string = new Date().toISOString(),
+  ):
+    | { ok: true; booking: CarpoolSeatBookingRecord; route: CarpoolRouteRecord }
+    | { ok: false; code: "NOT_FOUND" | "ALREADY_CANCELLED" | "ROUTE_CLOSED"; reason: string } {
+    return this.withImmediateTx(() => {
+      const bk = this.db
+        .prepare(`SELECT * FROM carpool_seat_bookings WHERE booking_id = ? AND passenger_id = ?`)
+        .get(bookingId, passengerId) as unknown as RawBookingRow | undefined;
+      if (!bk) {
+        return { ok: false, code: "NOT_FOUND", reason: "Reserva de carona não encontrada." };
+      }
+      if (bk.status === "CANCELLED") {
+        return { ok: false, code: "ALREADY_CANCELLED", reason: "Esta reserva já foi cancelada." };
+      }
+      const rt = this.db
+        .prepare(`SELECT * FROM carpool_routes WHERE route_id = ?`)
+        .get(bk.route_id) as unknown as RawRouteRow | undefined;
+      if (!rt) {
+        return { ok: false, code: "NOT_FOUND", reason: "Rota da carona não encontrada." };
+      }
+      if (Date.parse(rt.departure_at_iso) <= Date.parse(nowIso)) {
+        return {
+          ok: false,
+          code: "ROUTE_CLOSED",
+          reason: "Não é possível cancelar a reserva após o horário de saída da carona.",
+        };
+      }
+      this.db
+        .prepare(`UPDATE carpool_seat_bookings SET status = 'CANCELLED' WHERE booking_id = ?`)
+        .run(bookingId);
+      if (rt.status === "OPEN" || rt.status === "FULL") {
+        this.db
+          .prepare(
+            `UPDATE carpool_routes
+             SET seats_available = MIN(seats_total, seats_available + ?),
+                 status = 'OPEN',
+                 updated_at_iso = ?
+             WHERE route_id = ?`,
+          )
+          .run(bk.seats_reserved, nowIso, bk.route_id);
+      }
+      const updatedBk = this.db
+        .prepare(`SELECT * FROM carpool_seat_bookings WHERE booking_id = ?`)
+        .get(bookingId) as unknown as RawBookingRow;
+      const updatedRt = this.db
+        .prepare(`SELECT * FROM carpool_routes WHERE route_id = ?`)
+        .get(bk.route_id) as unknown as RawRouteRow;
+      return {
+        ok: true,
+        booking: rowToBooking(updatedBk),
+        route: rowToRoute(updatedRt),
+      };
+    });
   }
 
   /** LGPD Art. 18 cleanup: purge passenger's personal carpool seat bookings & restore open seats on future routes */

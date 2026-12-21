@@ -9,6 +9,7 @@ import type {
 import {
   ensureOpenRideDriveFolder,
   refreshGoogleAccessToken,
+  revokeGoogleTokenBestEffort,
   uploadSafetyRecordingToGoogleDrive,
 } from "../google-oauth.js";
 import {
@@ -839,19 +840,27 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
     return res.json({ ok: true, recordingId, purgedVaultFile: purgedFile });
   });
 
-  // Google Drive disconnect endpoints (passenger & driver)
+  // Google Drive disconnect endpoints (passenger & driver) — P3: best-effort OAuth token revocation
   router.post("/api/passenger/drive/disconnect", (req, res) => {
     const pax = resolveSessionPassenger(req);
     if (!pax) {
       return res.status(401).json({ error: "Faça login como passageiro." });
     }
+    const prev = auth.getPassengerGoogleDriveConfig(pax.passengerId);
     auth.disconnectPassengerGoogleDrive(pax.passengerId);
+    if (prev.refreshToken) {
+      void revokeGoogleTokenBestEffort(prev.refreshToken, googleOAuthFetchImpl);
+    }
     return res.json({ ok: true, googleDriveConnected: false });
   });
 
   router.post("/api/me/drive/disconnect", requireOwnDriverSession, (req, res) => {
     const drv = resolveSessionDriver(req)!;
+    const prev = auth.getDriverGoogleDriveConfig(drv.driverId);
     auth.disconnectDriverGoogleDrive(drv.driverId);
+    if (prev.refreshToken) {
+      void revokeGoogleTokenBestEffort(prev.refreshToken, googleOAuthFetchImpl);
+    }
     return res.json({ ok: true, googleDriveConnected: false });
   });
 

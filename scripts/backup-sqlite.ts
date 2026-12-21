@@ -21,6 +21,14 @@ export interface BackupSqliteResult {
 /** Ephemeral/rebuildable cache DBs excluded from daily backups to save VPS disk space x14d */
 const EPHEMERAL_SQLITE_FILES = new Set(["maps-cache.sqlite", "telemetry.sqlite"]);
 
+function chmodSafe(targetPath: string, mode: number): void {
+  try {
+    fs.chmodSync(targetPath, mode);
+  } catch {
+    // Best-effort on Windows filesystems
+  }
+}
+
 function escapeSqlStringLiteral(value: string): string {
   return value.replace(/'/g, "''");
 }
@@ -48,7 +56,10 @@ export function backupSqliteDatabases(options: BackupSqliteOptions): BackupSqlit
   const todayFolder = formatDateFolder(now);
   const snapshotDir = path.join(backupRootDir, todayFolder);
 
-  fs.mkdirSync(snapshotDir, { recursive: true });
+  fs.mkdirSync(backupRootDir, { recursive: true, mode: 0o700 });
+  chmodSafe(backupRootDir, 0o700);
+  fs.mkdirSync(snapshotDir, { recursive: true, mode: 0o700 });
+  chmodSafe(snapshotDir, 0o700);
 
   const backedUpFiles: Array<{ source: string; target: string; integrityOk: boolean }> = [];
   const skippedFiles: string[] = [];
@@ -97,7 +108,9 @@ export function backupSqliteDatabases(options: BackupSqliteOptions): BackupSqlit
         }
 
         // Atomic swap: preserves the existing good same-day backup if anything above failed
+        chmodSafe(tempPath, 0o600);
         fs.renameSync(tempPath, targetPath);
+        chmodSafe(targetPath, 0o600);
         backedUpFiles.push({ source: sourcePath, target: targetPath, integrityOk });
       } catch (err) {
         fs.rmSync(tempPath, { force: true });
@@ -115,19 +128,22 @@ export function backupSqliteDatabases(options: BackupSqliteOptions): BackupSqlit
       .filter((e) => e.isFile() && e.name.endsWith(".json") && !e.name.endsWith(".tmp"));
     if (policyFiles.length > 0) {
       const targetPoliciesDir = path.join(snapshotDir, "policies");
-      fs.mkdirSync(targetPoliciesDir, { recursive: true });
+      fs.mkdirSync(targetPoliciesDir, { recursive: true, mode: 0o700 });
+      chmodSafe(targetPoliciesDir, 0o700);
       for (const entry of policyFiles) {
         const src = path.join(policiesDir, entry.name);
         const dst = path.join(targetPoliciesDir, entry.name);
         const tmp = `${dst}.tmp`;
         fs.copyFileSync(src, tmp);
+        chmodSafe(tmp, 0o600);
         fs.renameSync(tmp, dst);
+        chmodSafe(dst, 0o600);
         backedUpPolicies.push(dst);
       }
     }
   }
 
-  // Copy driver avatars/* atomically into snapshot (NEVER copies kyc-vault/ per LGPD!)
+  // Copy driver avatars/* atomically into snapshot (NEVER copies kyc-vault/ or safety-vault/ per LGPD!)
   const backedUpAvatars: string[] = [];
   const avatarsDir = path.join(options.dataDir, "avatars");
   if (fs.existsSync(avatarsDir)) {
@@ -136,13 +152,16 @@ export function backupSqliteDatabases(options: BackupSqliteOptions): BackupSqlit
       .filter((e) => e.isFile() && !e.name.endsWith(".tmp"));
     if (avatarFiles.length > 0) {
       const targetAvatarsDir = path.join(snapshotDir, "avatars");
-      fs.mkdirSync(targetAvatarsDir, { recursive: true });
+      fs.mkdirSync(targetAvatarsDir, { recursive: true, mode: 0o700 });
+      chmodSafe(targetAvatarsDir, 0o700);
       for (const entry of avatarFiles) {
         const src = path.join(avatarsDir, entry.name);
         const dst = path.join(targetAvatarsDir, entry.name);
         const tmp = `${dst}.tmp`;
         fs.copyFileSync(src, tmp);
+        chmodSafe(tmp, 0o600);
         fs.renameSync(tmp, dst);
+        chmodSafe(dst, 0o600);
         backedUpAvatars.push(dst);
       }
     }
@@ -183,10 +202,12 @@ if (isDirectEntry) {
   (async () => {
     const modeArg = process.argv.find((a) => a.startsWith("--mode="))?.slice("--mode=".length);
     const dataDirArg = process.argv.find((a) => a.startsWith("--data-dir="))?.slice("--data-dir=".length);
+    const backupDirArg = process.argv.find((a) => a.startsWith("--backup-dir="))?.slice("--backup-dir=".length);
     const mode = (modeArg ?? process.env.OPENRIDE_MODE ?? "real").toLowerCase();
     const dataDir =
       dataDirArg ??
       path.resolve(import.meta.dirname, `../data/${mode === "real" ? "pilot-real" : "pilot"}`);
+    const backupRootDir = backupDirArg ?? (process.env.OPENRIDE_BACKUP_DIR?.trim() || undefined);
     const parsedRetention = Number(process.env.OPENRIDE_BACKUP_RETENTION_DAYS);
     const retentionDays =
       Number.isFinite(parsedRetention) && parsedRetention >= 1 ? Math.floor(parsedRetention) : 14;
@@ -205,8 +226,8 @@ if (isDirectEntry) {
     const publicBaseUrl = process.env.OPENRIDE_PUBLIC_BASE_URL || undefined;
     const s3Config = resolveS3OffsiteConfigFromEnv(process.env);
 
-    const { local: result, offsite } = await runBackupWithOffsiteAndAlerts({
-      backupOptions: { dataDir, retentionDays },
+    const { local: result, offsite, prunedOffsiteKeys } = await runBackupWithOffsiteAndAlerts({
+      backupOptions: { dataDir, backupRootDir, retentionDays },
       s3Config,
       alertEmail,
       webhookUrl,
@@ -220,6 +241,9 @@ if (isDirectEntry) {
       console.log(
         `[OpenRide Backup] Cópia off-site criptografada (AES-256-GCM) enviada para ${offsite.objectKey} (${offsite.manifest.encryptedBytes} bytes, HTTP ${offsite.httpStatus}).`,
       );
+    }
+    if (prunedOffsiteKeys && prunedOffsiteKeys.length > 0) {
+      console.log(`[OpenRide Backup] ${prunedOffsiteKeys.length} backup(s) antigo(s) removido(s) do S3 (retenção LGPD ${retentionDays}d).`);
     }
     if (result.prunedDirectories.length > 0) {
       console.log(`[OpenRide Backup] ${result.prunedDirectories.length} pasta(s) antiga(s) removida(s).`);

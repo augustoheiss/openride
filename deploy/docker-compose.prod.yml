@@ -16,6 +16,8 @@ services:
       OPENRIDE_PIX_WEBHOOK_SECRET: "${OPENRIDE_PIX_WEBHOOK_SECRET:?Defina OPENRIDE_PIX_WEBHOOK_SECRET com >= 32 chars}"
       OPENRIDE_REVIEWER_PASSWORD: "${OPENRIDE_REVIEWER_PASSWORD:?Defina OPENRIDE_REVIEWER_PASSWORD forte}"
       OPENRIDE_KYC_VAULT_KEY: "${OPENRIDE_KYC_VAULT_KEY:?Defina OPENRIDE_KYC_VAULT_KEY com >= 32 chars}"
+      OPENRIDE_KYC_VAULT_DIR: "/app/vaults/kyc-vault"
+      OPENRIDE_SAFETY_VAULT_DIR: "/app/vaults/safety-vault"
       OPENRIDE_INVITE_CODE: "${OPENRIDE_INVITE_CODE:-}"
       OPENRIDE_OSRM_BASE_URL: "${OPENRIDE_OSRM_BASE_URL:-}"
       OPENRIDE_SUPPORT_PIX_KEY: "${OPENRIDE_SUPPORT_PIX_KEY:-}"
@@ -64,6 +66,12 @@ services:
       OPENRIDE_LOCATIONIQ_MONTHLY_CAP: "${OPENRIDE_LOCATIONIQ_MONTHLY_CAP:-110000}"
     volumes:
       - openride_data:/app/data
+      - openride_vaults:/app/vaults
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
     mem_limit: 1024m
     cpus: 1.5
     ulimits:
@@ -92,6 +100,13 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    pids_limit: 256
     mem_limit: 256m
     logging:
       driver: json-file
@@ -109,8 +124,8 @@ services:
     environment:
       OPENRIDE_MODE: "real"
       OPENRIDE_BACKUP_RETENTION_DAYS: "${OPENRIDE_BACKUP_RETENTION_DAYS:-14}"
+      OPENRIDE_BACKUP_DIR: "/app/backups"
       OPENRIDE_PUBLIC_BASE_URL: "${OPENRIDE_PUBLIC_BASE_URL:-}"
-      OPENRIDE_KYC_VAULT_KEY: "${OPENRIDE_KYC_VAULT_KEY:-}"
       OPENRIDE_BACKUP_ENCRYPTION_KEY: "${OPENRIDE_BACKUP_ENCRYPTION_KEY:-}"
       OPENRIDE_BACKUP_S3_ENDPOINT: "${OPENRIDE_BACKUP_S3_ENDPOINT:-}"
       OPENRIDE_BACKUP_S3_BUCKET: "${OPENRIDE_BACKUP_S3_BUCKET:-}"
@@ -134,6 +149,12 @@ services:
       OPENRIDE_EMAIL_SMTP_PASS: "${OPENRIDE_EMAIL_SMTP_PASS:-}"
     volumes:
       - openride_data:/app/data
+      - openride_backups:/app/backups
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
     mem_limit: 512m
     logging:
       driver: json-file
@@ -144,12 +165,14 @@ services:
     healthcheck:
       disable: true
     command:
-      - "sleep 10; while true; do if ! ./node_modules/.bin/tsx scripts/backup-sqlite.ts --mode=real --data-dir=/app/data/pilot-real; then echo '[OpenRide Backup] ERROR: daily SQLite backup failed! Check disk/permissions.' >&2; fi; sleep 86400; done"
+      - "sleep 10; while true; do if ! node scripts/dist/scripts/backup-sqlite.js --mode=real --data-dir=/app/data/pilot-real --backup-dir=/app/backups; then echo '[OpenRide Backup] ERROR: daily SQLite backup failed! Check disk/permissions.' >&2; fi; sleep 86400; done"
     networks:
       - openride_net
 
 volumes:
   openride_data:
+  openride_vaults:
+  openride_backups:
   caddy_data:
   caddy_config:
 

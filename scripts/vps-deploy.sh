@@ -143,11 +143,16 @@ main() {
     has_env_backup=1
   fi
 
-  # Online atomic SQLite snapshot before pulling or running any DB migration
+  # Online atomic SQLite snapshot before pulling or running any DB migration (fail-closed!)
   if docker inspect -f '{{.State.Running}}' openride-app 2>/dev/null | grep -q '^true$'; then
     echo "Running pre-deploy atomic SQLite backup..."
-    docker exec openride-app ./node_modules/.bin/tsx scripts/backup-sqlite.ts --mode=real --data-dir=/app/data/pilot-real \
-      || echo "WARN: pre-deploy backup failed; continuing carefully"
+    if ! docker exec openride-app sh -c 'if [ -f scripts/dist/scripts/backup-sqlite.js ]; then node scripts/dist/scripts/backup-sqlite.js --mode=real --data-dir=/app/data/pilot-real; else ./node_modules/.bin/tsx scripts/backup-sqlite.ts --mode=real --data-dir=/app/data/pilot-real; fi'; then
+      if [ "${OPENRIDE_ALLOW_BACKUP_SKIP:-0}" != "1" ]; then
+        echo "::error::Pre-deploy atomic SQLite backup FAILED! Aborting deploy to protect production data."
+        exit 1
+      fi
+      echo "WARN: pre-deploy backup failed; continuing only because OPENRIDE_ALLOW_BACKUP_SKIP=1"
+    fi
   fi
 
   rollback_deploy() {

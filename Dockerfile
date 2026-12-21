@@ -9,6 +9,7 @@ COPY scripts ./scripts
 
 RUN npm ci
 RUN npm run build
+RUN npm prune --omit=dev
 
 FROM node:22-bookworm-slim AS runner
 WORKDIR /app
@@ -27,7 +28,10 @@ COPY --from=builder /app/packages ./packages
 COPY --from=builder /app/apps ./apps
 COPY --from=builder /app/scripts ./scripts
 
-RUN mkdir -p /app/data && chown -R node:node /app/data && chmod -R a+rX /app/apps /app/packages /app/scripts
+RUN mkdir -p /app/data /app/vaults /app/backups \
+  && chown -R node:node /app/data /app/vaults /app/backups \
+  && chmod 700 /app/vaults /app/backups \
+  && chmod -R a+rX /app/apps /app/packages /app/scripts
 USER node
 
 EXPOSE 4100

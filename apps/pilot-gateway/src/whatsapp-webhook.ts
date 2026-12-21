@@ -123,8 +123,11 @@ export function createWhatsAppWebhookRouter(opts: WhatsAppWebhookOptions): expre
       return res.status(400).json({ error: "Malformed JSON webhook body" });
     }
 
-    const messages =
+    const allMessages =
       parsed.entry?.flatMap((e) => e.changes ?? []).flatMap((c) => c.value?.messages ?? []) ?? [];
+    // P3: Cap messages processed per webhook delivery (anti-DoS amplification)
+    const MAX_WEBHOOK_MESSAGES_PER_BATCH = 20;
+    const messages = allMessages.slice(0, MAX_WEBHOOK_MESSAGES_PER_BATCH);
 
     const results: Array<{
       messageId: string;
