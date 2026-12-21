@@ -224,6 +224,7 @@ jobs:
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_PORT: ${{ secrets.VPS_SSH_PORT }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
           VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
           OPENRIDE_REVIEWER_ALERT_EMAIL: ${{ secrets.OPENRIDE_REVIEWER_ALERT_EMAIL }}
@@ -250,11 +251,21 @@ jobs:
           fi
 
           SSH_USER="${VPS_USER:-root}"
+          SSH_PORT="${VPS_SSH_PORT:-22}"
+          if ! printf '%s' "${SSH_PORT}" | grep -Eq '^[0-9]{1,5}$' || [ "${SSH_PORT}" -lt 1 ] || [ "${SSH_PORT}" -gt 65535 ]; then
+            echo "::error::Invalid VPS_SSH_PORT secret (must be a valid TCP port 1-65535)."
+            exit 1
+          fi
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
           printf '%s\n' "${VPS_SSH_KEY}" | tr -d '\r' > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
           printf '%s\n' "${VPS_SSH_KNOWN_HOSTS}" | tr -d '\r' > ~/.ssh/known_hosts
+          # When using an alternate SSH port (e.g. 2222), derive [host]:port entries from the
+          # ALREADY-PINNED VPS_SSH_KNOWN_HOSTS keys (never ssh-keyscan!) so StrictHostKeyChecking=yes holds.
+          if [ "${SSH_PORT}" != "22" ]; then
+            awk -v p="${SSH_PORT}" 'NF >= 3 && $1 !~ /^\[/ && $1 !~ /^#/ { printf "[%s]:%s %s %s\n", $1, p, $2, $3 }' ~/.ssh/known_hosts >> ~/.ssh/known_hosts
+          fi
           chmod 644 ~/.ssh/known_hosts
 
           umask 077
@@ -276,6 +287,8 @@ jobs:
           done
 
           # Prepend secret assignments + versioned scripts/vps-deploy.sh into a 0600 temp file piped via stdin (NEVER argv!)
+          DEPLOY_TMP="$(mktemp /tmp/openride-vps-deploy.XXXXXX.sh)"
+          chmod 600 "${DEPLOY_TMP}"
           {
             printf 'REVIEWER_EMAIL_B64=%q\n' "${REVIEWER_EMAIL_B64}"
             printf 'INVITE_CODE_B64=%q\n' "${INVITE_CODE_B64}"
@@ -288,22 +301,26 @@ jobs:
             printf 'GOOGLE_CLIENT_ID_B64=%q\n' "${GOOGLE_CLIENT_ID_B64}"
             printf 'GOOGLE_CLIENT_SECRET_B64=%q\n' "${GOOGLE_CLIENT_SECRET_B64}"
             tr -d '\r' < scripts/vps-deploy.sh
-          } > /tmp/openride-vps-deploy.sh
-          chmod 600 /tmp/openride-vps-deploy.sh
+          } > "${DEPLOY_TMP}"
 
-          trap 'rm -f ~/.ssh/id_ed25519 /tmp/openride-vps-deploy.sh' EXIT
+          trap 'rm -f ~/.ssh/id_ed25519 "${DEPLOY_TMP}"' EXIT
 
           SSH_EXIT=0
           for attempt in 1 2 3; do
+            TRY_PORT="${SSH_PORT}"
+            if [ "${attempt}" -eq 3 ] && [ "${SSH_PORT}" != "22" ]; then
+              TRY_PORT="22"
+            fi
             set +e
-            ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15 "${SSH_USER}@${VPS_HOST}" 'bash -s' < /tmp/openride-vps-deploy.sh
+            ssh -4 -p "${TRY_PORT}" -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "${SSH_USER}@${VPS_HOST}" 'bash -s' < "${DEPLOY_TMP}"
             SSH_EXIT=$?
             set -e
             if [ "${SSH_EXIT}" -eq 0 ]; then
               break
             fi
             if [ "${SSH_EXIT}" -eq 255 ] && [ "${attempt}" -lt 3 ]; then
-              echo "Transient SSH connection error (exit 255, attempt ${attempt}/3). Retrying in 10s..."
+              RUNNER_IP="$(curl -4 -sS --max-time 5 https://api.ipify.org 2>/dev/null || echo 'unknown')"
+              echo "Transient SSH connection error on port ${TRY_PORT} from runner IP ${RUNNER_IP} (exit 255, attempt ${attempt}/3). Retrying in 10s..."
               sleep 10
               continue
             fi
