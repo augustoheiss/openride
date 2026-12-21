@@ -774,6 +774,19 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
         );
 
         const targetSrv = drivers.get(offer.providerDriverId);
+        // RT-P0-1: If offer claims a local driverId, offer.providerUrl MUST strictly match that
+        // local driver's canonical URL (prevents cross-driver impersonation & Pix hijacking).
+        if (targetSrv) {
+          const normalizedOfferUrl = offer.providerUrl.trim().replace(/\/+$/, "");
+          const normalizedLocalUrl = targetSrv.url.trim().replace(/\/+$/, "");
+          if (normalizedOfferUrl !== normalizedLocalUrl) {
+            return res.status(409).json({
+              code: "PROVIDER_URL_MISMATCH",
+              error:
+                "Falha de integridade: a URL do provedor na cotação não corresponde ao agente local verificado.",
+            });
+          }
+        }
         const requestedPaymentMethod =
           typeof req.body?.paymentMethod === "string" ? req.body.paymentMethod.trim() : undefined;
         if (
@@ -815,10 +828,23 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
           passengerPublicKeyJwk: gatewayMandateKeys.publicKeyJwk as Record<string, unknown>,
         });
 
-        const confirmed = await passenger.confirmBooking(offer, cmd, {
-          taskId: cancelTokensByIdempotency.has(cmd.idempotencyKey) ? undefined : cached?.taskId,
-          contextId: cached?.contextId,
-        });
+        let confirmed: Awaited<ReturnType<typeof passenger.confirmBooking>>;
+        try {
+          confirmed = await passenger.confirmBooking(offer, cmd, {
+            taskId: cancelTokensByIdempotency.has(cmd.idempotencyKey) ? undefined : cached?.taskId,
+            contextId: cached?.contextId,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes("INVALID_PROVIDER_RECEIPT")) {
+            return res.status(502).json({
+              code: "INVALID_PROVIDER_RECEIPT",
+              error:
+                "Recibo de confirmação rejeitado por divergência de integridade com a cotação original.",
+            });
+          }
+          throw err;
+        }
         if (cached) {
           // Confirm transitions the A2A task to a terminal state (COMPLETED/REJECTED); clear taskId so retries reach idempotency replay cleanly.
           cached.taskId = undefined;
@@ -844,11 +870,28 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
         let driverCompletedRidesCount: number | undefined;
         if (confirmed.response.kind === "openride.booking_receipt") {
           const r = confirmed.response;
-          const vInfo = auth.getVehicleInfo(r.providerDriverId);
-          if (vInfo.model || vInfo.color || vInfo.plate || vInfo.year) {
-            driverVehicle = vInfo;
+          // RT-P0-1: Defense-in-depth receipt binding check before emitting Pix QR or writing SQLite
+          if (
+            r.providerDriverId !== offer.providerDriverId ||
+            r.quoteId !== offer.quoteId ||
+            r.passengerId !== passengerId ||
+            r.fareCents !== offer.fareCents ||
+            r.paymentSettlement.method !== chosenPaymentMethod
+          ) {
+            return res.status(502).json({
+              code: "INVALID_PROVIDER_RECEIPT",
+              error:
+                "Recibo de confirmação rejeitado por divergência de integridade com a cotação original.",
+            });
           }
-          driverCompletedRidesCount = targetSrv?.ledger.countCompletedRides?.(r.providerDriverId) ?? 0;
+          // Only attach local vehicle info / private avatar when confirming against a verified local driver
+          if (targetSrv) {
+            const vInfo = auth.getVehicleInfo(r.providerDriverId);
+            if (vInfo.model || vInfo.color || vInfo.plate || vInfo.year) {
+              driverVehicle = vInfo;
+            }
+            driverCompletedRidesCount = targetSrv.ledger.countCompletedRides?.(r.providerDriverId) ?? 0;
+          }
           if (cached?.pickup) {
             navigationLinks = buildRideNavigationLinks(cached.pickup, cached.dropoff);
           }
@@ -977,7 +1020,7 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
           }
         }
 
-        if (confirmed.response.kind === "openride.booking_receipt") {
+        if (confirmed.response.kind === "openride.booking_receipt" && targetSrv) {
           driverAvatarUrl = buildDriverAvatarUrl(confirmed.response.providerDriverId, {
             bookingId: confirmed.response.bookingId,
             token: passengerCancelToken,
@@ -1207,8 +1250,39 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
     if (!srv) return res.status(404).json({ error: "Motorista não encontrado." });
     const lat = Number.isFinite(Number(req.body?.lat)) ? Number(req.body.lat) : undefined;
     const lng = Number.isFinite(Number(req.body?.lng)) ? Number(req.body.lng) : undefined;
-    const nowIso = nowFn().toISOString();
+    const nowMs = nowFn().getTime();
+    const nowIso = new Date(nowMs).toISOString();
     const existingBefore = srv.ledger.getBookingTracking(driverId, bookingId);
+    const settlement = srv.ledger.getBookingSettlement(driverId, bookingId);
+    const slot = srv.ledger.getBookingById(driverId, bookingId);
+    const liveStatus = existingBefore?.liveStatus ?? settlement?.rideStatus ?? "CONFIRMED";
+    // RT-P1-6: Restrict SOS (and permanent legal_hold) to active/imminent rides or <=30min post-completion
+    if (!existingBefore?.sosTriggeredAtIso) {
+      if (liveStatus === "CONFIRMED") {
+        const startMs = slot?.startAtIso ? Date.parse(slot.startAtIso) : Number.NaN;
+        if (
+          Number.isFinite(startMs) &&
+          (startMs - nowMs > 60 * 60_000 || nowMs - startMs > 4 * 3_600_000)
+        ) {
+          return res.status(409).json({
+            code: "SOS_RIDE_NOT_ACTIVE",
+            error:
+              "O SOS só pode ser acionado quando a corrida está ativa ou dentro de 60 minutos do horário agendado.",
+          });
+        }
+      } else if (liveStatus === "COMPLETED" || liveStatus === "CANCELLED") {
+        const endedRef =
+          settlement?.completedAtIso ?? settlement?.cancelledAtIso ?? existingBefore?.updatedAtIso;
+        const endedMs = endedRef ? Date.parse(endedRef) : Number.NaN;
+        if (Number.isFinite(endedMs) && nowMs - endedMs > 30 * 60_000) {
+          return res.status(409).json({
+            code: "SOS_RIDE_EXPIRED",
+            error:
+              "Esta corrida foi encerrada há mais de 30 minutos e não aceita novo acionamento de SOS.",
+          });
+        }
+      }
+    }
     const isFirstSos = !existingBefore?.sosTriggeredAtIso;
     const updated = srv.ledger.recordSosAlert?.({
       driverId,

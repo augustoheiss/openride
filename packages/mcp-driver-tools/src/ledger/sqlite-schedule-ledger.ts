@@ -2319,6 +2319,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
     endedAtIso?: string;
     expiresAtIso?: string;
     purgedAtIso?: string;
+    adminReleaseLegalHold?: boolean;
     nowIso?: string;
   }): BookingSafetyRecordingRecord | null {
     const now = normalizeIso(input.nowIso ?? new Date().toISOString());
@@ -2327,6 +2328,31 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         .prepare(`SELECT * FROM booking_safety_recordings WHERE recording_id = ?`)
         .get(input.recordingId) as unknown as SafetyRecordingRow | undefined;
       if (!existing) return null;
+
+      // RT-P1-2: Enforce forensic immutability at the database layer when legal_hold is active.
+      if (existing.legal_hold === 1 && !input.adminReleaseLegalHold) {
+        if (input.status === "PURGED") {
+          throw new Error("LEGAL_HOLD_IMMUTABLE: cannot purge a recording under active legal hold.");
+        }
+        if (
+          existing.vault_file_id &&
+          input.vaultFileId !== undefined &&
+          input.vaultFileId !== existing.vault_file_id
+        ) {
+          throw new Error(
+            "LEGAL_HOLD_IMMUTABLE: cannot replace or clear vault_file_id under active legal hold.",
+          );
+        }
+        if (
+          existing.manifest_sha256 &&
+          input.manifestSha256 !== undefined &&
+          input.manifestSha256 !== existing.manifest_sha256
+        ) {
+          throw new Error(
+            "LEGAL_HOLD_IMMUTABLE: cannot overwrite manifest_sha256 under active legal hold.",
+          );
+        }
+      }
 
       const nextVaultId =
         input.vaultFileId === undefined ? existing.vault_file_id : input.vaultFileId;
@@ -2455,6 +2481,38 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         .run(now, driverId, bookingId);
       return Number(res.changes ?? 0);
     });
+  }
+
+  releaseLegalHoldOnSafetyRecording(
+    recordingId: string,
+    nowIso: string = new Date().toISOString(),
+  ): BookingSafetyRecordingRecord | null {
+    return this.updateSafetyRecording({
+      recordingId,
+      legalHold: false,
+      adminReleaseLegalHold: true,
+      nowIso,
+    });
+  }
+
+  sumSafetyRecordingBytesSince(
+    role: SafetyRecordingRole,
+    actorId: string,
+    sinceIso: string,
+  ): number {
+    const since = normalizeIso(sinceIso);
+    const col = role === "passenger" ? "passenger_id" : "driver_id";
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(byte_size), 0) AS total_bytes
+         FROM booking_safety_recordings
+         WHERE recorded_by_role = ?
+           AND ${col} = ?
+           AND vault_file_id IS NOT NULL
+           AND updated_at_iso >= ?`,
+      )
+      .get(role, actorId, since) as { total_bytes?: number } | undefined;
+    return Number(row?.total_bytes ?? 0);
   }
 
   listLegalHoldVaultFileIds(): Set<string> {

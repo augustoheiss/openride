@@ -298,15 +298,34 @@ export function exportFinanceCsv(input: {
   };
 }
 
+export const DEFAULT_MAX_CSV_IMPORT_ROWS = 2000;
+
+export class CsvImportLimitError extends Error {
+  readonly code = "CSV_ROW_LIMIT_EXCEEDED" as const;
+  readonly maxEntries: number;
+
+  constructor(maxEntries: number) {
+    super(
+      `O arquivo CSV excede o limite máximo de ${maxEntries} lançamentos por importação. Divida em lotes menores.`,
+    );
+    this.name = "CsvImportLimitError";
+    this.maxEntries = maxEntries;
+  }
+}
+
 /**
  * Parses Assistente Moeda Backup v3, Sekundo Omni-CSV, or PT-BR Excel Tabular CSV
  * back into typed integer-cent CreateFinanceEntryInput records.
  */
-export function parseFinanceCsvImport(csvText: string): {
+export function parseFinanceCsvImport(
+  csvText: string,
+  options: { maxEntries?: number } = {},
+): {
   detectedFormat: MoedaCsvFormat;
   entries: CreateFinanceEntryInput[];
   skippedRows: number;
 } {
+  const maxEntries = Math.max(1, Math.floor(options.maxEntries ?? DEFAULT_MAX_CSV_IMPORT_ROWS));
   const cleanText = csvText.replace(/^\uFEFF/, "");
   const rawLines = splitCsvRecords(cleanText);
 
@@ -349,6 +368,9 @@ export function parseFinanceCsvImport(csvText: string): {
       const dateOpt = (s?: string) =>
         s && /^\d{4}-\d{2}-\d{2}$/.test(s.trim()) ? s.trim() : undefined;
 
+      if (entries.length >= maxEntries) {
+        throw new CsvImportLimitError(maxEntries);
+      }
       entries.push({
         entryType,
         category,
@@ -405,6 +427,9 @@ export function parseFinanceCsvImport(csvText: string): {
     const dateOpt = (s: string) => (/^\d{4}-\d{2}-\d{2}$/.test(s) ? s : undefined);
     const dur = numOpt(get("durationmin", "duracao_min", "duration_min"));
 
+    if (entries.length >= maxEntries) {
+      throw new CsvImportLimitError(maxEntries);
+    }
     entries.push({
       entryType,
       category,

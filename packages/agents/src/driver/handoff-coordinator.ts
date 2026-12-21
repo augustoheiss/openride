@@ -23,7 +23,9 @@ import {
 import {
   Role,
   createOpenRideMessage,
+  extractAgentCardMetadata,
   extractDataPayloadFromTaskOrMessage,
+  extractUniversalAgentCardMetadata,
   type AgentTraceEvent,
 } from "../a2a-helpers.js";
 
@@ -262,6 +264,16 @@ export class HandoffCoordinator {
     return { bestOffer: enrichedOffer, attemptedPeers, skippedPeers };
   }
 
+  private isAllowedLocalOrigin(origin: string): boolean {
+    const raw = this.securityOptions.allowedOrigins;
+    if (!raw) return false;
+    const list = typeof raw === "function" ? raw() : raw;
+    for (const item of list) {
+      if (item === origin) return true;
+    }
+    return false;
+  }
+
   private async queryPeer(
     peer: TrustedPeer,
     handoffPayload: RideHandoffRequest,
@@ -269,6 +281,7 @@ export class HandoffCoordinator {
     bearerToken?: string,
   ): Promise<RideQuoteOffer | null> {
     const safePeerUrl = await assertSafeAgentUrlWithDns(peer.url, this.securityOptions);
+    const isPeerLocal = this.isAllowedLocalOrigin(safePeerUrl.origin);
     const deadlineSignal = AbortSignal.timeout(timeoutMs);
     // IP-pinned + origin-locked safe fetch blocks 2nd-order SSRF from malicious AgentCard
     // supportedInterfaces[0].url AND prevents Bearer JWT exfiltration to foreign origins!
@@ -324,10 +337,53 @@ export class HandoffCoordinator {
     if (!parsedOffer.success) return null;
     const offer = parsedOffer.data;
 
-    // 2nd-order SSRF defense on returned offer.providerUrl
-    await assertSafeAgentUrlWithDns(offer.providerUrl, this.securityOptions);
+    // RT-P0-1: In production (allowLoopback=false), external peers MUST NEVER point offer.providerUrl
+    // to loopback or local gateway origins (`allowedOrigins`).
+    const offerSecurityOptions: SafeUrlOptions =
+      this.securityOptions.allowLoopback === true
+        ? { allowLoopback: true }
+        : isPeerLocal
+          ? this.securityOptions
+          : { allowLoopback: false };
+    const safeOfferUrl = await assertSafeAgentUrlWithDns(offer.providerUrl, offerSecurityOptions);
+    if (this.securityOptions.allowLoopback === false && !isPeerLocal && this.isAllowedLocalOrigin(safeOfferUrl.origin)) {
+      return null;
+    }
+
     if (offer.providerDriverId === peer.agentId) {
       assertSameOrigin(offer.providerUrl, safePeerUrl.toString(), "offer.providerUrl");
+    } else {
+      // Multi-hop handoff offer (e.g. Alfa -> Beta -> Gamma): enforce chain integrity &
+      // verify live AgentCard at offer.providerUrl advertises the exact claimed providerDriverId.
+      if (
+        !offer.handoffChain.includes(peer.agentId) ||
+        offer.handoffChain.length > handoffPayload.maxHops + 1
+      ) {
+        return null;
+      }
+      const multiHopFetch = createPinnedSafeFetch({
+        ...offerSecurityOptions,
+        timeoutMs,
+        requiredOrigin: safeOfferUrl.origin,
+      });
+      const multiHopResolver = new DefaultAgentCardResolver({
+        fetchImpl: (input, init) =>
+          multiHopFetch(input, {
+            ...init,
+            signal: init?.signal
+              ? AbortSignal.any([init.signal, deadlineSignal])
+              : deadlineSignal,
+          }),
+      });
+      const targetCard = await multiHopResolver.resolve(
+        `${safeOfferUrl.toString().replace(/\/+$/, "")}/`,
+      );
+      const cardMetaV1 = extractAgentCardMetadata(targetCard);
+      const cardMetaV2 = extractUniversalAgentCardMetadata(targetCard);
+      const advertisedDriverId = cardMetaV1?.driverId ?? cardMetaV2?.agentId;
+      if (!advertisedDriverId || advertisedDriverId !== offer.providerDriverId) {
+        return null;
+      }
     }
 
     const visited = new Set(handoffPayload.visitedAgentIds);

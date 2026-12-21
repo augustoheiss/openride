@@ -366,7 +366,11 @@ export class SqliteDirectoryStore {
       }
       if (filter.role && !matchesServiceRoleFilter(rec.serviceRoles, filter.role)) return false;
       if (filter.agentDid && rec.agentDid !== filter.agentDid) return false;
-      if (filter.verifiedOnly && rec.compliance.verificationLevel !== "kyc_verified") return false;
+      if (filter.verifiedOnly) {
+        if (rec.compliance.verificationLevel !== "kyc_verified") return false;
+        // RT-P1-5: Any DID-bearing agent returned as kyc_verified MUST have local Proof-of-Possession verified.
+        if (rec.agentDid && !rec.cardSignatureVerified) return false;
+      }
       if (filter.vehicleClass && rec.vehicleClass !== filter.vehicleClass) return false;
       if (filter.supportsHandoff !== undefined && rec.supportsHandoff !== filter.supportsHandoff) {
         return false;

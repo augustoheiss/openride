@@ -13,7 +13,13 @@ export type AllowedSafetyMediaMimeType =
   | "audio/mpeg";
 
 export const MAX_SAFETY_RECORDING_BYTES = 15 * 1024 * 1024; // 15 MB hard cap
+export const DEFAULT_SAFETY_VAULT_MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB global cap
 export const SAFETY_VAULT_DEFAULT_TTL_MS = 7 * 24 * 3_600_000; // 7 days
+
+export interface SafetyRecordingVaultOptions {
+  /** Global disk cap in bytes across all encrypted .enc files in this vault (default 2 GB) */
+  maxTotalBytes?: number;
+}
 
 export class SafetyRecordingValidationError extends Error {
   readonly statusCode: number;
@@ -125,11 +131,31 @@ function buildRecordingAad(input: {
 export class SafetyRecordingVault {
   private readonly vaultDir: string;
   private readonly key: Buffer;
+  private readonly maxTotalBytes: number;
 
-  constructor(vaultDir: string, secret: string) {
+  constructor(vaultDir: string, secret: string, options: SafetyRecordingVaultOptions = {}) {
     this.vaultDir = vaultDir;
     this.key = deriveSafetyVaultKey32(secret);
+    const envMax = Number(process.env.OPENRIDE_SAFETY_VAULT_MAX_BYTES ?? "");
+    const rawMax =
+      options.maxTotalBytes ??
+      (Number.isFinite(envMax) && envMax > 0 ? envMax : DEFAULT_SAFETY_VAULT_MAX_TOTAL_BYTES);
+    this.maxTotalBytes = Math.max(1024, Math.floor(rawMax));
     fs.mkdirSync(this.vaultDir, { recursive: true });
+  }
+
+  getTotalUsedBytes(): number {
+    if (!fs.existsSync(this.vaultDir)) return 0;
+    let total = 0;
+    for (const entry of fs.readdirSync(this.vaultDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith(".enc")) continue;
+      try {
+        total += fs.statSync(path.join(this.vaultDir, entry.name)).size;
+      } catch {
+        // Ignore concurrent deletion
+      }
+    }
+    return total;
   }
 
   private resolveSafeFilePath(fileId: string): string {
@@ -159,6 +185,15 @@ export class SafetyRecordingVault {
       throw new SafetyRecordingValidationError(
         "Gravação excede o limite máximo de 15 MB do cofre temporário.",
         413,
+      );
+    }
+
+    // RT-P1-6: Enforce global vault disk quota before allocating & writing encrypted payload
+    const projectedBytes = this.getTotalUsedBytes() + input.buffer.length + 28;
+    if (projectedBytes > this.maxTotalBytes) {
+      throw new SafetyRecordingValidationError(
+        "Cota global de armazenamento do cofre de segurança atingida. Mantenha a gravação no aparelho ou envie para seu Google Drive.",
+        507,
       );
     }
 

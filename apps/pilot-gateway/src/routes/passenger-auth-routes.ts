@@ -483,6 +483,33 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
         return res.status(401).json({ error: "Faça login como passageiro para gerar um token A2A." });
       }
       res.setHeader("Cache-Control", "no-store");
+
+      // RT-P1-4: Step-up authentication when browser session is older than 15 minutes
+      const nowMs = nowFn().getTime();
+      const sessionCreatedMs = pax.sessionCreatedAtIso ? Date.parse(pax.sessionCreatedAtIso) : Number.NaN;
+      const isRecentSession =
+        Number.isFinite(sessionCreatedMs) && nowMs - sessionCreatedMs <= 15 * 60_000;
+      if (!isRecentSession) {
+        const privacyRecord = auth.getPassengerPrivacyRecord(pax.passengerId);
+        if (privacyRecord?.hasPasswordConfigured) {
+          const currentPassword =
+            typeof req.body?.currentPassword === "string" ? req.body.currentPassword : "";
+          if (!currentPassword || !auth.verifyPassengerPassword(pax.passengerId, currentPassword)) {
+            return res.status(403).json({
+              code: "REAUTH_REQUIRED",
+              error:
+                "Por segurança, confirme sua senha atual (currentPassword) ou faça login novamente antes de gerar um novo token A2A.",
+            });
+          }
+        } else {
+          return res.status(403).json({
+            code: "REAUTH_REQUIRED",
+            error:
+              "Por segurança, faça login novamente com o Google (últimos 15 minutos) antes de gerar um novo token A2A.",
+          });
+        }
+      }
+
       const label = typeof req.body?.label === "string" ? req.body.label : "Meu Agente IA";
       const scopes = Array.isArray(req.body?.scopes)
         ? req.body.scopes.filter((x: unknown): x is string => typeof x === "string")
@@ -494,12 +521,28 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
         label,
         scopes,
         ttlDays: Number.isFinite(ttlDays) ? ttlDays : 90,
-        nowMs: nowFn().getTime(),
+        nowMs,
       });
       if (!created.ok) {
         const status =
           created.code === "UNVERIFIED" ? 403 : created.code === "MAX_TOKENS_REACHED" ? 409 : 404;
         return res.status(status).json({ code: created.code, error: created.error });
+      }
+      if (emailAlertNotifier.providerName !== "disabled" && pax.email) {
+        void emailAlertNotifier
+          .sendEmailAlert({
+            toEmail: pax.email,
+            subject: "[OpenRide Segurança] Novo token A2A pessoal gerado na sua conta",
+            text:
+              `Um novo token A2A pessoal foi criado na sua conta OpenRide.\n` +
+              `Rótulo: ${created.token.label}\n` +
+              `Prefixo: ${created.token.tokenPrefix}\n` +
+              `Escopos: ${created.token.scopes.join(", ")}\n` +
+              `Validade até: ${created.token.expiresAtIso}\n\n` +
+              `Se você não reconhece esta ação, acesse ${getPublicBaseUrl(req)}/book, revogue o token e redefina sua senha imediatamente.`,
+            priority: "critical",
+          })
+          .catch(() => {});
       }
       return res.status(201).json({
         ok: true,

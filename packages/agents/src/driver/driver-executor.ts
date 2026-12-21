@@ -1039,13 +1039,17 @@ export class DriverAgentExecutor implements AgentExecutor {
     ctx: RequestContext,
     eventBus: ExecutionEventBus,
   ): Promise<void> {
-    // Peer JWT Authentication + Scope Gate
+    // Peer JWT Authentication + Scope Gate (RT-P1-1: never accept finance-only JWTs for handoff)
     if (this.opts.requirePeerAuthForHandoff) {
       const peerUser = ctx.context.user as
-        | { isAuthenticated?: boolean; userName?: string; scopes?: string[] }
+        | { isAuthenticated?: boolean; userName?: string; role?: string; scopes?: string[] }
         | undefined;
       const peerScopes = Array.isArray(peerUser?.scopes) ? peerUser.scopes : [];
-      if (!peerUser?.isAuthenticated || !peerScopes.includes("openride:handoff")) {
+      if (
+        !peerUser?.isAuthenticated ||
+        peerUser.role === "driver_finance" ||
+        !peerScopes.includes("openride:handoff")
+      ) {
         this.publishRejection(ctx, eventBus, {
           kind: "openride.rejection",
           requestId: handoff.rideRequest.requestId,
@@ -1655,18 +1659,33 @@ export class DriverAgentExecutor implements AgentExecutor {
     ctx: RequestContext,
     eventBus: ExecutionEventBus,
   ): Promise<void> {
-    // SECURITY INVARIANT: actor="driver" MUST be authenticated as this driver's own agent!
+    // SECURITY INVARIANT (RT-P1-1): actor="driver" MUST be authenticated as this driver's own agent
+    // with an explicit operational scope — finance-only JWTs (`openride:finance:*`) MUST NEVER cancel rides!
     if (cmd.actor === "driver") {
       const user = ctx.context.user as
-        | { isAuthenticated?: boolean; userName?: string; scopes?: string[] }
+        | { isAuthenticated?: boolean; userName?: string; role?: string; scopes?: string[] }
         | undefined;
-      if (!user?.isAuthenticated || user.userName !== this.opts.policy.driverId) {
+      const scopes = Array.isArray(user?.scopes) ? user.scopes : [];
+      const hasOperationalCancelScope = scopes.some(
+        (s) =>
+          s === "openride:driver:ops" ||
+          s === "openride:driver:*" ||
+          s === "openride:booking:cancel" ||
+          s === "openride:handoff",
+      );
+      if (
+        !user?.isAuthenticated ||
+        user.userName !== this.opts.policy.driverId ||
+        user.role === "driver_finance" ||
+        !hasOperationalCancelScope
+      ) {
         this.publishRejection(ctx, eventBus, {
           kind: "openride.rejection",
           requestId: cmd.bookingId,
           providerDriverId: this.opts.policy.driverId,
           code: "UNAUTHORIZED_PEER",
-          reason: "Cancelamento como motorista via A2A exige autenticação JWT do próprio motorista.",
+          reason:
+            "Cancelamento como motorista via A2A exige JWT operacional do próprio motorista (tokens financeiros não podem cancelar corridas).",
           attemptedHandoffPeers: [],
           llmTokensUsed: 0,
         });

@@ -105,6 +105,7 @@ export interface AuthenticatedPassenger {
   displayName: string;
   emailVerified: boolean;
   authProvider: "password" | "google";
+  sessionCreatedAtIso?: string;
 }
 
 export type ModelMatchAlertScope = "off" | "state" | "anywhere";
@@ -3182,7 +3183,8 @@ export class DriverAuthService {
     const tokenHash = hashSessionToken(rawToken);
     const row = this.db
       .prepare(
-        `SELECT p.passenger_id, p.email, p.display_name, p.email_verified, p.google_sub
+        `SELECT p.passenger_id, p.email, p.display_name, p.email_verified, p.google_sub,
+                s.created_at_iso AS session_created_at_iso
          FROM passenger_sessions s
          JOIN passenger_accounts p ON p.passenger_id = s.passenger_id
          WHERE s.token_hash = ? AND s.expires_at_iso > ?`,
@@ -3194,6 +3196,7 @@ export class DriverAuthService {
           display_name: string;
           email_verified: number;
           google_sub: string | null;
+          session_created_at_iso: string;
         }
       | undefined;
     if (!row) return null;
@@ -3203,6 +3206,7 @@ export class DriverAuthService {
       displayName: row.display_name,
       emailVerified: row.email_verified === 1,
       authProvider: row.google_sub ? "google" : "password",
+      sessionCreatedAtIso: row.session_created_at_iso,
     };
   }
 
@@ -3608,6 +3612,14 @@ export class DriverAuthService {
       this.db
         .prepare(`DELETE FROM passenger_sessions WHERE passenger_id = ?`)
         .run(row.passenger_id);
+      // RT-P1-4: Password reset MUST immediately revoke all delegated A2A Bearer tokens (`orp_...`)
+      this.db
+        .prepare(
+          `UPDATE passenger_a2a_tokens
+           SET revoked_at_iso = ?
+           WHERE passenger_id = ? AND revoked_at_iso IS NULL`,
+        )
+        .run(nowIso, row.passenger_id);
       this.db.exec("COMMIT;");
     } catch (err) {
       try {
@@ -3686,7 +3698,8 @@ export class DriverAuthService {
         ? cleanScopes
         : ["openride:quote", "openride:book", "openride:ride:read"];
 
-    const ttlDays = Math.max(1, Math.min(365, Math.round(input.ttlDays ?? 90)));
+    // RT-P1-4: Clamp personal A2A Bearer token lifetime to at most 90 days (never 365d)
+    const ttlDays = Math.max(1, Math.min(90, Math.round(input.ttlDays ?? 90)));
     const expiresAtIso = new Date(nowMs + ttlDays * 86_400_000).toISOString();
     const tokenId = `ptok_${crypto.randomBytes(8).toString("hex")}`;
     const rawToken = `orp_${crypto.randomBytes(32).toString("hex")}`;
