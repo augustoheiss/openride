@@ -115,7 +115,7 @@ jobs:
           curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GL_VER}/${GL_TAR}" -o "${GL_TMP}/${GL_TAR}"
           echo "${GL_SHA}  ${GL_TMP}/${GL_TAR}" | sha256sum -c -
           tar -xzf "${GL_TMP}/${GL_TAR}" -C "${GL_TMP}" gitleaks
-          "${GL_TMP}/gitleaks" detect --source . --no-git --redact --exit-code 1
+          "${GL_TMP}/gitleaks" detect --source . --no-git --config .gitleaks.toml --redact --exit-code 1
 
       - name: Vulnerability & secret scan (Trivy repo lockfiles)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
