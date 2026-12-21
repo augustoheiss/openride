@@ -1,0 +1,31 @@
+# OpenRide — Surgical Gitleaks Configuration
+# Extends all built-in Gitleaks secret detection rules; allowlists ONLY build/ignored
+# directories and explicitly verified public/synthetic test fixtures.
+
+title = "OpenRide Gitleaks Policy"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Exclude gitignored/build directories and explicitly verified public or synthetic test fixtures"
+paths = [
+  '''(^|/)node_modules/''',
+  '''(^|/)dist/''',
+  '''(^|/)\.venv/''',
+  '''(^|/)data/''',
+  '''(^|/)master-plan/''',
+  '''(^|/)coverage/''',
+]
+regexTarget = "line"
+regexes = [
+  '''did:key:z6Mk[A-Za-z0-9]+''',
+  '''"keyThumbprint":\s*"nveEyTfUytyr61ybBjWry5HlOEh69kP71-ov9-A9t7M"''',
+  '''idempotencyKey:\s*"[A-Za-z0-9._:-]+"''',
+  '''ci-(smoke|validate)-[a-z0-9-]+''',
+  '''tomtom_synthetic_key_[0-9]+''',
+  '''(0123456789abcdef){4}''',
+  '''(abcdef0123456789){4}''',
+  '''(fedcba9876543210){4}''',
+  '''SECRET_TEST_KEY_123456''',
+]

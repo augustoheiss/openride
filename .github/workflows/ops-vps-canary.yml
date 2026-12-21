@@ -1,0 +1,138 @@
+name: Ops — VPS SSH & HTTPS Canary (Read-Only)
+
+on:
+  schedule:
+    # Weekly Monday 11:00 UTC (08:00 America/Sao_Paulo) — early warning before any production deploy
+    - cron: "0 11 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  vps-canary:
+    name: Read-Only SSH (Port 2222) & Production Health Canary
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: ops-vps-canary
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Verify read-only SSH reachability, sshd hardening, UFW & container health
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_PORT: ${{ secrets.VPS_SSH_PORT }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${VPS_HOST}" ] || [ -z "${VPS_SSH_KEY}" ] || [ -z "${VPS_SSH_KNOWN_HOSTS}" ]; then
+            echo "Deploy secrets not configured; skipping VPS canary."
+            exit 0
+          fi
+
+          # shellcheck source=scripts/ci-ssh-prep.sh
+          source scripts/ci-ssh-prep.sh
+
+          SSH_USER="${VPS_USER:-root}"
+          SSH_PORT="$(validate_ssh_port "${VPS_SSH_PORT:-22}")"
+          setup_ci_ssh_dir ~/.ssh "${VPS_SSH_KEY}" "${VPS_SSH_KNOWN_HOSTS}" "${SSH_PORT}"
+          trap 'rm -f ~/.ssh/id_ed25519' EXIT
+
+          set +e
+          ssh -4 -p "${SSH_PORT}" -i ~/.ssh/id_ed25519 \
+            -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15 \
+            "${SSH_USER}@${VPS_HOST}" bash -s -- "${SSH_PORT}" <<'REMOTE_CANARY'
+          set -euo pipefail
+          EXPECTED_PORT="$1"
+
+          echo "=== 1. sshd syntax & effective security policy ==="
+          sshd -t
+          SSHD_EFF="$(sshd -T)"
+          printf '%s\n' "${SSHD_EFF}" | grep -Eq "^port ${EXPECTED_PORT}$" || {
+            echo "::error::sshd is NOT configured to listen on expected port ${EXPECTED_PORT}!"
+            exit 1
+          }
+          printf '%s\n' "${SSHD_EFF}" | grep -Eq '^passwordauthentication no$' || {
+            echo "::error::PasswordAuthentication is not disabled on VPS sshd!"
+            exit 1
+          }
+          if printf '%s\n' "${SSHD_EFF}" | grep -E '^macs ' | grep -Eq 'hmac-sha1|umac-64'; then
+            echo "::error::Legacy weak SSH MACs (hmac-sha1/umac-64) detected on VPS sshd!"
+            exit 1
+          fi
+          printf '%s\n' "${SSHD_EFF}" | grep -E '^(port|passwordauthentication|permitrootlogin|maxstartups|persourcemaxstartups|logingracetime|maxauthtries|x11forwarding|kexalgorithms|ciphers|macs) '
+
+          echo "=== 2. Active TCP listener on port ${EXPECTED_PORT} ==="
+          ss -tlnp | grep -Eq ":${EXPECTED_PORT}[[:space:]]" || {
+            echo "::error::No active listener bound to TCP port ${EXPECTED_PORT}!"
+            exit 1
+          }
+
+          echo "=== 3. UFW active & allowing port ${EXPECTED_PORT}/tcp ==="
+          UFW_OUT="$(ufw status)"
+          printf '%s\n' "${UFW_OUT}" | grep -qi '^Status: active' || {
+            echo "::error::UFW is not active on VPS!"
+            exit 1
+          }
+          if [ "${EXPECTED_PORT}" != "22" ]; then
+            printf '%s\n' "${UFW_OUT}" | grep -Eq "^${EXPECTED_PORT}/tcp[[:space:]]+ALLOW" || {
+              echo "::error::UFW does not allow ${EXPECTED_PORT}/tcp!"
+              exit 1
+            }
+          fi
+
+          echo "=== 4. openride-app container health ==="
+          APP_HEALTH="missing"
+          for i in 1 2 3; do
+            APP_HEALTH="$(docker inspect -f '{{.State.Health.Status}}' openride-app 2>/dev/null || echo 'missing')"
+            if [ "${APP_HEALTH}" = "healthy" ]; then
+              break
+            fi
+            sleep 3
+          done
+          echo "openride-app health=${APP_HEALTH}"
+          if [ "${APP_HEALTH}" != "healthy" ]; then
+            echo "::error::openride-app is not healthy (${APP_HEALTH})!"
+            exit 1
+          fi
+          echo "VPS read-only SSH canary PASSED on port ${EXPECTED_PORT}."
+          REMOTE_CANARY
+          SSH_EXIT=$?
+          set -e
+
+          if [ "${SSH_EXIT}" -ne 0 ]; then
+            if [ "${SSH_EXIT}" -eq 255 ]; then
+              diagnose_ssh_tcp "${VPS_HOST}" "${SSH_PORT}"
+            fi
+            exit "${SSH_EXIT}"
+          fi
+
+      - name: Verify live public HTTPS health
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          PUBLIC_DOMAIN: ${{ vars.OPENRIDE_PUBLIC_DOMAIN || 'openride.network' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${VPS_HOST}" ]; then
+            exit 0
+          fi
+          BASE_URL="https://${PUBLIC_DOMAIN}"
+          for ROUTE in "/healthz" "/api/public/config"; do
+            CODE="$(curl -sS --max-time 10 -o /tmp/canary-body.txt -w "%{http_code}" "${BASE_URL}${ROUTE}" || echo "000")"
+            echo "CANARY GET ${BASE_URL}${ROUTE} -> HTTP ${CODE}"
+            if [ "${CODE}" != "200" ]; then
+              echo "::error::Public HTTPS canary failed on ${BASE_URL}${ROUTE} (HTTP ${CODE})"
+              exit 1
+            fi
+          done
+          grep -q '"mode":"real"' /tmp/canary-body.txt || {
+            echo "::error::/api/public/config did not report mode=real!"
+            exit 1
+          }
+          echo "Public HTTPS canary PASSED on ${BASE_URL}!"

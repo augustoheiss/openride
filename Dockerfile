@@ -28,7 +28,8 @@ COPY --from=builder /app/packages ./packages
 COPY --from=builder /app/apps ./apps
 COPY --from=builder /app/scripts ./scripts
 
-RUN mkdir -p /app/data /app/vaults /app/backups \
+RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /opt/yarn* /usr/local/bin/yarn /usr/local/bin/yarnpkg \
+  && mkdir -p /app/data /app/vaults /app/backups \
   && chown -R node:node /app/data /app/vaults /app/backups \
   && chmod 700 /app/vaults /app/backups \
   && chmod -R a+rX /app/apps /app/packages /app/scripts

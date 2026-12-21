@@ -104,6 +104,42 @@ jobs:
             echo "Verified 100% readable files for container user $(id -un)."
           '
 
+      - name: Secret scan (Gitleaks v8.30.1, SHA-256 verified)
+        run: |
+          set -euo pipefail
+          GL_VER="8.30.1"
+          GL_TAR="gitleaks_${GL_VER}_linux_x64.tar.gz"
+          GL_SHA="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+          GL_TMP="$(mktemp -d)"
+          trap 'rm -rf "${GL_TMP}"' EXIT
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GL_VER}/${GL_TAR}" -o "${GL_TMP}/${GL_TAR}"
+          echo "${GL_SHA}  ${GL_TMP}/${GL_TAR}" | sha256sum -c -
+          tar -xzf "${GL_TMP}/${GL_TAR}" -C "${GL_TMP}" gitleaks
+          "${GL_TMP}/gitleaks" detect --source . --no-git --config .gitleaks.toml --redact --exit-code 1
+
+      - name: Vulnerability & secret scan (Trivy repo lockfiles)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: "fs"
+          scan-ref: "."
+          skip-dirs: "node_modules"
+          scanners: "vuln,secret"
+          severity: "CRITICAL,HIGH"
+          ignore-unfixed: true
+          format: "table"
+          exit-code: "1"
+
+      - name: Vulnerability & secret scan (Trivy production Docker image)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: "image"
+          image-ref: "openride-app:ci"
+          scanners: "vuln,secret"
+          severity: "CRITICAL,HIGH"
+          ignore-unfixed: true
+          format: "table"
+          exit-code: "1"
+
       - name: Smoke-test production Docker container (fresh + v0.7/v0.8 SQLite upgrades)
         run: |
           set -euo pipefail
@@ -250,23 +286,12 @@ jobs:
             exit 1
           fi
 
+          # shellcheck source=scripts/ci-ssh-prep.sh
+          source scripts/ci-ssh-prep.sh
+
           SSH_USER="${VPS_USER:-root}"
-          SSH_PORT="${VPS_SSH_PORT:-22}"
-          if ! printf '%s' "${SSH_PORT}" | grep -Eq '^[0-9]{1,5}$' || [ "${SSH_PORT}" -lt 1 ] || [ "${SSH_PORT}" -gt 65535 ]; then
-            echo "::error::Invalid VPS_SSH_PORT secret (must be a valid TCP port 1-65535)."
-            exit 1
-          fi
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          printf '%s\n' "${VPS_SSH_KEY}" | tr -d '\r' > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          printf '%s\n' "${VPS_SSH_KNOWN_HOSTS}" | tr -d '\r' > ~/.ssh/known_hosts
-          # When using an alternate SSH port (e.g. 2222), derive [host]:port entries from the
-          # ALREADY-PINNED VPS_SSH_KNOWN_HOSTS keys (never ssh-keyscan!) so StrictHostKeyChecking=yes holds.
-          if [ "${SSH_PORT}" != "22" ]; then
-            awk -v p="${SSH_PORT}" 'NF >= 3 && $1 !~ /^\[/ && $1 !~ /^#/ { printf "[%s]:%s %s %s\n", $1, p, $2, $3 }' ~/.ssh/known_hosts >> ~/.ssh/known_hosts
-          fi
-          chmod 644 ~/.ssh/known_hosts
+          SSH_PORT="$(validate_ssh_port "${VPS_SSH_PORT:-22}")"
+          setup_ci_ssh_dir ~/.ssh "${VPS_SSH_KEY}" "${VPS_SSH_KNOWN_HOSTS}" "${SSH_PORT}"
 
           umask 077
           REVIEWER_EMAIL_B64="$(printf '%s' "${OPENRIDE_REVIEWER_ALERT_EMAIL:-}" | base64 | tr -d '\r\n')"
@@ -305,24 +330,26 @@ jobs:
 
           trap 'rm -f ~/.ssh/id_ed25519 "${DEPLOY_TMP}"' EXIT
 
+          read -r -a RETRY_PORTS <<< "$(build_ssh_retry_ports "${SSH_PORT}")"
           SSH_EXIT=0
-          for attempt in 1 2 3; do
-            TRY_PORT="${SSH_PORT}"
-            if [ "${attempt}" -eq 3 ] && [ "${SSH_PORT}" != "22" ]; then
-              TRY_PORT="22"
-            fi
+          attempt=0
+          for TRY_PORT in "${RETRY_PORTS[@]}"; do
+            attempt=$((attempt + 1))
             set +e
-            ssh -4 -p "${TRY_PORT}" -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "${SSH_USER}@${VPS_HOST}" 'bash -s' < "${DEPLOY_TMP}"
+            ssh -4 -p "${TRY_PORT}" -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "${SSH_USER}@${VPS_HOST}" 'bash -s' < "${DEPLOY_TMP}"
             SSH_EXIT=$?
             set -e
             if [ "${SSH_EXIT}" -eq 0 ]; then
               break
             fi
-            if [ "${SSH_EXIT}" -eq 255 ] && [ "${attempt}" -lt 3 ]; then
-              RUNNER_IP="$(curl -4 -sS --max-time 5 https://api.ipify.org 2>/dev/null || echo 'unknown')"
-              echo "Transient SSH connection error on port ${TRY_PORT} from runner IP ${RUNNER_IP} (exit 255, attempt ${attempt}/3). Retrying in 10s..."
-              sleep 10
-              continue
+            if [ "${SSH_EXIT}" -eq 255 ]; then
+              echo "SSH connection error on port ${TRY_PORT} (exit 255, attempt ${attempt}/${#RETRY_PORTS[@]})."
+              diagnose_ssh_tcp "${VPS_HOST}" "${SSH_PORT}"
+              if [ "${attempt}" -lt "${#RETRY_PORTS[@]}" ]; then
+                echo "Retrying in 10s..."
+                sleep 10
+                continue
+              fi
             fi
             exit "${SSH_EXIT}"
           done
