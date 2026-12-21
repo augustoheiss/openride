@@ -717,7 +717,13 @@ describe("Wave 25 — QA, Security & UAT Audit Hardening", () => {
     expect(reSeal.status).toBe(409);
     expect((await jsonOf(reSeal)).code).toBe("RECORDING_ALREADY_PURGED");
 
-    // 3. SEC-P1-6: Passenger SOS critical email is idempotent (sent only on first trigger)
+    // 3. SEC-P1-6: Passenger SOS critical email is idempotent (sent only on first trigger; ride active per RT-P1-6)
+    const startEnRoute = await fetch(`${gw.url}/api/me/bookings/${encodeURIComponent(bk.bookingId)}/status`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: drv.driverCookie },
+      body: JSON.stringify({ status: "EN_ROUTE_PICKUP", lat: -23.56, lng: -46.65 }),
+    });
+    expect(startEnRoute.status).toBe(200);
     const critBefore = sentEmails.filter((e) => e.priority === "critical").length;
     const sos1 = await fetch(
       `${gw.url}/api/public/bookings/${encodeURIComponent(drv.driverId)}/${encodeURIComponent(bk.bookingId)}/sos`,

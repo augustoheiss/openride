@@ -1860,9 +1860,39 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       const bookingId = String(req.params.bookingId);
       const lat = Number.isFinite(Number(req.body?.lat)) ? Number(req.body.lat) : undefined;
       const lng = Number.isFinite(Number(req.body?.lng)) ? Number(req.body.lng) : undefined;
-      const nowIso = nowFn().toISOString();
+      const nowMs = nowFn().getTime();
+      const nowIso = new Date(nowMs).toISOString();
 
       const existingBefore = srv.ledger.getBookingTracking(session.driverId, bookingId);
+      const settlement = srv.ledger.getBookingSettlement(session.driverId, bookingId);
+      const slot = srv.ledger.getBookingById(session.driverId, bookingId);
+      const liveStatus = existingBefore?.liveStatus ?? settlement?.rideStatus ?? "CONFIRMED";
+      if (!existingBefore?.sosTriggeredAtIso) {
+        if (liveStatus === "CONFIRMED") {
+          const startMs = slot?.startAtIso ? Date.parse(slot.startAtIso) : Number.NaN;
+          if (
+            Number.isFinite(startMs) &&
+            (startMs - nowMs > 60 * 60_000 || nowMs - startMs > 4 * 3_600_000)
+          ) {
+            return res.status(409).json({
+              code: "SOS_RIDE_NOT_ACTIVE",
+              error:
+                "O SOS só pode ser acionado quando a corrida está ativa ou dentro de 60 minutos do horário agendado.",
+            });
+          }
+        } else if (liveStatus === "COMPLETED" || liveStatus === "CANCELLED") {
+          const endedRef =
+            settlement?.completedAtIso ?? settlement?.cancelledAtIso ?? existingBefore?.updatedAtIso;
+          const endedMs = endedRef ? Date.parse(endedRef) : Number.NaN;
+          if (Number.isFinite(endedMs) && nowMs - endedMs > 30 * 60_000) {
+            return res.status(409).json({
+              code: "SOS_RIDE_EXPIRED",
+              error:
+                "Esta corrida foi encerrada há mais de 30 minutos e não aceita novo acionamento de SOS.",
+            });
+          }
+        }
+      }
       const isFirstSos = !existingBefore?.sosTriggeredAtIso;
 
       const updated = srv.ledger.recordSosAlert?.({

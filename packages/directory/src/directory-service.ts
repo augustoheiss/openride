@@ -167,16 +167,21 @@ export class FederatedDirectoryService {
     attestations: ReadonlyArray<string> | undefined,
     subjectDid: string | undefined,
     nowMs: number,
-  ): Promise<{ verifiedAttestations: string[]; hasVerifiedKyc: boolean }> {
+  ): Promise<{
+    verifiedAttestations: string[];
+    verifiedKycRoles: Set<ServiceRole>;
+    hasVerifiedKyc: boolean;
+  }> {
     if (!attestations || attestations.length === 0 || !subjectDid) {
-      return { verifiedAttestations: [], hasVerifiedKyc: false };
+      return { verifiedAttestations: [], verifiedKycRoles: new Set(), hasVerifiedKyc: false };
     }
     const trustedKeys = this.resolveTrustedIssuerKeys();
     if (trustedKeys.size === 0) {
-      return { verifiedAttestations: [], hasVerifiedKyc: false };
+      return { verifiedAttestations: [], verifiedKycRoles: new Set(), hasVerifiedKyc: false };
     }
     const revokedIds = this.resolveRevokedAttestationIds();
     const verifiedAttestations: string[] = [];
+    const verifiedKycRoles = new Set<ServiceRole>();
     let hasVerifiedKyc = false;
 
     for (const jws of attestations) {
@@ -198,12 +203,13 @@ export class FederatedDirectoryService {
         verifiedAttestations.push(jws);
         if (verified.payload.verificationLevel === "kyc_verified") {
           hasVerifiedKyc = true;
+          verifiedKycRoles.add(verified.payload.serviceRole);
         }
       } catch {
         // Ignore invalid/untrusted/revoked/expired attestation tokens
       }
     }
-    return { verifiedAttestations, hasVerifiedKyc };
+    return { verifiedAttestations, verifiedKycRoles, hasVerifiedKyc };
   }
 
   /**
@@ -285,20 +291,6 @@ export class FederatedDirectoryService {
     const nowMs = input.nowMs ?? Date.now();
     const ttlSeconds = Math.max(5, Math.min(3600, input.ttlSeconds ?? this.defaultTtlSeconds));
 
-    const attCheck = await this.verifyAttestationsAgainstTrustedIssuers(
-      metaV2?.attestations,
-      metaV2?.agentDid,
-      nowMs,
-    );
-    const hasTrustedCryptoKyc = cardSignatureVerified && attCheck.hasVerifiedKyc;
-
-    const computedH3Cells = input.baseLocation
-      ? gridDisk(
-          latLngToCell(input.baseLocation.lat, input.baseLocation.lng, H3_DIR_RESOLUTION),
-          1,
-        )
-      : (metaV2?.serviceArea.h3Cells ?? []);
-
     const driverId = metaV1?.driverId ?? metaV2!.agentId;
     const displayName = metaV1?.displayName ?? metaV2!.displayName;
     const serviceArea = metaV1?.serviceArea ?? metaV2!.serviceArea;
@@ -307,8 +299,26 @@ export class FederatedDirectoryService {
       metaV2 && metaV2.serviceRoles.length > 0 ? metaV2.serviceRoles : [primaryRole];
     const jobTitle = metaV2?.jobTitle ?? resolveDefaultJobTitle(primaryRole);
 
+    const attCheck = await this.verifyAttestationsAgainstTrustedIssuers(
+      metaV2?.attestations,
+      metaV2?.agentDid,
+      nowMs,
+    );
+    // RT-P1-5: Every declared serviceRole MUST be backed by a matching kyc_verified attestation
+    // (blocks cross-role escalation, e.g. bicycle delivery attestation claiming passenger rides).
+    const allDeclaredRolesVerified =
+      serviceRoles.length > 0 && serviceRoles.every((role) => attCheck.verifiedKycRoles.has(role));
+    const hasTrustedCryptoKyc = cardSignatureVerified && allDeclaredRolesVerified;
+
+    const computedH3Cells = input.baseLocation
+      ? gridDisk(
+          latLngToCell(input.baseLocation.lat, input.baseLocation.lng, H3_DIR_RESOLUTION),
+          1,
+        )
+      : (metaV2?.serviceArea.h3Cells ?? []);
+
     // Zero-Trust KYC level: NEVER grant `kyc_verified` to untrusted external cards based on
-    // self-declared metadata or unverified attestation strings!
+    // self-declared metadata, unverified attestation strings, or mismatched serviceRole!
     let effectiveVerificationLevel: "self_declared" | "network_vouched" | "kyc_verified";
     if (input.trustedLocalRegistration) {
       effectiveVerificationLevel =
@@ -469,15 +479,25 @@ export class FederatedDirectoryService {
           skippedCount += 1;
           continue;
         }
-        // Protect locally registered authoritative records from being hijacked by a peer directory
+        // Protect locally registered authoritative records AND cross-peer DID ownership from hijacking
         const existingLocal = this.store.get(agent.driverId);
-        if (
-          existingLocal &&
-          existingLocal.sourceDirectory === this.options.nodeId &&
-          Date.parse(existingLocal.expiresAtIso) > nowMs
-        ) {
-          skippedCount += 1;
-          continue;
+        if (existingLocal && Date.parse(existingLocal.expiresAtIso) > nowMs) {
+          if (existingLocal.sourceDirectory === this.options.nodeId) {
+            skippedCount += 1;
+            continue;
+          }
+          // RT-P1-5: Never let Peer B hijack a driverId bound to a different cryptographic DID from Peer A!
+          if (existingLocal.agentDid && agent.agentDid !== existingLocal.agentDid) {
+            skippedCount += 1;
+            continue;
+          }
+          if (
+            existingLocal.sourceDirectory !== base &&
+            (existingLocal.cardSignatureVerified || !agent.agentDid)
+          ) {
+            skippedCount += 1;
+            continue;
+          }
         }
 
         // Protect against signedAtIso downgrade replay and future-timestamp poisoning from peer directories
@@ -507,9 +527,10 @@ export class FederatedDirectoryService {
           agent.agentDid,
           nowMs,
         );
-        const safePeerVerificationLevel = peerAttCheck.hasVerifiedKyc
-          ? ("kyc_verified" as const)
-          : agent.compliance.verificationLevel === "network_vouched"
+        // RT-P1-5: NEVER promote synced peer records to `kyc_verified` without local Proof-of-Possession
+        // (fetching & verifying the signed AgentCard directly at agent.url via registerAgent).
+        const safePeerVerificationLevel =
+          agent.compliance.verificationLevel === "network_vouched"
             ? ("network_vouched" as const)
             : ("self_declared" as const);
 

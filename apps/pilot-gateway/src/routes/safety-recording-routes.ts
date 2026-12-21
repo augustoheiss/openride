@@ -21,6 +21,9 @@ import { getClientIp } from "../gateway-helpers.js";
 import type { GatewayRouteContext } from "./gateway-context.js";
 
 const MAX_RECORDINGS_PER_ROLE_PER_BOOKING = 10;
+const MAX_TOTAL_RECORDINGS_PER_ROLE_PER_BOOKING = 15;
+const MAX_DAILY_VAULT_BYTES_PER_ACTOR = 150 * 1024 * 1024; // 150 MB / 24h per actor
+const RECORDING_ALERT_COOLDOWN_MS = 60_000;
 
 const ALLOWED_SAFETY_RECORDING_MIME_TYPES = new Set([
   "audio/webm",
@@ -197,6 +200,8 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
     };
   };
 
+  const lastRecordingNotifyAtMs = new Map<string, number>();
+
   // Start a new safety recording session (notifies transparency indicator on tracking snapshot)
   router.post("/api/bookings/:driverId/:bookingId/recordings/start", (req, res) => {
     const driverId = String(req.params.driverId ?? "").trim();
@@ -205,15 +210,33 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
     if (!resolved.ok) return res.status(resolved.status).json({ error: resolved.error });
 
     const { actor, settlement } = resolved;
+    const actorRateKey = `rec-start:${actor.role}:${actor.role === "driver" ? driverId : actor.passengerId}`;
+    const startRate = chatRateLimiter.check(actorRateKey);
+    if (!startRate.allowed) {
+      res.setHeader("Retry-After", String(startRate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas sessões de gravação iniciadas em sequência. Aguarde ${startRate.retryAfterSeconds}s.`,
+      });
+    }
+    chatRateLimiter.recordFailure(actorRateKey);
+
     if (settlement.rideStatus === "CANCELLED") {
       return res.status(409).json({
         error: "Não é possível iniciar gravação em uma corrida já cancelada.",
       });
     }
 
-    const existing = multiplexer.sharedLedger
+    const allRoleRecordings = multiplexer.sharedLedger
       .listSafetyRecordingsForBooking(driverId, bookingId)
-      .filter((r) => r.recordedByRole === actor.role && r.status !== "PURGED");
+      .filter((r) => r.recordedByRole === actor.role);
+    // RT-P1-6: Cap total lifetime recordings per role/booking (INCLUDING PURGED) to block start->delete flooding
+    if (allRoleRecordings.length >= MAX_TOTAL_RECORDINGS_PER_ROLE_PER_BOOKING) {
+      return res.status(429).json({
+        code: "RECORDING_TOTAL_LIMIT_REACHED",
+        error: `Limite total de ${MAX_TOTAL_RECORDINGS_PER_ROLE_PER_BOOKING} gravações criadas nesta corrida atingido.`,
+      });
+    }
+    const existing = allRoleRecordings.filter((r) => r.status !== "PURGED");
     if (existing.length >= MAX_RECORDINGS_PER_ROLE_PER_BOOKING) {
       return res.status(429).json({
         error: `Limite máximo de ${MAX_RECORDINGS_PER_ROLE_PER_BOOKING} gravações por corrida atingido.`,
@@ -266,22 +289,30 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
     });
 
     pushBookingTrackingUpdate(driverId, bookingId);
-    const otherTarget =
-      actor.role === "passenger"
-        ? { ownerType: "driver" as const, ownerId: driverId }
-        : { ownerType: "passenger_booking" as const, ownerId: `${driverId}:${bookingId}` };
-    const actorLabel = actor.role === "passenger" ? "O passageiro" : "O motorista";
-    void liveNotifications.publish({
-      ownerType: otherTarget.ownerType,
-      ownerId: otherTarget.ownerId,
-      category: "safety_recording",
-      title: "🎙️ Gravação de Segurança Ativada",
-      body: `${actorLabel} ativou a gravação de segurança (${mediaKind === "video" ? "vídeo/áudio" : "áudio"}) nesta corrida (${bookingId}). A mídia permanece criptografada sob posse exclusiva de quem gravou.`,
-      url: actor.role === "passenger" ? "/meu-painel" : "/book",
-      badge: "SEGURANÇA",
-      sendWebPush: false,
-      metadata: { bookingId, recordedByRole: actor.role, mediaKind },
-    });
+    const notifyKey = `${driverId}:${bookingId}:${actor.role}`;
+    const lastNotify = lastRecordingNotifyAtMs.get(notifyKey) ?? 0;
+    if (nowMs - lastNotify >= RECORDING_ALERT_COOLDOWN_MS) {
+      if (lastRecordingNotifyAtMs.size >= 5000) {
+        lastRecordingNotifyAtMs.clear();
+      }
+      lastRecordingNotifyAtMs.set(notifyKey, nowMs);
+      const otherTarget =
+        actor.role === "passenger"
+          ? { ownerType: "driver" as const, ownerId: driverId }
+          : { ownerType: "passenger_booking" as const, ownerId: `${driverId}:${bookingId}` };
+      const actorLabel = actor.role === "passenger" ? "O passageiro" : "O motorista";
+      void liveNotifications.publish({
+        ownerType: otherTarget.ownerType,
+        ownerId: otherTarget.ownerId,
+        category: "safety_recording",
+        title: "🎙️ Gravação de Segurança Ativada",
+        body: `${actorLabel} ativou a gravação de segurança (${mediaKind === "video" ? "vídeo/áudio" : "áudio"}) nesta corrida (${bookingId}). A mídia permanece criptografada sob posse exclusiva de quem gravou.`,
+        url: actor.role === "passenger" ? "/meu-painel" : "/book",
+        badge: "SEGURANÇA",
+        sendWebPush: false,
+        metadata: { bookingId, recordedByRole: actor.role, mediaKind },
+      });
+    }
 
     return res.status(201).json({
       ok: true,
@@ -310,6 +341,21 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
       return res.status(409).json({
         code: "RECORDING_ALREADY_PURGED",
         error: "Esta gravação já foi expurgada e não pode mais ser selada ou alterada.",
+      });
+    }
+    // RT-P1-2: Never allow overwriting forensic SHA-256 chain-of-custody under legal hold or after sealing!
+    if (rec.legalHold) {
+      return res.status(409).json({
+        code: "LEGAL_HOLD_ACTIVE",
+        error:
+          "Esta gravação está em retenção legal de segurança (SOS acionado) e seu selo criptográfico é imutável.",
+      });
+    }
+    if (rec.manifestSha256 || rec.status !== "RECORDING") {
+      return res.status(409).json({
+        code: "RECORDING_ALREADY_SEALED",
+        error:
+          "Esta gravação já possui selo criptográfico registrado e não pode ser alterada (inicie um novo registro se precisar selar outro arquivo).",
       });
     }
 
@@ -384,6 +430,21 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
           error: "Esta gravação já foi expurgada e não aceita novos envios.",
         });
       }
+      // RT-P1-2: Enforce strict forensic immutability (append-only): NEVER overwrite or purge an existing vault file!
+      if (rec.legalHold && (rec.vaultFileId || rec.manifestSha256)) {
+        return res.status(409).json({
+          code: "LEGAL_HOLD_ACTIVE",
+          error:
+            "Esta gravação está em retenção legal de segurança (SOS acionado) e não pode ser sobrescrita.",
+        });
+      }
+      if (rec.vaultFileId) {
+        return res.status(409).json({
+          code: "RECORDING_IMMUTABLE",
+          error:
+            "Esta gravação já possui cópia imutável no cofre de emergência. Inicie um novo registro para enviar outra mídia.",
+        });
+      }
 
       const rawBase64 = String(req.body?.dataBase64 ?? "").trim();
       if (!rawBase64) {
@@ -398,6 +459,23 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
       }
       const buffer = Buffer.from(cleanB64, "base64");
 
+      // RT-P1-6: Per-actor 24h upload quota (150 MB) prevents single-account disk exhaustion
+      const actorQuotaId =
+        resolved.actor.role === "passenger" ? resolved.actor.passengerId : driverId;
+      const since24hIso = new Date(nowFn().getTime() - 24 * 3_600_000).toISOString();
+      const used24h = multiplexer.sharedLedger.sumSafetyRecordingBytesSince(
+        resolved.actor.role,
+        actorQuotaId,
+        since24hIso,
+      );
+      if (used24h + buffer.length > MAX_DAILY_VAULT_BYTES_PER_ACTOR) {
+        return res.status(429).json({
+          code: "DAILY_VAULT_QUOTA_EXCEEDED",
+          error:
+            "Cota diária de envio ao cofre de emergência (150 MB / 24h) atingida. Salve no aparelho ou envie ao seu Google Drive.",
+        });
+      }
+
       try {
         const stored = safetyVault.storeRecording({
           buffer,
@@ -406,10 +484,6 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
           recordedByRole: rec.recordedByRole,
           mediaKind: rec.mediaKind,
         });
-        // If replacing a previous vault copy, purge the old one immediately
-        if (rec.vaultFileId && rec.vaultFileId !== stored.vaultFileId) {
-          safetyVault.purgeRecording(rec.vaultFileId);
-        }
 
         const nowMs = nowFn().getTime();
         const nowIso = new Date(nowMs).toISOString();
@@ -517,6 +591,13 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
       let mediaBuffer: Buffer | null = null;
       let verifiedMime = rec.mimeType;
       const rawBase64 = typeof req.body?.dataBase64 === "string" ? req.body.dataBase64.trim() : "";
+      if (rawBase64 && rec.legalHold && (rec.vaultFileId || rec.manifestSha256)) {
+        return res.status(409).json({
+          code: "LEGAL_HOLD_ACTIVE",
+          error:
+            "Gravação em retenção legal (SOS): não é permitido enviar payload substituto. Exporte apenas a cópia já selada no cofre.",
+        });
+      }
       if (rawBase64) {
         const cleanB64 = rawBase64.replace(/^data:[^;]+;base64,/i, "");
         const maxB64Chars = Math.ceil((MAX_SAFETY_RECORDING_BYTES * 4) / 3) + 128;
@@ -607,7 +688,7 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
           storageMode: "google_drive",
           durationSec,
           byteSize: mediaBuffer.length,
-          manifestSha256: sha256,
+          manifestSha256: rec.legalHold && rec.manifestSha256 ? rec.manifestSha256 : sha256,
           driveFileId: uploaded.fileId,
           driveWebUrl: uploaded.webViewLink,
           endedAtIso: rec.endedAtIso ?? nowIso,
@@ -714,6 +795,16 @@ export function createSafetyRecordingRouter(ctx: GatewayRouteContext): express.R
     const recordingId = String(req.params.recordingId ?? "").trim();
     const resolved = resolveBookingAndActor(req, driverId, bookingId);
     if (!resolved.ok) return res.status(resolved.status).json({ error: resolved.error });
+
+    const delRateKey = `rec-del:${resolved.actor.role}:${resolved.actor.role === "driver" ? driverId : resolved.actor.passengerId}`;
+    const delRate = chatRateLimiter.check(delRateKey);
+    if (!delRate.allowed) {
+      res.setHeader("Retry-After", String(delRate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas exclusões de gravação em sequência. Aguarde ${delRate.retryAfterSeconds}s.`,
+      });
+    }
+    chatRateLimiter.recordFailure(delRateKey);
 
     const rec = multiplexer.sharedLedger.getSafetyRecording(recordingId);
     if (!rec || rec.driverId !== driverId || rec.bookingId !== bookingId) {

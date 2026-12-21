@@ -228,12 +228,28 @@ export class PassengerAgentClient {
     taskRef?: { taskId?: string; contextId?: string },
   ): Promise<A2AActionResult> {
     const isSameOriginTask = offer.viaHandoffFromDriverId === undefined;
-    return this.sendAction(
+    const res = await this.sendAction(
       offer.providerUrl,
       cmd,
       `Confirm booking for quote ${cmd.quoteId}`,
       isSameOriginTask ? taskRef : undefined,
     );
+    // RT-P0-1: Strictly bind returned booking receipt to the original quote offer and confirm command.
+    if (res.response.kind === "openride.booking_receipt") {
+      const r = res.response;
+      if (
+        r.providerDriverId !== offer.providerDriverId ||
+        r.quoteId !== offer.quoteId ||
+        r.passengerId !== cmd.passengerId ||
+        r.fareCents !== offer.fareCents ||
+        r.paymentSettlement.method !== cmd.paymentMethod
+      ) {
+        throw new Error(
+          `INVALID_PROVIDER_RECEIPT: provider '${offer.providerDriverId}' returned mismatched receipt fields (driver=${r.providerDriverId}, quote=${r.quoteId}, pax=${r.passengerId}, fare=${r.fareCents}, method=${r.paymentSettlement.method})`,
+        );
+      }
+    }
+    return res;
   }
 
   async queryRideStatus(

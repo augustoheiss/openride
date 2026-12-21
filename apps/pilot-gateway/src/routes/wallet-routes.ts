@@ -8,6 +8,8 @@ import {
 } from "@openride/protocol";
 import {
   CreateFinanceEntryInputSchema,
+  CsvImportLimitError,
+  DEFAULT_MAX_CSV_IMPORT_ROWS,
   SqliteDriverFinanceStore,
   UpdateFinanceGoalsInputSchema,
   UpdateVehicleTcoProfileInputSchema,
@@ -39,6 +41,8 @@ export interface WalletRouterDeps {
   listAllDriverFinanceContexts: () => DriverFinanceContext[];
   isCloudSyncEnabled: (driverId: string) => boolean;
   setCloudSyncEnabled: (driverId: string, enabled: boolean) => void;
+  /** RT-P1-1: Restrict A2A JWT issuance to active/approved drivers when KYC is required */
+  isDriverActiveForA2a?: (driverId: string) => boolean;
   peerAuth: PeerAuthPort;
   apiKeyRateLimiter?: SlidingWindowRateLimiter;
   getClientIp?: (req: express.Request) => string;
@@ -51,7 +55,7 @@ const StorageModeBodySchema = z.object({
 });
 
 const CloudSyncSnapshotBodySchema = z.object({
-  entries: z.array(CreateFinanceEntryInputSchema).max(5000).optional(),
+  entries: z.array(CreateFinanceEntryInputSchema).max(1000).optional(),
   sessions: z
     .array(
       z.object({
@@ -60,7 +64,7 @@ const CloudSyncSnapshotBodySchema = z.object({
         notes: z.string().max(240).optional(),
       }),
     )
-    .max(2000)
+    .max(500)
     .optional(),
   goals: UpdateFinanceGoalsInputSchema.optional(),
   vehicle: UpdateVehicleTcoProfileInputSchema.optional(),
@@ -73,7 +77,7 @@ const ManualWorkSessionBodySchema = z.object({
 });
 
 const CsvImportBodySchema = z.object({
-  csvText: z.string().min(10).max(5_000_000),
+  csvText: z.string().min(10).max(1_500_000),
 });
 
 const BatchSyncBodySchema = z.object({
@@ -107,6 +111,7 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
   const router = express.Router();
   const getNowMs = () => (deps.nowMs ? deps.nowMs() : Date.now());
   const apiKeyLimiter = deps.apiKeyRateLimiter ?? new SlidingWindowRateLimiter(20, 15 * 60_000);
+  const walletWriteRateLimiter = new SlidingWindowRateLimiter(10, 60_000);
   const resolveIp = (req: express.Request): string =>
     deps.getClientIp ? deps.getClientIp(req) : req.ip || req.socket.remoteAddress || "unknown";
 
@@ -301,6 +306,16 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
   router.post("/api/me/wallet/cloud-sync", (req, res) => {
     const session = deps.requireDriverSession(req, res);
     if (!session) return;
+    const rateKey = `wallet-sync:${session.driverId}`;
+    const rate = walletWriteRateLimiter.check(rateKey);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas sincronizações em sequência. Aguarde ${rate.retryAfterSeconds}s.`,
+      });
+    }
+    walletWriteRateLimiter.recordFailure(rateKey);
+
     const ctx = deps.getDriverFinanceContext(session.driverId);
     if (!ctx) return res.status(404).json({ error: "Agente do motorista não encontrado." });
     if (!requireCloudOptIn(ctx.driverId, res)) return;
@@ -311,33 +326,32 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
     }
 
     const nowIso = new Date(getNowMs()).toISOString();
-    let syncedEntries = 0;
-    let syncedSessions = 0;
-    if (parsed.data.goals) {
-      ctx.financeStore.updateGoals(ctx.driverId, parsed.data.goals, nowIso);
-    }
-    if (parsed.data.vehicle) {
-      ctx.financeStore.updateVehicleProfile(ctx.driverId, parsed.data.vehicle, nowIso);
-    }
-    for (const item of parsed.data.entries ?? []) {
-      ctx.financeStore.recordEntry(ctx.driverId, item, nowIso);
-      syncedEntries += 1;
-    }
-    for (const s of parsed.data.sessions ?? []) {
-      try {
-        ctx.financeStore.recordManualWorkSession(ctx.driverId, s);
-        syncedSessions += 1;
-      } catch {
-        // skip invalid or zero-duration session
+    try {
+      if (parsed.data.goals) {
+        ctx.financeStore.updateGoals(ctx.driverId, parsed.data.goals, nowIso);
       }
+      if (parsed.data.vehicle) {
+        ctx.financeStore.updateVehicleProfile(ctx.driverId, parsed.data.vehicle, nowIso);
+      }
+      const syncedEntries = parsed.data.entries?.length
+        ? ctx.financeStore.recordEntriesBatch(ctx.driverId, parsed.data.entries, nowIso).length
+        : 0;
+      const syncedSessions = parsed.data.sessions?.length
+        ? ctx.financeStore.recordManualWorkSessionsBatch(ctx.driverId, parsed.data.sessions)
+        : 0;
+      syncDriverSettlementsIntoWallet(ctx);
+      return res.json({
+        ok: true,
+        syncedEntries,
+        syncedSessions,
+        serverRecordCounts: ctx.financeStore.countPersonalFinanceRecords(ctx.driverId),
+      });
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("WALLET_QUOTA_EXCEEDED")) {
+        return res.status(429).json({ code: "WALLET_QUOTA_EXCEEDED", error: err.message });
+      }
+      throw err;
     }
-    syncDriverSettlementsIntoWallet(ctx);
-    return res.json({
-      ok: true,
-      syncedEntries,
-      syncedSessions,
-      serverRecordCounts: ctx.financeStore.countPersonalFinanceRecords(ctx.driverId),
-    });
   });
 
   // =========================================================================
@@ -564,29 +578,51 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
   router.post("/api/me/wallet/import", (req, res) => {
     const session = deps.requireDriverSession(req, res);
     if (!session) return;
+    const rateKey = `wallet-import:${session.driverId}`;
+    const rate = walletWriteRateLimiter.check(rateKey);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas importações CSV em sequência. Aguarde ${rate.retryAfterSeconds}s.`,
+      });
+    }
+    walletWriteRateLimiter.recordFailure(rateKey);
+
     const ctx = deps.getDriverFinanceContext(session.driverId);
     if (!ctx) return res.status(404).json({ error: "Agente do motorista não encontrado." });
     if (!requireCloudOptIn(ctx.driverId, res)) return;
 
     const parsed = CsvImportBodySchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: "Envie o conteúdo CSV em 'csvText'." });
+      return res.status(400).json({ error: "Envie o conteúdo CSV em 'csvText' (máx. 1,5 MB)." });
     }
 
-    const decoded = parseFinanceCsvImport(parsed.data.csvText);
-    const nowIso = new Date(getNowMs()).toISOString();
-    let importedCount = 0;
-    for (const item of decoded.entries) {
-      ctx.financeStore.recordEntry(ctx.driverId, item, nowIso);
-      importedCount += 1;
-    }
+    try {
+      const decoded = parseFinanceCsvImport(parsed.data.csvText, {
+        maxEntries: DEFAULT_MAX_CSV_IMPORT_ROWS,
+      });
+      const nowIso = new Date(getNowMs()).toISOString();
+      const imported = ctx.financeStore.recordEntriesBatch(ctx.driverId, decoded.entries, nowIso);
 
-    return res.status(200).json({
-      ok: true,
-      detectedFormat: decoded.detectedFormat,
-      importedCount,
-      skippedRows: decoded.skippedRows,
-    });
+      return res.status(200).json({
+        ok: true,
+        detectedFormat: decoded.detectedFormat,
+        importedCount: imported.length,
+        skippedRows: decoded.skippedRows,
+      });
+    } catch (err) {
+      if (err instanceof CsvImportLimitError) {
+        return res.status(413).json({
+          code: err.code,
+          error: err.message,
+          maxEntries: err.maxEntries,
+        });
+      }
+      if (err instanceof Error && err.message.startsWith("WALLET_QUOTA_EXCEEDED")) {
+        return res.status(429).json({ code: "WALLET_QUOTA_EXCEEDED", error: err.message });
+      }
+      throw err;
+    }
   });
 
   router.get("/api/me/wallet/api-keys", (req, res) => {
@@ -650,15 +686,24 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
   router.post("/api/me/wallet/a2a-token", async (req, res) => {
     const session = deps.requireDriverSession(req, res);
     if (!session) return;
+    if (deps.isDriverActiveForA2a && !deps.isDriverActiveForA2a(session.driverId)) {
+      return res.status(403).json({
+        code: "KYC_REQUIRED_FOR_A2A_TOKEN",
+        error:
+          "Sua conta de motorista/prestador precisa estar aprovada e ativa para emitir tokens A2A financeiros.",
+      });
+    }
     const ctx = deps.getDriverFinanceContext(session.driverId);
     if (!ctx) return res.status(404).json({ error: "Agente do motorista não encontrado." });
     if (!requireCloudOptIn(ctx.driverId, res)) return;
 
     const ttlSeconds = Math.max(60, Math.min(3600, Number(req.body?.ttlSeconds) || 900));
+    // RT-P1-1: Bind audience strictly to ctx.driverId (NEVER global openride-closed-network!)
     const token = await deps.peerAuth.issueToken(
       ctx.driverId,
       ["openride:finance:read", "openride:finance:write"],
       ttlSeconds,
+      ctx.driverId,
     );
     res.setHeader("Cache-Control", "no-store");
     return res.json({
@@ -732,19 +777,34 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
   router.post("/api/v1/finance/transactions/batch-sync", (req, res) => {
     const auth = resolveApiKeyAuth(req, res, "openride:finance:write");
     if ("error" in auth) return res.status(auth.status).json({ error: auth.error });
+    const rateKey = `wallet-batch:${auth.ctx.driverId}`;
+    const rate = walletWriteRateLimiter.check(rateKey);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Muitas sincronizações em lote em sequência. Aguarde ${rate.retryAfterSeconds}s.`,
+      });
+    }
+    walletWriteRateLimiter.recordFailure(rateKey);
+
     const parsed = BatchSyncBodySchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: "Lote inválido.", details: parsed.error.issues });
     }
     const nowIso = new Date(getNowMs()).toISOString();
-    const saved = parsed.data.entries.map((item) =>
-      auth.ctx.financeStore.recordEntry(
+    try {
+      const saved = auth.ctx.financeStore.recordEntriesBatch(
         auth.ctx.driverId,
-        { ...item, source: item.source ?? "a2a_agent" },
+        parsed.data.entries.map((item) => ({ ...item, source: item.source ?? "a2a_agent" })),
         nowIso,
-      ),
-    );
-    return res.status(200).json({ ok: true, syncedCount: saved.length, transactions: saved });
+      );
+      return res.status(200).json({ ok: true, syncedCount: saved.length, transactions: saved });
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("WALLET_QUOTA_EXCEEDED")) {
+        return res.status(429).json({ code: "WALLET_QUOTA_EXCEEDED", error: err.message });
+      }
+      throw err;
+    }
   });
 
   router.get("/api/v1/finance/export", (req, res) => {

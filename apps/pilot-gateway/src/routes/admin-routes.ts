@@ -33,6 +33,7 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
     kycVault,
     mapsGovernor,
     mode,
+    multiplexer,
     nowFn,
     onTrace,
     recommendations,
@@ -466,6 +467,35 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
       const cleared = mapsGovernor.clearCaches();
       return res.json({ ok: true, cleared, snapshot: mapsGovernor.getDashboardSnapshot() });
     });
+
+  // RT-P1-6: Audited admin endpoint to release SOS legal_hold after investigation/judicial archiving
+  router.post(
+    "/api/admin/safety-recordings/:recordingId/release-legal-hold",
+    requireReviewerSession,
+    (req, res) => {
+      const recordingId = String(req.params.recordingId ?? "").trim();
+      const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+      if (reason.length < 5 || reason.length > 300) {
+        return res.status(400).json({
+          error: "Informe uma justificativa auditável (reason, 5–300 caracteres) para liberar a retenção legal.",
+        });
+      }
+      const existing = multiplexer.sharedLedger.getSafetyRecording(recordingId);
+      if (!existing) {
+        return res.status(404).json({ error: "Gravação de segurança não encontrada." });
+      }
+      const updated = multiplexer.sharedLedger.releaseLegalHoldOnSafetyRecording(
+        recordingId,
+        nowFn().toISOString(),
+      );
+      return res.json({
+        ok: true,
+        recordingId,
+        legalHold: updated?.legalHold ?? false,
+        reason,
+      });
+    },
+  );
 
   return router;
 }

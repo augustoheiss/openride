@@ -273,26 +273,26 @@ export class SqliteDriverFinanceStore {
     }
   }
 
-  recordEntry(
+  private recordEntryInCurrentTx(
     driverId: string,
     rawInput: CreateFinanceEntryInput,
-    nowIso: string = new Date().toISOString(),
+    nowIso: string,
+    maxEntriesPerDriver = 50_000,
   ): FinanceEntry {
     const input = CreateFinanceEntryInputSchema.parse(rawInput);
     const source: FinanceEntrySource = input.source ?? "manual";
     const sourceRef = input.sourceRef?.trim() || null;
 
-    return this.withImmediateTx(() => {
-      if (sourceRef) {
-        const existing = this.db
+    if (sourceRef) {
+      const existing = this.db
+        .prepare(
+          `SELECT * FROM driver_finance_entries WHERE driver_id = ? AND source_ref = ?`,
+        )
+        .get(driverId, sourceRef) as EntryRow | undefined;
+      if (existing) {
+        this.db
           .prepare(
-            `SELECT * FROM driver_finance_entries WHERE driver_id = ? AND source_ref = ?`,
-          )
-          .get(driverId, sourceRef) as EntryRow | undefined;
-        if (existing) {
-          this.db
-            .prepare(
-              `UPDATE driver_finance_entries
+            `UPDATE driver_finance_entries
                SET entry_type = ?, category = ?, amount_cents = ?, date = ?,
                    occurred_at_iso = COALESCE(?, occurred_at_iso),
                    description = COALESCE(?, description),
@@ -306,69 +306,105 @@ export class SqliteDriverFinanceStore {
                    period_end = ?,
                    updated_at_iso = ?
                WHERE entry_id = ?`,
-            )
-            .run(
-              input.entryType,
-              input.category.trim(),
-              input.amountCents,
-              input.date,
-              input.occurredAtIso ?? null,
-              input.description?.trim() ?? null,
-              input.tripKm ?? null,
-              input.deadheadKm ?? null,
-              input.durationMin ?? null,
-              input.estimatedCostCents ?? null,
-              input.odometerKm ?? null,
-              input.liters ?? null,
-              input.periodStart ?? null,
-              input.periodEnd ?? null,
-              nowIso,
-              existing.entry_id,
-            );
-          const updated = this.db
-            .prepare(`SELECT * FROM driver_finance_entries WHERE entry_id = ?`)
-            .get(existing.entry_id) as unknown as EntryRow;
-          return rowToEntry(updated);
-        }
+          )
+          .run(
+            input.entryType,
+            input.category.trim(),
+            input.amountCents,
+            input.date,
+            input.occurredAtIso ?? null,
+            input.description?.trim() ?? null,
+            input.tripKm ?? null,
+            input.deadheadKm ?? null,
+            input.durationMin ?? null,
+            input.estimatedCostCents ?? null,
+            input.odometerKm ?? null,
+            input.liters ?? null,
+            input.periodStart ?? null,
+            input.periodEnd ?? null,
+            nowIso,
+            existing.entry_id,
+          );
+        const updated = this.db
+          .prepare(`SELECT * FROM driver_finance_entries WHERE entry_id = ?`)
+          .get(existing.entry_id) as unknown as EntryRow;
+        return rowToEntry(updated);
       }
+    }
 
-      const entryId = `fin_${crypto.randomBytes(8).toString("hex")}`;
-      this.db
-        .prepare(
-          `INSERT INTO driver_finance_entries (
+    const cntRow = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM driver_finance_entries WHERE driver_id = ?`)
+      .get(driverId) as { cnt?: number };
+    if (Number(cntRow?.cnt ?? 0) >= maxEntriesPerDriver) {
+      throw new Error(
+        `WALLET_QUOTA_EXCEEDED: limite máximo de ${maxEntriesPerDriver} lançamentos financeiros por conta atingido.`,
+      );
+    }
+
+    const entryId = `fin_${crypto.randomBytes(8).toString("hex")}`;
+    this.db
+      .prepare(
+        `INSERT INTO driver_finance_entries (
             entry_id, driver_id, entry_type, category, amount_cents, date, occurred_at_iso,
             description, trip_km, deadhead_km, duration_min, estimated_cost_cents,
             odometer_km, liters, period_start, period_end, source, source_ref,
             created_at_iso, updated_at_iso
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          entryId,
-          driverId,
-          input.entryType,
-          input.category.trim(),
-          input.amountCents,
-          input.date,
-          input.occurredAtIso ?? null,
-          input.description?.trim() ?? null,
-          input.tripKm ?? null,
-          input.deadheadKm ?? null,
-          input.durationMin ?? null,
-          input.estimatedCostCents ?? null,
-          input.odometerKm ?? null,
-          input.liters ?? null,
-          input.periodStart ?? null,
-          input.periodEnd ?? null,
-          source,
-          sourceRef,
-          nowIso,
-          nowIso,
-        );
+      )
+      .run(
+        entryId,
+        driverId,
+        input.entryType,
+        input.category.trim(),
+        input.amountCents,
+        input.date,
+        input.occurredAtIso ?? null,
+        input.description?.trim() ?? null,
+        input.tripKm ?? null,
+        input.deadheadKm ?? null,
+        input.durationMin ?? null,
+        input.estimatedCostCents ?? null,
+        input.odometerKm ?? null,
+        input.liters ?? null,
+        input.periodStart ?? null,
+        input.periodEnd ?? null,
+        source,
+        sourceRef,
+        nowIso,
+        nowIso,
+      );
 
-      const inserted = this.db
-        .prepare(`SELECT * FROM driver_finance_entries WHERE entry_id = ?`)
-        .get(entryId) as unknown as EntryRow;
-      return rowToEntry(inserted);
+    const inserted = this.db
+      .prepare(`SELECT * FROM driver_finance_entries WHERE entry_id = ?`)
+      .get(entryId) as unknown as EntryRow;
+    return rowToEntry(inserted);
+  }
+
+  recordEntry(
+    driverId: string,
+    rawInput: CreateFinanceEntryInput,
+    nowIso: string = new Date().toISOString(),
+  ): FinanceEntry {
+    return this.withImmediateTx(() => this.recordEntryInCurrentTx(driverId, rawInput, nowIso));
+  }
+
+  /**
+   * RT-P1-7: Atomically inserts/updates a bounded batch of entries inside a SINGLE SQLite transaction,
+   * eliminating per-row BEGIN IMMEDIATE fsync amplification and shared-DB lock starvation.
+   */
+  recordEntriesBatch(
+    driverId: string,
+    rawInputs: ReadonlyArray<CreateFinanceEntryInput>,
+    nowIso: string = new Date().toISOString(),
+    maxEntriesPerDriver = 50_000,
+  ): FinanceEntry[] {
+    if (rawInputs.length === 0) return [];
+    return this.withImmediateTx(() => {
+      const results: FinanceEntry[] = [];
+      for (const item of rawInputs) {
+        results.push(this.recordEntryInCurrentTx(driverId, item, nowIso, maxEntriesPerDriver));
+      }
+      return results;
     });
   }
 
@@ -563,10 +599,26 @@ export class SqliteDriverFinanceStore {
     driverId: string,
     input: { startedAtIso: string; endedAtIso: string; notes?: string },
   ): WorkSessionRecord {
+    return this.withImmediateTx(() => this.recordManualWorkSessionInCurrentTx(driverId, input));
+  }
+
+  private recordManualWorkSessionInCurrentTx(
+    driverId: string,
+    input: { startedAtIso: string; endedAtIso: string; notes?: string },
+    maxSessionsPerDriver = 20_000,
+  ): WorkSessionRecord {
     const startMs = Date.parse(input.startedAtIso);
     const endMs = Date.parse(input.endedAtIso);
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
       throw new Error("Horário de término do turno deve ser posterior ao início.");
+    }
+    const cntRow = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM driver_work_sessions WHERE driver_id = ?`)
+      .get(driverId) as { cnt?: number };
+    if (Number(cntRow?.cnt ?? 0) >= maxSessionsPerDriver) {
+      throw new Error(
+        `WALLET_QUOTA_EXCEEDED: limite máximo de ${maxSessionsPerDriver} turnos de trabalho por conta atingido.`,
+      );
     }
     const durationMin = Math.min(24 * 60, Math.max(1, Math.round((endMs - startMs) / 60_000)));
     const sessionId = `ws_${crypto.randomBytes(8).toString("hex")}`;
@@ -584,6 +636,29 @@ export class SqliteDriverFinanceStore {
       .prepare(`SELECT * FROM driver_work_sessions WHERE session_id = ?`)
       .get(sessionId) as unknown as WorkSessionRow;
     return rowToSession(inserted);
+  }
+
+  recordManualWorkSessionsBatch(
+    driverId: string,
+    sessions: ReadonlyArray<{ startedAtIso: string; endedAtIso: string; notes?: string }>,
+    maxSessionsPerDriver = 20_000,
+  ): number {
+    if (sessions.length === 0) return 0;
+    return this.withImmediateTx(() => {
+      let count = 0;
+      for (const s of sessions) {
+        try {
+          this.recordManualWorkSessionInCurrentTx(driverId, s, maxSessionsPerDriver);
+          count += 1;
+        } catch (err) {
+          if (err instanceof Error && err.message.startsWith("WALLET_QUOTA_EXCEEDED")) {
+            throw err;
+          }
+          // Skip invalid or zero-duration session
+        }
+      }
+      return count;
+    });
   }
 
   listWorkSessions(driverId: string, limit = 500): WorkSessionRecord[] {

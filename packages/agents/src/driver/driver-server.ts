@@ -49,7 +49,7 @@ import {
 import { HandoffCoordinator } from "./handoff-coordinator.js";
 
 export interface AuthenticatedPeerUser extends User {
-  role?: "peer" | "passenger" | "driver" | "gateway_internal";
+  role?: "peer" | "passenger" | "driver" | "driver_finance" | "gateway_internal";
   scopes?: string[];
 }
 
@@ -86,16 +86,56 @@ export class BoundedInMemoryTaskStore implements TaskStore {
     private readonly ttlMs: number = 2 * 3_600_000,
   ) {}
 
+  private static isSensitiveRideTask(task: Task): boolean {
+    const artifacts = Array.isArray(task.artifacts) ? task.artifacts : [];
+    for (const art of artifacts) {
+      const name = (art.name ?? "").toLowerCase();
+      if (name === "openride-booking-receipt" || name === "openride-ride-status") {
+        return true;
+      }
+      const parts = Array.isArray(art.parts) ? art.parts : [];
+      for (const p of parts) {
+        const d = (p as { data?: Record<string, unknown> }).data;
+        if (
+          d &&
+          (d.kind === "openride.booking_receipt" || d.kind === "openride.ride_status_response")
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private static hasFullRideReadScope(user?: AuthenticatedPeerUser): boolean {
+    if (!user?.isAuthenticated || !user.userName) return false;
+    if (user.role === "gateway_internal") return true;
+    const scopes = Array.isArray(user.scopes) ? user.scopes : [];
+    if (user.role === "passenger") {
+      return scopes.includes("openride:passenger:*") || scopes.includes("openride:ride:read");
+    }
+    if (user.role === "peer") {
+      return scopes.includes("openride:handoff");
+    }
+    return false;
+  }
+
   private scopeKey(context: ServerCallContext): string {
     const tenant = context.tenant ?? "";
     const user = context.user as AuthenticatedPeerUser | undefined;
     if (!user?.isAuthenticated || !user.userName) {
       return `${tenant}\0unauthenticated`;
     }
-    const roleBucket =
-      user.role === "gateway_internal" || user.role === "passenger"
+    if (user.role === "gateway_internal") {
+      return `${tenant}\0passenger\0${user.userName}`;
+    }
+    if (user.role === "passenger") {
+      const bucket = BoundedInMemoryTaskStore.hasFullRideReadScope(user)
         ? "passenger"
-        : user.role ?? "authenticated";
+        : "passenger_limited";
+      return `${tenant}\0${bucket}\0${user.userName}`;
+    }
+    const roleBucket = user.role ?? "authenticated";
     return `${tenant}\0${roleBucket}\0${user.userName}`;
   }
 
@@ -178,14 +218,22 @@ export class BoundedInMemoryTaskStore implements TaskStore {
     // Touch for LRU
     bucket.delete(taskId);
     bucket.set(taskId, entry);
+    const user = context.user as AuthenticatedPeerUser | undefined;
+    if (
+      user?.role === "passenger" &&
+      !BoundedInMemoryTaskStore.hasFullRideReadScope(user) &&
+      BoundedInMemoryTaskStore.isSensitiveRideTask(entry.task)
+    ) {
+      return undefined;
+    }
     return structuredClone(entry.task);
   }
 
   async list(params: ListTasksRequest, context: ServerCallContext): Promise<ListTasksResponse> {
     const pageSize = Math.max(1, Math.min(100, params.pageSize ?? 50));
     const user = context.user as AuthenticatedPeerUser | undefined;
-    // SEC-P0-A: Never dump tasks from the shared unauthenticated bucket via ListTasks.
-    if (!user?.isAuthenticated || !user.userName) {
+    // SEC-P0-A / RT-P1-1 / RT-P1-3: Never dump tasks from unauthenticated or finance-only callers.
+    if (!user?.isAuthenticated || !user.userName || user.role === "driver_finance") {
       return {
         tasks: [],
         nextPageToken: "",
@@ -201,6 +249,9 @@ export class BoundedInMemoryTaskStore implements TaskStore {
     const allTasks = bucket ? [...bucket.values()].map((e) => e.task) : [];
 
     let filtered = allTasks;
+    if (user.role === "passenger" && !BoundedInMemoryTaskStore.hasFullRideReadScope(user)) {
+      filtered = filtered.filter((t) => !BoundedInMemoryTaskStore.isSensitiveRideTask(t));
+    }
     if (params.contextId) {
       filtered = filtered.filter((t) => t.contextId === params.contextId);
     }
@@ -443,10 +494,13 @@ export async function createDriverAgentRuntime(
             if (token && !token.startsWith("orp_")) {
               try {
                 const verified = await options.peerAuth.verifyToken(token, policy.driverId);
+                const isFinanceOnly =
+                  verified.scopes.length > 0 &&
+                  verified.scopes.every((s) => s.startsWith("openride:finance:"));
                 return {
                   isAuthenticated: true,
                   userName: verified.agentId,
-                  role: "peer",
+                  role: isFinanceOnly ? "driver_finance" : "peer",
                   scopes: verified.scopes,
                 };
               } catch {

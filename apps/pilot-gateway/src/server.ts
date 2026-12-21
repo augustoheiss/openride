@@ -85,6 +85,11 @@ import {
   ensureApprovedDriverAttestations,
 } from "./a2a-discovery-helpers.js";
 import { OpenRideBoardService, type OpenRideRequestPublic } from "./open-ride-board.js";
+import {
+  createPreParseLargeBodyGuardFactory,
+  enforceA2aJsonRpcRateLimit,
+  isAuthorizedA2aPeerJwt,
+} from "./pre-parse-guards.js";
 import { SlidingWindowRateLimiter } from "./rate-limiter.js";
 import {
   findOpenRidesWithinDriverRadius,
@@ -223,6 +228,8 @@ export interface PilotGatewayOptions {
   maxWarmDriverRuntimes?: number;
   /** Optional Wave 16/18 gradual rollout allowlist (comma-separated roles/wildcards, or array; defaults to OPENRIDE_ENABLED_ROLES env) */
   enabledRoles?: string | ReadonlyArray<string> | null;
+  /** Optional global disk cap (bytes) for the SafetyRecordingVault (default 2 GB) */
+  safetyVaultMaxTotalBytes?: number;
 }
 
 export interface RunningPilotGateway {
@@ -335,7 +342,9 @@ export async function startPilotGateway(
   );
   await agentIdentities.ensureIssuerIdentity(deriveIssuerDidFromBaseUrl(initialIssuerBase));
   const kycVault = new EncryptedKycVault(path.join(dataDir, "kyc-vault"), kycVaultKey);
-  const safetyVault = new SafetyRecordingVault(path.join(dataDir, "safety-vault"), kycVaultKey);
+  const safetyVault = new SafetyRecordingVault(path.join(dataDir, "safety-vault"), kycVaultKey, {
+    maxTotalBytes: options.safetyVaultMaxTotalBytes,
+  });
   const avatarStore = new DriverAvatarStore(path.join(dataDir, "avatars"));
   const rideChat = new RideChatService(path.join(dataDir, "db", "chat.sqlite"));
   const recommendations = new RecommendationService(
@@ -387,6 +396,8 @@ export async function startPilotGateway(
   const openRequestRateLimiter = new SlidingWindowRateLimiter(10, 15 * 60_000);
   const telemetryPingRateLimiter = new SlidingWindowRateLimiter(60, 60_000);
   const a2aProxyRateLimiter = new SlidingWindowRateLimiter(120, 60_000);
+  const peerA2aRateLimiter = new SlidingWindowRateLimiter(240, 60_000);
+  const mediaUploadRateLimiter = new SlidingWindowRateLimiter(6, 60_000);
   const financeApiKeyRateLimiter = new SlidingWindowRateLimiter(20, 15 * 60_000);
   const kycUploadRateLimiter = new SlidingWindowRateLimiter(15, 15 * 60_000);
   const forgotPasswordRateLimiter = new SlidingWindowRateLimiter(5, 15 * 60_000);
@@ -1946,16 +1957,27 @@ export async function startPilotGateway(
     }),
   );
 
-  // SEC-A2: Restrict global JSON body limit to 256kb; allow larger payloads ONLY on explicit upload/import endpoints
+  // SEC-A2 / RT-P1-6 / RT-P1-7: Authenticate, rate-limit & enforce Content-Length BEFORE large JSON body parsers!
+  const createPreParseAuthGuard = createPreParseLargeBodyGuardFactory({
+    auth,
+    nowFn,
+    getClientIp,
+    mediaUploadRateLimiter,
+  });
   const safetyMediaJsonParser = express.json({ limit: "22mb" });
-  app.use("/api/bookings/:driverId/:bookingId/recordings/:recordingId/upload-vault", safetyMediaJsonParser);
-  app.use("/api/bookings/:driverId/:bookingId/recordings/:recordingId/upload-drive", safetyMediaJsonParser);
+  const safetyPreGuard = createPreParseAuthGuard("safety_media", 22 * 1024 * 1024);
+  app.use("/api/bookings/:driverId/:bookingId/recordings/:recordingId/upload-vault", safetyPreGuard, safetyMediaJsonParser);
+  app.use("/api/bookings/:driverId/:bookingId/recordings/:recordingId/upload-drive", safetyPreGuard, safetyMediaJsonParser);
   const largeJsonParser = express.json({ limit: "8mb" });
-  app.use("/api/me/verification/documents", largeJsonParser);
-  app.use("/api/me/avatar", largeJsonParser);
-  app.use("/api/me/wallet/import", largeJsonParser);
-  app.use("/api/me/wallet/cloud-sync", largeJsonParser);
-  app.use("/api/v1/finance/transactions/batch-sync", largeJsonParser);
+  const driverUploadPreGuard = createPreParseAuthGuard("driver_upload", 8 * 1024 * 1024);
+  app.use("/api/me/verification/documents", driverUploadPreGuard, largeJsonParser);
+  app.use("/api/me/avatar", driverUploadPreGuard, largeJsonParser);
+  const walletJsonParser = express.json({ limit: "2mb" });
+  const walletDriverPreGuard = createPreParseAuthGuard("wallet_driver", 2 * 1024 * 1024);
+  const walletApiKeyPreGuard = createPreParseAuthGuard("wallet_apikey", 2 * 1024 * 1024);
+  app.use("/api/me/wallet/import", walletDriverPreGuard, walletJsonParser);
+  app.use("/api/me/wallet/cloud-sync", walletDriverPreGuard, walletJsonParser);
+  app.use("/api/v1/finance/transactions/batch-sync", walletApiKeyPreGuard, walletJsonParser);
   app.use(express.json({ limit: "256kb" }));
   const publicDir = path.resolve(import.meta.dirname, "../public");
   // Prevent serving raw *.html pages under /assets (ensures /admin/verificacao X-Robots-Tag cannot be bypassed)
@@ -2321,30 +2343,37 @@ export async function startPilotGateway(
 
     const bearer = extractBearerToken(req.headers.authorization);
     let hasPeerJwt = false;
+    let verifiedPeerSubject: string | null = null;
     let verifiedPaxToken: ReturnType<typeof auth.verifyPassengerA2aToken> = null;
     if (bearer) {
       if (bearer.startsWith("orp_")) {
         verifiedPaxToken = auth.verifyPassengerA2aToken(bearer, nowFn().getTime());
       } else {
         try {
-          await peerAuth.verifyToken(bearer, driverId);
-          hasPeerJwt = true;
+          const verifiedPeer = await peerAuth.verifyToken(bearer, driverId);
+          if (isAuthorizedA2aPeerJwt(verifiedPeer, driverId)) {
+            hasPeerJwt = true;
+            verifiedPeerSubject = verifiedPeer.agentId;
+          }
         } catch {
           hasPeerJwt = false;
         }
       }
     }
 
-    if (!hasInternalGatewayAuth && !hasPeerJwt) {
-      const a2aRateKey = `a2a:${getClientIp(req)}`;
-      const a2aRate = a2aProxyRateLimiter.check(a2aRateKey);
-      if (!a2aRate.allowed) {
-        res.setHeader("Retry-After", String(a2aRate.retryAfterSeconds));
-        return res.status(429).json({
-          error: `Muitas requisições A2A em sequência. Aguarde ${a2aRate.retryAfterSeconds}s.`,
-        });
-      }
-      a2aProxyRateLimiter.recordFailure(a2aRateKey);
+    if (
+      !enforceA2aJsonRpcRateLimit({
+        req,
+        res,
+        hasInternalGatewayAuth,
+        hasPeerJwt,
+        verifiedPeerSubject,
+        peerA2aRateLimiter,
+        a2aProxyRateLimiter,
+        getClientIp,
+      })
+    ) {
+      return;
     }
 
     await enforceAllApprovedCnhValidity();
@@ -2733,6 +2762,7 @@ export async function startPilotGateway(
       },
       isCloudSyncEnabled: (driverId) => auth.getFinanceCloudSyncEnabled(driverId),
       setCloudSyncEnabled: (driverId, enabled) => auth.setFinanceCloudSyncEnabled(driverId, enabled),
+      isDriverActiveForA2a: (driverId) => !requireKyc || drivers.has(driverId),
       peerAuth,
       apiKeyRateLimiter: financeApiKeyRateLimiter,
       getClientIp,
