@@ -13,7 +13,13 @@ import {
   type KycDocumentMetadata,
   type KycVerificationMethod,
 } from "@openride/protocol";
-import type { DriverPixAccountConfig, DriverPixApiConfig, PixApiProviderKind } from "@openride/mcp-driver-tools";
+import type {
+  ByokCardGatewayProvider,
+  DriverByokCardGatewayConfig,
+  DriverPixAccountConfig,
+  DriverPixApiConfig,
+  PixApiProviderKind,
+} from "@openride/mcp-driver-tools";
 import { maskEmailAddress } from "./email-alerts.js";
 import {
   buildTotpOtpAuthUri,
@@ -716,6 +722,16 @@ export class DriverAuthService {
         provider TEXT NOT NULL DEFAULT 'bcb_simulator',
         api_base_url TEXT,
         api_token TEXT,
+        updated_at_iso TEXT NOT NULL,
+        FOREIGN KEY (driver_id) REFERENCES driver_accounts(driver_id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS driver_payment_gateways (
+        driver_id TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        secret_key_enc TEXT,
+        webhook_secret_enc TEXT,
+        enabled INTEGER NOT NULL DEFAULT 0,
         updated_at_iso TEXT NOT NULL,
         FOREIGN KEY (driver_id) REFERENCES driver_accounts(driver_id) ON DELETE CASCADE
       );
@@ -1875,6 +1891,127 @@ export class DriverAuthService {
         input.provider,
         input.apiBaseUrl?.trim() || null,
         storedToken,
+        now,
+      );
+  }
+
+  getDriverByokGatewayConfig(driverId: string): DriverByokCardGatewayConfig | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT provider, secret_key_enc, webhook_secret_enc, enabled
+         FROM driver_payment_gateways WHERE driver_id = ?`,
+      )
+      .get(driverId) as
+      | {
+          provider: ByokCardGatewayProvider;
+          secret_key_enc: string | null;
+          webhook_secret_enc: string | null;
+          enabled: number;
+        }
+      | undefined;
+    if (!row) return undefined;
+    return {
+      provider: row.provider,
+      secretKey: this.decodeFieldSecret(
+        row.secret_key_enc,
+        `driver_payment_gateways:secret_key:${driverId}`,
+      ),
+      webhookSecret: this.decodeFieldSecret(
+        row.webhook_secret_enc,
+        `driver_payment_gateways:webhook_secret:${driverId}`,
+      ),
+      enabled: row.enabled === 1,
+    };
+  }
+
+  getDriverByokGatewaySummary(driverId: string): {
+    enabled: boolean;
+    provider?: ByokCardGatewayProvider;
+    hasSecretKey: boolean;
+    hasWebhookSecret: boolean;
+    ready: boolean;
+    updatedAtIso?: string;
+  } {
+    const row = this.db
+      .prepare(
+        `SELECT provider, secret_key_enc, webhook_secret_enc, enabled, updated_at_iso
+         FROM driver_payment_gateways WHERE driver_id = ?`,
+      )
+      .get(driverId) as
+      | {
+          provider: ByokCardGatewayProvider;
+          secret_key_enc: string | null;
+          webhook_secret_enc: string | null;
+          enabled: number;
+          updated_at_iso: string;
+        }
+      | undefined;
+    if (!row) {
+      return { enabled: false, hasSecretKey: false, hasWebhookSecret: false, ready: false };
+    }
+    const hasSecretKey = Boolean(row.secret_key_enc);
+    const hasWebhookSecret = Boolean(row.webhook_secret_enc);
+    const enabled = row.enabled === 1;
+    const ready =
+      enabled &&
+      (row.provider === "byok_simulator"
+        ? hasWebhookSecret
+        : hasSecretKey && hasWebhookSecret);
+    return {
+      enabled,
+      provider: row.provider,
+      hasSecretKey,
+      hasWebhookSecret,
+      ready,
+      updatedAtIso: row.updated_at_iso,
+    };
+  }
+
+  updateDriverByokGatewayConfig(
+    driverId: string,
+    input: {
+      provider: ByokCardGatewayProvider;
+      enabled: boolean;
+      secretKey?: string;
+      webhookSecret?: string;
+      clearSecrets?: boolean;
+    },
+  ): void {
+    const now = new Date().toISOString();
+    if (input.clearSecrets) {
+      this.db.prepare(`DELETE FROM driver_payment_gateways WHERE driver_id = ?`).run(driverId);
+      return;
+    }
+    const storedSecret = input.secretKey?.trim()
+      ? this.encodeFieldSecret(
+          input.secretKey.trim(),
+          `driver_payment_gateways:secret_key:${driverId}`,
+        )
+      : null;
+    const storedWebhook = input.webhookSecret?.trim()
+      ? this.encodeFieldSecret(
+          input.webhookSecret.trim(),
+          `driver_payment_gateways:webhook_secret:${driverId}`,
+        )
+      : null;
+    this.db
+      .prepare(
+        `INSERT INTO driver_payment_gateways (
+           driver_id, provider, secret_key_enc, webhook_secret_enc, enabled, updated_at_iso
+         ) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(driver_id) DO UPDATE SET
+           provider = excluded.provider,
+           enabled = excluded.enabled,
+           secret_key_enc = CASE WHEN excluded.secret_key_enc IS NOT NULL AND excluded.secret_key_enc != '' THEN excluded.secret_key_enc ELSE driver_payment_gateways.secret_key_enc END,
+           webhook_secret_enc = CASE WHEN excluded.webhook_secret_enc IS NOT NULL AND excluded.webhook_secret_enc != '' THEN excluded.webhook_secret_enc ELSE driver_payment_gateways.webhook_secret_enc END,
+           updated_at_iso = excluded.updated_at_iso`,
+      )
+      .run(
+        driverId,
+        input.provider,
+        storedSecret,
+        storedWebhook,
+        input.enabled ? 1 : 0,
         now,
       );
   }

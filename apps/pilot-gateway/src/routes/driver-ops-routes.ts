@@ -57,6 +57,7 @@ import {
   verifyBookingPinHash,
 } from "../passenger-reputation.js";
 import { summarizeBookingRecordingStatus } from "./safety-recording-routes.js";
+import { captureByokPreAuthOnBoarding } from "./payment-byok-routes.js";
 import { type GatewayRouteContext } from "./gateway-context.js";
 
 export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router {
@@ -231,6 +232,13 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           ...auth.getDriverDirectPaymentSummary(session.driverId),
           acceptedPaymentMethods: resolveDriverAcceptedPaymentMethods(policy),
         },
+        byokGateway: (() => {
+          const sum = auth.getDriverByokGatewaySummary(session.driverId);
+          return {
+            ...sum,
+            webhookUrl: `${pubBase}/api/webhooks/payment/${encodeURIComponent(session.driverId)}/${encodeURIComponent(sum.provider || "stripe")}`,
+          };
+        })(),
         pixApiProvider: pixApi?.provider ?? "bcb_simulator",
         hasExternalPixApiConfigured: Boolean(
           pixApi && pixApi.provider !== "bcb_simulator" && pixApi.apiBaseUrl && pixApi.apiToken,
@@ -649,6 +657,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         legalOperatorName,
         account: auth.getAccountPrivacyRecord(session.driverId) ?? null,
         directPaymentSummary: auth.getDriverDirectPaymentSummary(session.driverId),
+        byokGatewaySummary: auth.getDriverByokGatewaySummary(session.driverId),
         agentIdentityPublic: pubAgentIdentity
           ? {
               agentDid: pubAgentIdentity.agentDid,
@@ -1549,6 +1558,8 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
             "Inicie a corrida (status Em Andamento com embarque confirmado) antes de marcá-la como concluída.",
         });
       }
+      // Idempotent safety capture: if a BYOK pre-auth hold wasn't captured yet on PIN start, capture now
+      await captureByokPreAuthOnBoarding(ctx, { driverId: session.driverId, bookingId });
       const completed = srv.ledger.markBookingCompleted(
         session.driverId,
         bookingId,
@@ -1942,6 +1953,8 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       }
       if (nextStatus === "IN_PROGRESS") {
         srv.ledger.markBookingStarted?.(session.driverId, bookingId, nowIso);
+        // Wave 29B: automatically capture BYOK card/Google Pay pre-authorization upon verified boarding!
+        await captureByokPreAuthOnBoarding(ctx, { driverId: session.driverId, bookingId });
       }
 
       pushBookingTrackingUpdate(session.driverId, bookingId);

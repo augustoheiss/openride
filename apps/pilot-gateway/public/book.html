@@ -899,6 +899,15 @@
 
         <div id="passengerSafetyRecorderWrap" class="hidden" style="margin-top:16px;padding:14px;border:1px solid var(--border);border-radius:12px;background:var(--bg-subtle);"></div>
 
+        <div id="byokPreauthBox" class="hidden" style="margin-top:16px;padding:14px;border:1px solid var(--border-accent,var(--border));border-radius:12px;background:var(--bg-subtle);">
+          <strong style="font-size:0.92rem;">🔒 Pré-Autorização no Cartão / Google Pay / Apple Pay (Conta do Motorista)</strong>
+          <div id="byokPreauthStatusText" class="muted" style="font-size:0.82rem;margin-top:4px;"></div>
+          <div class="notice-box" style="margin:8px 0;font-size:0.8rem;">
+            🛡️ <strong>Proteção Hold → Capture:</strong> o valor fica apenas <strong>reservado no limite</strong> direto na conta do motorista (taxa <code>R$ 0,00</code> do OpenRide). Se houver cancelamento antes do embarque, a pré-autorização é liberada automaticamente; a cobrança só é efetivada quando você informar o <strong>PIN de 4 dígitos</strong> no embarque.
+          </div>
+          <a id="byokPreauthCheckoutBtn" class="btn green hidden" href="#" target="_blank" rel="noopener noreferrer" style="display:inline-block;width:auto;">Reservar Limite (Google Pay / Apple Pay / Cartão) ↗</a>
+        </div>
+
         <div id="driverPaymentLinkBox" class="hidden" style="margin-top:16px;padding:14px;border:1px solid var(--border-accent,var(--border));border-radius:12px;background:var(--bg-subtle);">
           <strong style="font-size:0.92rem;">💳 Pagar por Cartão / Google Pay / Apple Pay (Link Oficial do Motorista)</strong>
           <div id="driverPaymentLinkMeta" class="muted" style="font-size:0.82rem;margin-top:4px;"></div>

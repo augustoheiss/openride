@@ -75,6 +75,8 @@ interface SettlementRow {
   cancel_token_hash: string | null;
   payment_confirmed_by_driver_at_iso: string | null;
   payment_confirmed_note: string | null;
+  external_payment_id: string | null;
+  external_payment_provider: string | null;
   booked_at_iso: string;
   updated_at_iso: string;
 }
@@ -108,6 +110,8 @@ function rowToSettlement(row: SettlementRow): BookingSettlementRecord {
     cancelTokenHash: row.cancel_token_hash ?? undefined,
     paymentConfirmedByDriverAtIso: row.payment_confirmed_by_driver_at_iso ?? undefined,
     paymentConfirmedNote: row.payment_confirmed_note ?? undefined,
+    externalPaymentId: row.external_payment_id ?? undefined,
+    externalPaymentProvider: row.external_payment_provider ?? undefined,
     bookedAtIso: row.booked_at_iso,
     updatedAtIso: row.updated_at_iso,
   };
@@ -1554,6 +1558,188 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
     });
   }
 
+  recordByokPreAuthCreated(input: {
+    driverId: string;
+    bookingId: string;
+    externalPaymentId: string;
+    provider: string;
+    initialStatus?: "preauth_pending" | "preauth_held";
+    nowIso?: string;
+  }): BookingSettlementRecord | null {
+    const now = normalizeIso(input.nowIso ?? new Date().toISOString());
+    const st: PaymentSettlementStatus = input.initialStatus ?? "preauth_pending";
+    return this.withImmediateTx(() => {
+      const existing = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+        .get(input.driverId, input.bookingId) as SettlementRow | undefined;
+      if (!existing || existing.ride_status !== "CONFIRMED") return null;
+      if (existing.payment_status === "captured" || existing.payment_status === "voided") {
+        return rowToSettlement(existing);
+      }
+      this.db
+        .prepare(
+          `UPDATE booking_settlements
+           SET payment_status = ?,
+               external_payment_id = ?,
+               external_payment_provider = ?,
+               updated_at_iso = ?
+           WHERE driver_id = ? AND booking_id = ?`,
+        )
+        .run(st, input.externalPaymentId, input.provider, now, input.driverId, input.bookingId);
+      const updated = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+        .get(input.driverId, input.bookingId) as unknown as SettlementRow;
+      return rowToSettlement(updated);
+    });
+  }
+
+  recordByokPreAuthHeld(input: {
+    driverId: string;
+    bookingId: string;
+    externalPaymentId: string;
+    provider: string;
+    nowIso?: string;
+  }): BookingSettlementRecord | null {
+    const now = normalizeIso(input.nowIso ?? new Date().toISOString());
+    return this.withImmediateTx(() => {
+      const existing = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+        .get(input.driverId, input.bookingId) as SettlementRow | undefined;
+      if (!existing || existing.ride_status !== "CONFIRMED") return null;
+      if (
+        existing.payment_status === "captured" ||
+        existing.payment_status === "voided" ||
+        existing.payment_status === "refunded"
+      ) {
+        return null;
+      }
+      if (existing.payment_status === "preauth_held") {
+        return existing.external_payment_id === input.externalPaymentId
+          ? rowToSettlement(existing)
+          : null;
+      }
+      // Prevent replaying the same externalPaymentId on a different booking
+      const conflict = this.db
+        .prepare(
+          `SELECT booking_id FROM booking_settlements
+           WHERE external_payment_id = ? AND booking_id != ?`,
+        )
+        .get(input.externalPaymentId, input.bookingId) as { booking_id: string } | undefined;
+      if (conflict) return null;
+
+      this.db
+        .prepare(
+          `UPDATE booking_settlements
+           SET payment_status = 'preauth_held',
+               external_payment_id = ?,
+               external_payment_provider = ?,
+               updated_at_iso = ?
+           WHERE driver_id = ? AND booking_id = ?`,
+        )
+        .run(input.externalPaymentId, input.provider, now, input.driverId, input.bookingId);
+      const updated = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+        .get(input.driverId, input.bookingId) as unknown as SettlementRow;
+      return rowToSettlement(updated);
+    });
+  }
+
+  claimByokPreAuthForCapture(
+    driverId: string,
+    bookingId: string,
+    nowIso: string = new Date().toISOString(),
+  ):
+    | {
+        ok: true;
+        externalPaymentId: string;
+        provider: string;
+        grossFareCents: number;
+        settlement: BookingSettlementRecord;
+      }
+    | { ok: false; reason: string } {
+    const now = normalizeIso(nowIso);
+    return this.withImmediateTx(() => {
+      const existing = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+        .get(driverId, bookingId) as SettlementRow | undefined;
+      if (!existing) return { ok: false, reason: "Reserva não encontrada." };
+      if (existing.ride_status === "CANCELLED") {
+        return { ok: false, reason: "Captura bloqueada: reserva já foi cancelada." };
+      }
+      if (existing.payment_status !== "preauth_held" || !existing.external_payment_id) {
+        return {
+          ok: false,
+          reason: `Captura não aplicável para status atual '${existing.payment_status}'.`,
+        };
+      }
+      this.db
+        .prepare(`UPDATE booking_settlements SET updated_at_iso = ? WHERE booking_id = ?`)
+        .run(now, bookingId);
+      return {
+        ok: true,
+        externalPaymentId: existing.external_payment_id,
+        provider: existing.external_payment_provider ?? "stripe",
+        grossFareCents: existing.gross_fare_cents,
+        settlement: rowToSettlement(existing),
+      };
+    });
+  }
+
+  completeByokPreAuthTransition(input: {
+    driverId: string;
+    bookingId: string;
+    status: "captured" | "voided";
+    retainedCents?: number;
+    refundedCents?: number;
+    note?: string;
+    nowIso?: string;
+  }): BookingSettlementRecord | null {
+    const now = normalizeIso(input.nowIso ?? new Date().toISOString());
+    return this.withImmediateTx(() => {
+      const existing = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+        .get(input.driverId, input.bookingId) as SettlementRow | undefined;
+      if (!existing) return null;
+      // Single-terminal invariant: never flip captured -> voided or voided -> captured!
+      if (
+        (existing.payment_status === "captured" && input.status === "voided") ||
+        (existing.payment_status === "voided" && input.status === "captured")
+      ) {
+        return null;
+      }
+      const nextRefunded =
+        input.refundedCents !== undefined
+          ? input.refundedCents
+          : input.status === "voided"
+            ? existing.gross_fare_cents
+            : existing.refunded_cents;
+      this.db
+        .prepare(
+          `UPDATE booking_settlements
+           SET payment_status = ?,
+               refunded_cents = ?,
+               refund_note = COALESCE(?, refund_note),
+               payment_confirmed_by_driver_at_iso = CASE WHEN ? = 'captured' THEN COALESCE(payment_confirmed_by_driver_at_iso, ?) ELSE payment_confirmed_by_driver_at_iso END,
+               updated_at_iso = ?
+           WHERE driver_id = ? AND booking_id = ?`,
+        )
+        .run(
+          input.status,
+          nextRefunded,
+          input.note ?? null,
+          input.status,
+          now,
+          now,
+          input.driverId,
+          input.bookingId,
+        );
+      const updated = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+        .get(input.driverId, input.bookingId) as unknown as SettlementRow;
+      return rowToSettlement(updated);
+    });
+  }
+
   upsertBookingTracking(input: {
     bookingId: string;
     driverId: string;
@@ -1912,6 +2098,11 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
       const wasPaidViaPixApi =
         settlement.payment_status === "paid_pix_api" && Boolean(settlement.e2eid);
       const needsPixApiRefund = wasPaidViaPixApi && evaluation.refundCents > 0;
+      const wasByokPreAuthHeld =
+        settlement.payment_status === "preauth_held" && Boolean(settlement.external_payment_id);
+      const wasByokPreAuthPending =
+        settlement.payment_status === "preauth_pending" && Boolean(settlement.external_payment_id);
+      const needsByokPreAuthRelease = wasByokPreAuthHeld || wasByokPreAuthPending;
       // SEC-A4: Official BCB Pix v2 refund id MUST match ^[a-zA-Z0-9]{1,35}$ (no underscores!)
       const refundId = needsPixApiRefund
         ? `RF${crypto.createHash("sha256").update(input.bookingId).digest("hex").slice(0, 20).toUpperCase()}`
@@ -1919,6 +2110,17 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
       const nextPaymentStatus: PaymentSettlementStatus = needsPixApiRefund
         ? "refunding"
         : settlement.payment_status;
+
+      const effectiveRefundCents = needsPixApiRefund
+        ? evaluation.refundCents
+        : wasByokPreAuthHeld
+          ? evaluation.refundCents
+          : 0;
+      const effectiveRetainedCents = needsPixApiRefund
+        ? evaluation.retainedCents
+        : wasByokPreAuthHeld
+          ? evaluation.retainedCents
+          : 0;
 
       this.db
         .prepare(
@@ -1937,7 +2139,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         .run(
           nextPaymentStatus,
           refundId,
-          needsPixApiRefund ? evaluation.refundCents : 0,
+          effectiveRefundCents,
           evaluation.explanation,
           input.actor,
           input.reason,
@@ -1961,14 +2163,18 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
       return {
         ok: true,
         needsPixApiRefund,
+        needsByokPreAuthRelease,
+        externalPaymentId: updated.external_payment_id ?? undefined,
+        externalPaymentProvider: updated.external_payment_provider ?? undefined,
         endToEndId: updated.e2eid ?? undefined,
         refundId: refundId ?? undefined,
-        refundCents: needsPixApiRefund ? evaluation.refundCents : 0,
-        retainedCents: needsPixApiRefund ? evaluation.retainedCents : 0,
+        refundCents: effectiveRefundCents,
+        retainedCents: effectiveRetainedCents,
         refundPercent: evaluation.refundPercent,
-        explanation: needsPixApiRefund
-          ? evaluation.explanation
-          : `Corrida cancelada (${input.actor === "driver" ? "motorista" : "passageiro"}). Nenhum valor antecipado foi cobrado — horário liberado na agenda.`,
+        explanation:
+          needsPixApiRefund || needsByokPreAuthRelease
+            ? evaluation.explanation
+            : `Corrida cancelada (${input.actor === "driver" ? "motorista" : "passageiro"}). Nenhum valor antecipado foi cobrado — horário liberado na agenda.`,
         settlement: rowToSettlement(updated),
       };
     });

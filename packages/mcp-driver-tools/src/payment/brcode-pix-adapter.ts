@@ -68,6 +68,19 @@ export class BrCodePixPaymentAdapter implements PaymentPort {
       }
     };
 
+    if (input.method === "card_preauth_byok") {
+      return {
+        method: "card_preauth_byok",
+        referenceCode: txid,
+        status: "preauth_pending",
+        grossFareCents: input.grossFareCents,
+        driverNetCents: input.grossFareCents,
+        platformFeeCents: 0,
+        referralCreditCents: input.referralCreditCents,
+        pixPayload: buildOptionalPixPayload(),
+      };
+    }
+
     if (input.method === "tap_to_pay_on_pickup") {
       return {
         method: "tap_to_pay_on_pickup",

@@ -50,6 +50,7 @@ import {
   hashTrackingShareToken,
 } from "../passenger-reputation.js";
 import { type GatewayRouteContext } from "./gateway-context.js";
+import { MAX_BYOK_PREAUTH_ADVANCE_MS, createByokPreAuthForBooking } from "./payment-byok-routes.js";
 
 export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Router {
   const router = express.Router();
@@ -868,6 +869,23 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
             error: "Este motorista não possui link oficial de pagamento ativo no momento.",
           });
         }
+        if (targetSrv && chosenPaymentMethod === "card_preauth_byok") {
+          const byokSummary = auth.getDriverByokGatewaySummary(targetSrv.driverId);
+          if (!byokSummary.ready) {
+            return res.status(422).json({
+              code: "PAYMENT_METHOD_NOT_ACCEPTED",
+              error: "Este motorista não possui gateway próprio de pré-autorização (BYOK) ativo.",
+            });
+          }
+          const schedMs = Date.parse(offer.scheduledAtIso);
+          if (Number.isFinite(schedMs) && schedMs - nowFn().getTime() > MAX_BYOK_PREAUTH_ADVANCE_MS) {
+            return res.status(422).json({
+              code: "PREAUTH_WINDOW_TOO_FAR",
+              error:
+                "A pré-autorização no cartão/Google Pay só está disponível para corridas em até 5 dias (limite de validade das bandeiras). Para datas mais distantes, escolha pagar no embarque (aproximação ou Pix).",
+            });
+          }
+        }
         const rawPassengerContact =
           typeof req.body?.passengerContact === "string"
             ? req.body.passengerContact.trim().slice(0, 40)
@@ -1029,6 +1047,23 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
                 viaHandoffFromDriverId: r.viaHandoffFromDriverId,
               });
               rememberCancelToken(cmd.idempotencyKey, passengerCancelToken);
+
+              if (r.paymentSettlement.method === "card_preauth_byok") {
+                const preauth = await createByokPreAuthForBooking(ctx, {
+                  driverId: r.providerDriverId,
+                  driverDisplayName: r.providerDisplayName,
+                  bookingId: r.bookingId,
+                  fareCents: r.fareCents,
+                  idempotencyKey: cmd.idempotencyKey,
+                  req,
+                });
+                if (preauth.ok) {
+                  r.paymentSettlement.preauthCheckoutUrl = preauth.checkoutUrl;
+                  r.paymentSettlement.preauthProvider = preauth.provider;
+                  r.paymentSettlement.externalPaymentId = preauth.externalPaymentId;
+                  r.paymentSettlement.status = preauth.status;
+                }
+              }
 
               // SEC-P0-3: Do NOT store/expose driver home baseLocation while booking is only CONFIRMED!
               targetSrv.ledger.upsertBookingTracking({

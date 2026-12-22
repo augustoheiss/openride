@@ -704,6 +704,44 @@ export async function savePixKey() {
   });
 }
 
+export async function saveByokGateway(clearSecrets = false) {
+  return runLockedAction("saveByokGateway", null, async () => {
+    const provider = document.getElementById("byokProviderSelect")?.value || "stripe";
+    const enabled = !clearSecrets && Boolean(document.getElementById("byokEnabledCheck")?.checked);
+    const secretKey = clearSecrets ? "" : (document.getElementById("byokSecretKeyInput")?.value.trim() || "");
+    const webhookSecret = clearSecrets ? "" : (document.getElementById("byokWebhookSecretInput")?.value.trim() || "");
+    const body = { provider, enabled, clearSecrets };
+    if (secretKey) body.secretKey = secretKey;
+    if (webhookSecret) body.webhookSecret = webhookSecret;
+
+    const res = await fetch("/api/me/payment-gateway", {
+      method: "PUT",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    const msg = document.getElementById("byokGatewayMsg");
+    if (res.ok) {
+      const skEl = document.getElementById("byokSecretKeyInput");
+      const whEl = document.getElementById("byokWebhookSecretInput");
+      if (skEl) skEl.value = "";
+      if (whEl) whEl.value = "";
+      if (msg) {
+        msg.innerHTML = clearSecrets
+          ? `<span class="ok">Credenciais BYOK removidas com segurança.</span>`
+          : data.byokGateway?.ready
+            ? `<span class="ok">Gateway BYOK (${escapeHtml(data.byokGateway.provider)}) ativo com pré-autorização!</span>`
+            : `<span class="ok">Configuração salva. Preencha chave secreta + segredo do webhook e marque Ativar para habilitar nas corridas.</span>`;
+      }
+      if (window.openrideToast) window.openrideToast("Gateway BYOK atualizado!", "success");
+      await loadDashboard();
+    } else if (msg) {
+      msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Erro ao salvar gateway BYOK.")}</span>`;
+    }
+  });
+}
+
 export async function savePolicy() {
   return runLockedAction("savePolicy", null, async () => {
     const payload = {

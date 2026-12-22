@@ -1079,6 +1079,41 @@
           </details>
           <button type="button" class="green" data-action="savePixKey">Salvar Formas de Pagamento</button>
           <div id="pixMsg" class="muted" style="margin-top:8px;"></div>
+
+          <details class="dev-box" style="margin-top:14px;">
+            <summary>🔒 Avançado (opcional): Cartão / Google Pay / Apple Pay Online com Pré-Autorização (Stripe ou Mercado Pago próprio)</summary>
+            <div class="notice-box" style="margin-top:10px;font-size:0.8rem;">
+              <strong>Como funciona (0% taxa plataforma · zero custódia):</strong> conecte <strong>sua própria conta</strong> Stripe ou Mercado Pago. O cliente reserva o limite no cartão/Google Pay antes da viagem; se houver cancelamento pré-embarque, o limite é liberado automaticamente; ao validar o PIN no embarque, o valor é capturado direto na sua conta.
+            </div>
+            <div id="byokGatewayStatus" class="muted" style="font-size:0.82rem;margin-top:8px;">Status: desativado</div>
+            <div class="grid-2" style="margin-top:10px;">
+              <div>
+                <label for="byokProviderSelect">Gateway próprio do motorista</label>
+                <select id="byokProviderSelect">
+                  <option value="stripe">Stripe (Google Pay + Apple Pay + Cartão · Hold/Capture)</option>
+                  <option value="mercadopago">Mercado Pago (Google Pay + Cartão · Conta própria)</option>
+                </select>
+              </div>
+              <div style="display:flex;align-items:flex-end;">
+                <label class="check-row" style="margin-bottom:8px;">
+                  <input id="byokEnabledCheck" type="checkbox" />
+                  <span>Ativar pré-autorização online nas minhas corridas</span>
+                </label>
+              </div>
+            </div>
+            <label for="byokSecretKeyInput">Chave secreta / Access Token da SUA conta (cifrada com AES-256-GCM · nunca pública)</label>
+            <input id="byokSecretKeyInput" type="password" autocomplete="new-password" placeholder="Stripe: sk_live_... / Mercado Pago: APP_USR-... (deixe vazio para manter)" />
+            <label for="byokWebhookSecretInput">Segredo do Webhook individual (para confirmar pré-autorização em tempo real)</label>
+            <input id="byokWebhookSecretInput" type="password" autocomplete="new-password" placeholder="Stripe: whsec_... / Mercado Pago: segredo de assinatura (deixe vazio para manter)" />
+            <div class="muted" style="font-size:0.78rem;margin-top:6px;">
+              URL do seu webhook individual (cole no painel da Stripe ou Mercado Pago): <code id="byokWebhookUrlCode">-</code>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+              <button type="button" class="green small" style="width:auto;margin:0;" data-action="saveByokGateway">Salvar Gateway BYOK</button>
+              <button type="button" class="danger small" style="width:auto;margin:0;" data-action="clearByokGateway">Remover Credenciais BYOK</button>
+            </div>
+            <div id="byokGatewayMsg" class="muted" style="margin-top:8px;"></div>
+          </details>
         </section>
 
         <section class="card hidden" id="avatarPrivacyCard">
