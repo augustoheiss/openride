@@ -96,6 +96,7 @@ export interface BookingTrackingSnapshot {
   liveStatus: string;
   paymentMethod: string;
   paymentStatus: string;
+  paymentConfirmedByDriverAtIso?: string;
   fareCents: number;
   scheduledAtIso?: string;
   estimatedEndAtIso?: string;

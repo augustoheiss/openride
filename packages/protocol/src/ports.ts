@@ -112,6 +112,8 @@ export interface BookingSettlementRecord {
   referralCreditCents?: number;
   viaHandoffFromDriverId?: string;
   cancelTokenHash?: string;
+  paymentConfirmedByDriverAtIso?: string;
+  paymentConfirmedNote?: string;
   bookedAtIso: string;
   updatedAtIso: string;
 }
@@ -260,6 +262,10 @@ export type MarkCompletedResult =
   | { ok: true; settlement: BookingSettlementRecord }
   | { ok: false; code: "BOOKING_NOT_FOUND" | "ALREADY_CANCELLED" | "ALREADY_COMPLETED"; reason: string };
 
+export type MarkPaymentReceivedResult =
+  | { ok: true; settlement: BookingSettlementRecord }
+  | { ok: false; code: "BOOKING_NOT_FOUND" | "ALREADY_CANCELLED"; reason: string };
+
 export interface ScheduleLedgerPort {
   isAvailable(driverId: string, startAtIso: string, endAtIso: string, nowIso?: string): boolean;
   listActiveSlots(driverId: string, nowIso?: string): ScheduledSlot[];
@@ -309,6 +315,12 @@ export interface ScheduleLedgerPort {
     bookingId: string,
     completedAtIso?: string,
   ): MarkCompletedResult;
+  markPaymentReceivedByDriver?(
+    driverId: string,
+    bookingId: string,
+    confirmedAtIso?: string,
+    note?: string,
+  ): MarkPaymentReceivedResult;
   upsertBookingTracking(input: {
     bookingId: string;
     driverId: string;

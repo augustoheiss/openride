@@ -450,7 +450,7 @@ export async function startPilotGateway(
   // Private Pix resolver: checks real account table first, then explicit options/env (demo)
   const demoPixMap = new Map<string, DriverPixAccountConfig>();
   const paymentAdapter = new BcbPixApiPaymentAdapter(
-    (driverId) => auth.getPixConfig(driverId) ?? demoPixMap.get(driverId),
+    (driverId) => auth.getDirectPaymentConfig(driverId) ?? demoPixMap.get(driverId),
     (driverId) => auth.getPixApiConfig(driverId),
     { allowSimulatorFallback: allowPixSimulatorFallback },
   );
@@ -1656,6 +1656,7 @@ export async function startPilotGateway(
       liveStatus,
       paymentMethod: settlement?.paymentMethod ?? "pix_on_pickup",
       paymentStatus: settlement?.paymentStatus ?? "pay_on_pickup",
+      paymentConfirmedByDriverAtIso: settlement?.paymentConfirmedByDriverAtIso,
       fareCents: settlement?.grossFareCents ?? slot?.fareCents ?? 0,
       scheduledAtIso: slot?.startAtIso,
       estimatedEndAtIso: slot?.endAtIso,

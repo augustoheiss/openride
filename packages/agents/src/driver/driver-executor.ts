@@ -15,6 +15,7 @@ import {
   evaluateMerchantOrderPolicy,
   evaluatePolicyForRequest,
   evaluateTowTruckPolicy,
+  isPaymentMethodAcceptedByPolicy,
   isRoleEnabled,
   isWithinWorkingHours,
   matchesServiceRoleFilter,
@@ -1394,6 +1395,19 @@ export class DriverAgentExecutor implements AgentExecutor {
       return;
     }
 
+    if (!isPaymentMethodAcceptedByPolicy(this.opts.policy, cmd.paymentMethod)) {
+      this.publishRejection(ctx, eventBus, {
+        kind: "openride.rejection",
+        requestId: stored.request.requestId,
+        providerDriverId: this.opts.policy.driverId,
+        code: "PAYMENT_METHOD_NOT_ACCEPTED",
+        reason: `Driver '${this.opts.policy.driverId}' does not accept payment method '${cmd.paymentMethod}'.`,
+        attemptedHandoffPeers: [],
+        llmTokensUsed: 0,
+      });
+      return;
+    }
+
     // Optional AP2 Cryptographic Payment Mandate Verification (Ed25519 JWS; consumed only after holdSlot succeeds!)
     let mandateVerification: MandateVerificationSummary | undefined;
     if (cmd.paymentMandateJws) {
@@ -1433,6 +1447,7 @@ export class DriverAgentExecutor implements AgentExecutor {
             providerDriverId: this.opts.policy.driverId,
             passengerId: cmd.passengerId,
             acceptedFareCents: cmd.acceptedFareCents,
+            paymentMethod: cmd.paymentMethod,
           },
         );
 

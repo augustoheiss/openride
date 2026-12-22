@@ -402,7 +402,28 @@ export const AgentReputationSummarySchema = z.object({
 export type AgentReputationSummary = z.infer<typeof AgentReputationSummarySchema>;
 
 export const AgentPaymentPolicySchema = z.object({
-  defaultMode: z.enum(["pix_on_pickup", "pix_api_prepaid"]),
+  defaultMode: z.enum([
+    "pix_on_pickup",
+    "tap_to_pay_on_pickup",
+    "pix_api_prepaid",
+    "card_preauth_byok",
+  ]),
+  acceptedMethods: z
+    .array(
+      z.enum([
+        "pix_direct",
+        "pix_scheduled",
+        "pix_on_pickup",
+        "pix_api_prepaid",
+        "tap_to_pay_on_pickup",
+        "driver_payment_link",
+        "cash_on_pickup",
+        "card_preauth_byok",
+      ]),
+    )
+    .max(8)
+    .optional(),
+  supportsContactlessOnPickup: z.boolean().optional(),
   zeroPlatformFee: z.literal(true).default(true),
   currency: z.literal("BRL").default("BRL"),
 });

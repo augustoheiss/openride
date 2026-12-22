@@ -3,6 +3,7 @@ import {
   CANONICAL_SERVICE_ROLES,
   OPENRIDE_APP_VERSION,
   OPENRIDE_DISPATCH_PROTOCOL_VERSION,
+  PAYMENT_METHOD_LABELS_PT_BR,
   ROLE_COMPLIANCE_MATRIX,
   RideConfirmCommandSchema,
   RideQuoteOfferSchema,
@@ -10,9 +11,11 @@ import {
   centsToBrl,
   formatCancellationPolicySummary,
   formatShortDid,
+  isPaymentMethodAcceptedByPolicy,
   isRoleEnabled,
   matchesServiceRoleFilter,
   resolveDefaultJobTitle,
+  resolveDriverAcceptedPaymentMethods,
   signPaymentMandate,
   type RideQuoteOffer,
 } from "@openride/protocol";
@@ -231,6 +234,10 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
           vehicleClass: srv.policy.vehicleClass,
           serviceArea: srv.policy.serviceArea,
           defaultPaymentMode: srv.policy.defaultPaymentMode,
+          acceptedPaymentMethods: resolveDriverAcceptedPaymentMethods(srv.policy),
+          supportsContactlessOnPickup: resolveDriverAcceptedPaymentMethods(srv.policy).includes(
+            "tap_to_pay_on_pickup",
+          ),
           cancellationPolicySummary: formatCancellationPolicySummary(
             srv.policy.cancellationPolicy,
             srv.policy.defaultPaymentMode,
@@ -521,6 +528,10 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
           approvedRatingAvg: recSummary.avgRating,
           compliance: srv.policy.compliance,
           defaultPaymentMode: srv.policy.defaultPaymentMode,
+          acceptedPaymentMethods: resolveDriverAcceptedPaymentMethods(srv.policy),
+          supportsContactlessOnPickup: resolveDriverAcceptedPaymentMethods(srv.policy).includes(
+            "tap_to_pay_on_pickup",
+          ),
           cancellationPolicy: srv.policy.cancellationPolicy,
           cancellationPolicySummary: formatCancellationPolicySummary(
             srv.policy.cancellationPolicy,
@@ -841,6 +852,22 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
         }
         const chosenPaymentMethod =
           requestedPaymentMethod ?? targetSrv?.policy.defaultPaymentMode ?? "pix_on_pickup";
+        if (targetSrv && !isPaymentMethodAcceptedByPolicy(targetSrv.policy, chosenPaymentMethod)) {
+          return res.status(422).json({
+            code: "PAYMENT_METHOD_NOT_ACCEPTED",
+            error: `Este motorista não aceita a forma de pagamento '${chosenPaymentMethod}'.`,
+          });
+        }
+        if (
+          targetSrv &&
+          chosenPaymentMethod === "driver_payment_link" &&
+          !auth.getDirectPaymentConfig(targetSrv.driverId)?.paymentLinkUrl
+        ) {
+          return res.status(422).json({
+            code: "PAYMENT_METHOD_NOT_ACCEPTED",
+            error: "Este motorista não possui link oficial de pagamento ativo no momento.",
+          });
+        }
         const rawPassengerContact =
           typeof req.body?.passengerContact === "string"
             ? req.body.passengerContact.trim().slice(0, 40)
@@ -934,8 +961,10 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
           if (cached?.pickup) {
             navigationLinks = buildRideNavigationLinks(cached.pickup, cached.dropoff);
           }
+          const payLabel =
+            PAYMENT_METHOD_LABELS_PT_BR[r.paymentSettlement.method] ?? "Pix direto";
           whatsappShareText = [
-            `Olá! Confirmei minha corrida via OpenRide (${r.bookingId}) com ${r.providerDisplayName} para ${r.scheduledAtIso} — R$ ${centsToBrl(r.fareCents).toFixed(2).replace(".", ",")} (Pix direto, 0% taxa).`,
+            `Olá! Confirmei minha corrida via OpenRide (${r.bookingId}) com ${r.providerDisplayName} para ${r.scheduledAtIso} — R$ ${centsToBrl(r.fareCents).toFixed(2).replace(".", ",")} (${payLabel}, 0% taxa plataforma).`,
             ...(navigationLinks
               ? [
                   `📍 Embarque (Maps): ${navigationLinks.pickupNavigationUrl}`,
@@ -1028,11 +1057,9 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
               whatsappShareText = `${whatsappShareText}\n🛡️ Acompanhar ao vivo: ${shareTrackingUrl}`;
             }
 
-            const effectivePayMode =
-              r.paymentSettlement.method === "pix_api_prepaid" ? "pix_api_prepaid" : "pix_on_pickup";
             cancellationPolicySummary = formatCancellationPolicySummary(
               targetSrv.policy.cancellationPolicy,
-              effectivePayMode,
+              r.paymentSettlement.method,
             );
 
             if (cached?.pickup && cached?.dropoff) {

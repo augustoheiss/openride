@@ -23,7 +23,10 @@ import {
   getRoleComplianceRule,
   isRoleEnabled,
   resolveDefaultJobTitle,
+  resolveDriverAcceptedPaymentMethods,
+  validateSafeDriverPaymentLink,
   type KycDocumentKind,
+  type PaymentMethod,
   type ServiceRole,
 } from "@openride/protocol";
 import { buildRideNavigationLinks } from "../dispatch-matcher.js";
@@ -224,6 +227,10 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         email: session.email,
         url: srv?.url,
         hasPixKeyConfigured: Boolean(pix?.pixKey),
+        directPaymentOptions: {
+          ...auth.getDriverDirectPaymentSummary(session.driverId),
+          acceptedPaymentMethods: resolveDriverAcceptedPaymentMethods(policy),
+        },
         pixApiProvider: pixApi?.provider ?? "bcb_simulator",
         hasExternalPixApiConfigured: Boolean(
           pixApi && pixApi.provider !== "bcb_simulator" && pixApi.apiBaseUrl && pixApi.apiToken,
@@ -641,6 +648,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         termsVersion: CURRENT_TERMS_VERSION,
         legalOperatorName,
         account: auth.getAccountPrivacyRecord(session.driverId) ?? null,
+        directPaymentSummary: auth.getDriverDirectPaymentSummary(session.driverId),
         agentIdentityPublic: pubAgentIdentity
           ? {
               agentDid: pubAgentIdentity.agentDid,
@@ -1230,33 +1238,66 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       }
     });
 
-  router.put("/api/me/pix", requireOwnDriverSession, async (req, res) => {
+  const handleUpdatePaymentMethods: express.RequestHandler = async (req, res) => {
       const session = (req as express.Request & { driverSession: AuthenticatedDriver }).driverSession;
-      const pixKey = String(req.body?.pixKey ?? "").trim();
+      const hasPixKeyField = Object.prototype.hasOwnProperty.call(req.body ?? {}, "pixKey");
+      const pixKey = hasPixKeyField ? String(req.body?.pixKey ?? "").trim() : undefined;
       // BUG-04 fix: BCB EMV Tag 26 sub-payload limit caps Pix keys at 77 characters + dry-run validation
-      if (pixKey.length > 77) {
-        return res.status(422).json({
-          error: "Chave Pix muito longa (máximo 77 caracteres conforme padrão EMV do Banco Central).",
-        });
-      }
-      if (pixKey.length > 0) {
-        try {
-          generatePixBrCode({
-            pixKey,
-            merchantName: session.displayName || "OPENRIDE",
-            merchantCity: session.city || "SAO PAULO",
-            amountCents: 1000,
-            txid: "OPENRIDECHECK",
-          });
-        } catch (err) {
+      if (pixKey !== undefined) {
+        if (pixKey.length > 77) {
           return res.status(422).json({
-            error:
-              err instanceof Error
-                ? `Chave Pix incompatível com o padrão EMV BR Code: ${err.message}`
-                : "Chave Pix inválida.",
+            error: "Chave Pix muito longa (máximo 77 caracteres conforme padrão EMV do Banco Central).",
           });
         }
+        if (pixKey.length > 0) {
+          try {
+            generatePixBrCode({
+              pixKey,
+              merchantName: session.displayName || "OPENRIDE",
+              merchantCity: session.city || "SAO PAULO",
+              amountCents: 1000,
+              txid: "OPENRIDECHECK",
+            });
+          } catch (err) {
+            return res.status(422).json({
+              error:
+                err instanceof Error
+                  ? `Chave Pix incompatível com o padrão EMV BR Code: ${err.message}`
+                  : "Chave Pix inválida.",
+            });
+          }
+        }
       }
+
+      // Wave 29 BYOP: optional allowlisted direct payment link (InfinitePay / Mercado Pago / PagBank / SumUp / Stripe / Asaas)
+      const hasLinkField = Object.prototype.hasOwnProperty.call(
+        req.body ?? {},
+        "driverPaymentLinkUrl",
+      );
+      let validatedLinkUrl: string | undefined;
+      let validatedLinkProvider: string | undefined;
+      if (hasLinkField) {
+        const rawLink = String(req.body?.driverPaymentLinkUrl ?? "").trim();
+        if (rawLink.length === 0) {
+          validatedLinkUrl = "";
+          validatedLinkProvider = "";
+        } else {
+          const check = validateSafeDriverPaymentLink(rawLink, { allowSandbox: mode !== "real" });
+          if (!check.ok) {
+            return res.status(422).json({
+              code: "INVALID_PAYMENT_LINK",
+              error: check.reason,
+            });
+          }
+          validatedLinkUrl = check.normalizedUrl;
+          validatedLinkProvider = check.providerLabel;
+        }
+      }
+
+      const tapToPayEnabled =
+        typeof req.body?.tapToPayEnabled === "boolean" ? req.body.tapToPayEnabled : undefined;
+      const cashEnabled =
+        typeof req.body?.cashEnabled === "boolean" ? req.body.cashEnabled : undefined;
 
       let validatedApiBaseUrl: string | undefined;
       if (req.body?.pixApiProvider) {
@@ -1292,9 +1333,83 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         });
       }
 
-      auth.updatePixKey(session.driverId, pixKey);
-      return res.json({ ok: true, hasPixKeyConfigured: Boolean(pixKey) });
-    });
+      if (pixKey !== undefined) {
+        auth.updatePixKey(session.driverId, pixKey);
+      }
+
+      const touchedDirectOptions =
+        hasLinkField || tapToPayEnabled !== undefined || cashEnabled !== undefined;
+      if (touchedDirectOptions) {
+        auth.updateDirectPaymentOptions(session.driverId, {
+          tapToPayEnabled,
+          cashEnabled,
+          paymentLinkUrl: validatedLinkUrl,
+          paymentLinkProviderLabel: validatedLinkProvider,
+        });
+
+        // Keep policy.acceptedPaymentMethods synchronized with the driver's direct payment choices
+        const srv = drivers.get(session.driverId);
+        const policyFile = path.join(dataDir, "policies", `${session.driverId}.json`);
+        const currentPolicy =
+          srv?.policy ?? (fs.existsSync(policyFile) ? loadDriverPolicyFromFile(policyFile) : null);
+        if (currentPolicy) {
+          const summaryNow = auth.getDriverDirectPaymentSummary(session.driverId);
+          const methods: PaymentMethod[] =
+            currentPolicy.defaultPaymentMode === "pix_api_prepaid"
+              ? ["pix_api_prepaid"]
+              : ["pix_on_pickup"];
+          if (
+            summaryNow.tapToPayEnabled ||
+            currentPolicy.defaultPaymentMode === "tap_to_pay_on_pickup"
+          ) {
+            if (!methods.includes("tap_to_pay_on_pickup")) methods.push("tap_to_pay_on_pickup");
+          }
+          if (summaryNow.hasPaymentLink && !methods.includes("driver_payment_link")) {
+            methods.push("driver_payment_link");
+          }
+          if (summaryNow.cashEnabled && !methods.includes("cash_on_pickup")) {
+            methods.push("cash_on_pickup");
+          }
+          const mergedPolicy = DriverPolicySchema.parse({
+            ...currentPolicy,
+            acceptedPaymentMethods: methods,
+          });
+          const updatedPolicy = srv ? srv.updatePolicy(mergedPolicy) : mergedPolicy;
+          saveDriverPolicyAtomic(policyFile, updatedPolicy);
+          if (srv) {
+            await directory
+              .registerAgent({
+                url: srv.url,
+                baseLocation: srv.policy.baseLocation,
+                ttlSeconds: 600,
+                allowLoopbackOverride: true,
+                trustedLocalRegistration: true,
+              })
+              .catch(() => {});
+          }
+        }
+      }
+
+      const directPaymentOptions = auth.getDriverDirectPaymentSummary(session.driverId);
+      const srvAfter = drivers.get(session.driverId);
+      const policyFileAfter = path.join(dataDir, "policies", `${session.driverId}.json`);
+      const policyAfter =
+        srvAfter?.policy ??
+        (fs.existsSync(policyFileAfter) ? loadDriverPolicyFromFile(policyFileAfter) : null);
+      return res.json({
+        ok: true,
+        hasPixKeyConfigured: directPaymentOptions.hasPixKey,
+        directPaymentOptions: {
+          ...directPaymentOptions,
+          acceptedPaymentMethods: policyAfter
+            ? resolveDriverAcceptedPaymentMethods(policyAfter)
+            : ["pix_on_pickup"],
+        },
+      });
+    };
+
+  router.put("/api/me/pix", requireOwnDriverSession, handleUpdatePaymentMethods);
+  router.put("/api/me/payment-methods", requireOwnDriverSession, handleUpdatePaymentMethods);
 
   router.get("/api/me/peers", requireOwnDriverSession, (req, res) => {
       const session = (req as express.Request & { driverSession: AuthenticatedDriver }).driverSession;
@@ -1511,6 +1626,61 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         settlement: { ...completed.settlement, cancelTokenHash: undefined },
       });
     });
+
+  router.post(
+    "/api/me/bookings/:bookingId/confirm-payment-received",
+    requireOwnDriverSession,
+    async (req, res) => {
+      const session = getDriverSession(req);
+      const srv = drivers.get(session.driverId);
+      if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
+
+      const bookingId = String(req.params.bookingId);
+      const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 160) : undefined;
+      if (typeof srv.ledger.markPaymentReceivedByDriver !== "function") {
+        return res.status(501).json({ error: "Ledger não suporta confirmação bilateral de pagamento." });
+      }
+      const marked = srv.ledger.markPaymentReceivedByDriver(
+        session.driverId,
+        bookingId,
+        nowFn().toISOString(),
+        note,
+      );
+      if (!marked.ok) {
+        const status = marked.code === "BOOKING_NOT_FOUND" ? 404 : 409;
+        return res.status(status).json({ code: marked.code, error: marked.reason });
+      }
+
+      await liveNotifications
+        .publish({
+          ownerType: "passenger_booking",
+          ownerId: `${session.driverId}:${bookingId}`,
+          category: "ride_status",
+          title: "✅ Pagamento confirmado pelo motorista",
+          body: `${srv.policy.displayName} confirmou o recebimento direto da corrida.`,
+          url: "/book",
+          badge: "PAGO",
+          pushTag: `paid-${bookingId}`,
+          metadata: {
+            bookingId,
+            driverId: session.driverId,
+            paymentStatus: marked.settlement.paymentStatus,
+          },
+        })
+        .catch(() => undefined);
+      pushBookingTrackingUpdate(session.driverId, bookingId);
+      onTrace({
+        timestampIso: nowFn().toISOString(),
+        agentId: session.driverId,
+        phase: "booking_confirmed",
+        summary: `Motorista confirmou recebimento direto do pagamento da reserva ${bookingId}.`,
+      });
+      return res.json({
+        ok: true,
+        settlement: { ...marked.settlement, cancelTokenHash: undefined },
+      });
+    },
+  );
 
   router.post("/api/me/bookings/:bookingId/status", requireOwnDriverSession, async (req, res) => {
       const session = getDriverSession(req);

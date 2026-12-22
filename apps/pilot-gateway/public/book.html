@@ -786,6 +786,12 @@
           <span class="pill">0% Taxa Plataforma</span>
         </div>
         <div id="quoteDetails" style="margin-top:10px;"></div>
+        <div id="quotePaymentMethodWrap" style="margin-top:12px;">
+          <label for="quotePaymentMethodSelect" style="font-weight:700;font-size:0.86rem;">Como deseja pagar direto ao motorista (0% taxa plataforma)?</label>
+          <select id="quotePaymentMethodSelect" style="margin-top:6px;">
+            <option value="pix_on_pickup">Pix direto no embarque (0% taxa)</option>
+          </select>
+        </div>
         <button type="button" id="confirmQuoteBtn" class="green" data-action="confirmQuote">Confirmar Corrida Agora e Ativar Escudo de Viagem →</button>
         <div id="referencedDispatchWrap" style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--border);">
           <div class="muted" style="font-size:0.8rem;font-weight:700;margin-bottom:8px;">
@@ -837,9 +843,12 @@
         </div>
 
         <div id="boardingConfirmWrap" class="notice-box" style="margin-top:12px;">
-          <strong style="color:var(--text);">🛡️ Conferência no Embarque antes do Pix:</strong>
+          <strong style="color:var(--text);">🛡️ Ordem segura no embarque (3 passos):</strong>
           <div class="muted" style="font-size:0.83rem;margin-top:4px;">
-            Quando o motorista chegar, confira pessoalmente a <strong>placa, modelo, motorista e condições do veículo</strong>. Confirmando ambos o embarque, efetue o Pix direto no início da viagem com acompanhamento pelo site.
+            <strong>1.</strong> Confira pessoalmente a placa, modelo e o motorista · <strong>2.</strong> Informe o PIN de 4 dígitos acima · <strong>3.</strong> Pague direto ao motorista (Pix, aproximação Google Pay / Apple Pay / Cartão ou Dinheiro).
+          </div>
+          <div id="paymentConfirmedLiveBadge" class="hidden" style="margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--green-soft,rgba(16,185,129,0.12));border:1px solid var(--green,#10b981);color:var(--green,#10b981);font-weight:700;font-size:0.84rem;">
+            ✅ Pagamento confirmado pelo motorista!
           </div>
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px;">
             <button type="button" id="confirmBoardingBtn" class="green small" style="width:auto;margin:0;" data-action="confirmPassengerBoarding">✓ Confirmar Embarque &amp; Condições do Veículo</button>
@@ -889,6 +898,15 @@
         </div>
 
         <div id="passengerSafetyRecorderWrap" class="hidden" style="margin-top:16px;padding:14px;border:1px solid var(--border);border-radius:12px;background:var(--bg-subtle);"></div>
+
+        <div id="driverPaymentLinkBox" class="hidden" style="margin-top:16px;padding:14px;border:1px solid var(--border-accent,var(--border));border-radius:12px;background:var(--bg-subtle);">
+          <strong style="font-size:0.92rem;">💳 Pagar por Cartão / Google Pay / Apple Pay (Link Oficial do Motorista)</strong>
+          <div id="driverPaymentLinkMeta" class="muted" style="font-size:0.82rem;margin-top:4px;"></div>
+          <div class="notice-box" style="margin:8px 0;font-size:0.8rem;">
+            🛡️ <strong>Segurança:</strong> antes de confirmar o pagamento na página externa, confira se o nome do recebedor corresponde ao motorista desta reserva. O OpenRide não retém nem intermedia esse pagamento.
+          </div>
+          <a id="driverPaymentLinkBtn" class="btn green" href="#" target="_blank" rel="noopener noreferrer" style="display:inline-block;width:auto;">Abrir Checkout Oficial do Motorista ↗</a>
+        </div>
 
         <div id="pixContainer" class="hidden" style="margin-top:16px;padding-top:14px;border-top:1px dashed var(--border);">
           <div class="muted"><strong id="pixLabel">Pix (QR Code + Copia e Cola — Padrão BCB, direto ao motorista):</strong></div>

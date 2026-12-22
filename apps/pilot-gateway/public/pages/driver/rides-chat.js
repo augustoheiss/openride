@@ -185,6 +185,29 @@ export async function advanceOnRoute(bookingId) {
   await loadDashboard();
 }
 
+export async function confirmPaymentReceived(bookingId, triggerBtn) {
+  return runLockedAction(`confirmPay:${bookingId}`, triggerBtn, async () => {
+    const msg = document.getElementById("bookingActionMsg");
+    const res = await fetch(
+      `/api/me/bookings/${encodeURIComponent(bookingId)}/confirm-payment-received`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      },
+    );
+    const data = await res.json().catch(() => ({}));
+    msg.innerHTML = res.ok
+      ? `<span class="ok">✓ Pagamento da corrida ${escapeHtml(bookingId)} confirmado e exibido ao passageiro!</span>`
+      : `<span class="err">${escapeHtml(data.error || "Falha ao confirmar recebimento.")}</span>`;
+    if (res.ok && window.openrideToast) {
+      window.openrideToast("Pagamento confirmado para o passageiro!", "success");
+    }
+    await loadDashboard();
+  });
+}
+
 export async function completeBooking(bookingId, triggerBtn) {
   return runLockedAction(`complete:${bookingId}`, triggerBtn, async () => {
     const msg = document.getElementById("bookingActionMsg");

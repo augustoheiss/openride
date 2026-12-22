@@ -19,6 +19,7 @@ import {
   type HoldSlotResult,
   type LiveRideStatus,
   type MarkCompletedResult,
+  type MarkPaymentReceivedResult,
   type PassengerBookingCountSummary,
   type PaymentMethod,
   type PaymentSettlementStatus,
@@ -72,6 +73,8 @@ interface SettlementRow {
   referral_credit_cents: number | null;
   via_handoff_from_driver_id: string | null;
   cancel_token_hash: string | null;
+  payment_confirmed_by_driver_at_iso: string | null;
+  payment_confirmed_note: string | null;
   booked_at_iso: string;
   updated_at_iso: string;
 }
@@ -103,6 +106,8 @@ function rowToSettlement(row: SettlementRow): BookingSettlementRecord {
     referralCreditCents: row.referral_credit_cents ?? undefined,
     viaHandoffFromDriverId: row.via_handoff_from_driver_id ?? undefined,
     cancelTokenHash: row.cancel_token_hash ?? undefined,
+    paymentConfirmedByDriverAtIso: row.payment_confirmed_by_driver_at_iso ?? undefined,
+    paymentConfirmedNote: row.payment_confirmed_note ?? undefined,
     bookedAtIso: row.booked_at_iso,
     updatedAtIso: row.updated_at_iso,
   };
@@ -551,6 +556,10 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         ["operating_cost_cents", "INTEGER"],
         ["referral_credit_cents", "INTEGER"],
         ["via_handoff_from_driver_id", "TEXT"],
+        ["payment_confirmed_by_driver_at_iso", "TEXT"],
+        ["payment_confirmed_note", "TEXT"],
+        ["external_payment_id", "TEXT"],
+        ["external_payment_provider", "TEXT"],
       ];
       for (const [colName, colType] of additiveCols) {
         if (!existingSettlementCols.has(colName)) {
@@ -1459,7 +1468,11 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
           );
       } else {
         const nextPaymentStatus =
-          existing.payment_status === "paid_pix_api" ? "paid_pix_api" : "confirmed_direct_pix";
+          existing.payment_status === "paid_pix_api" ||
+          existing.payment_status === "captured" ||
+          existing.payment_status === "pay_on_pickup_confirmed"
+            ? existing.payment_status
+            : "confirmed_direct_pix";
         this.db
           .prepare(
             `UPDATE booking_settlements
@@ -1484,6 +1497,58 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
            WHERE driver_id = ? AND booking_id = ?`,
         )
         .run(now, driverId, bookingId);
+
+      return { ok: true, settlement: rowToSettlement(updated) };
+    });
+  }
+
+  markPaymentReceivedByDriver(
+    driverId: string,
+    bookingId: string,
+    confirmedAtIso: string = new Date().toISOString(),
+    note?: string,
+  ): MarkPaymentReceivedResult {
+    const now = normalizeIso(confirmedAtIso);
+    const cleanNote = note ? note.trim().slice(0, 160) : null;
+    return this.withImmediateTx<MarkPaymentReceivedResult>(() => {
+      const existing = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+        .get(driverId, bookingId) as SettlementRow | undefined;
+
+      if (!existing) {
+        return {
+          ok: false,
+          code: "BOOKING_NOT_FOUND",
+          reason: `Reserva '${bookingId}' não encontrada para este motorista.`,
+        };
+      }
+      if (existing.ride_status === "CANCELLED") {
+        return {
+          ok: false,
+          code: "ALREADY_CANCELLED",
+          reason: "Esta reserva foi cancelada e não pode ser marcada como paga.",
+        };
+      }
+
+      const nextStatus: PaymentSettlementStatus =
+        existing.payment_status === "paid_pix_api" || existing.payment_status === "captured"
+          ? existing.payment_status
+          : "pay_on_pickup_confirmed";
+
+      this.db
+        .prepare(
+          `UPDATE booking_settlements
+           SET payment_status = ?,
+               payment_confirmed_by_driver_at_iso = COALESCE(payment_confirmed_by_driver_at_iso, ?),
+               payment_confirmed_note = COALESCE(?, payment_confirmed_note),
+               updated_at_iso = ?
+           WHERE driver_id = ? AND booking_id = ?`,
+        )
+        .run(nextStatus, now, cleanNote, now, driverId, bookingId);
+
+      const updated = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+        .get(driverId, bookingId) as unknown as SettlementRow;
 
       return { ok: true, settlement: rowToSettlement(updated) };
     });

@@ -215,6 +215,18 @@ function renderLiveTrackingUpdate(snap) {
     }
   }
 
+  // Bilateral payment confirmation live badge (Wave 29 BYOP)
+  const payBadge = document.getElementById("paymentConfirmedLiveBadge");
+  if (payBadge) {
+    const payDone = Boolean(
+      snap.paymentConfirmedByDriverAtIso ||
+        snap.paymentStatus === "pay_on_pickup_confirmed" ||
+        snap.paymentStatus === "paid_pix_api" ||
+        snap.paymentStatus === "captured",
+    );
+    payBadge.classList.toggle("hidden", !payDone);
+  }
+
   // Bilateral boarding status badge
   const boardingBtn = document.getElementById("confirmBoardingBtn");
   const boardingBadge = document.getElementById("boardingStatusBadge");
@@ -1550,10 +1562,43 @@ async function renderConfirmedReceipt(data, pickup, dropoff) {
         <div class="muted" style="margin-top:6px;">Código <code>${escapeHtml(r.mandateVerification.mandateId)}</code> · Assinatura <code>${escapeHtml((r.mandateVerification.mandateHash || "").slice(0, 16))}…</code></div>
       </details>`
     : "";
+  const payMethod = r.paymentSettlement?.method || "pix_on_pickup";
   const payModeNote =
-    r.paymentSettlement?.status === "pay_on_pickup"
-      ? `<div class="muted" style="margin-top:6px;"><strong>Modo seguro (Pagar no Embarque):</strong> confira o carro e o motorista pessoalmente e faça o Pix no início da viagem. Eventual acerto ou estorno é feito manualmente diretamente com o motorista.</div>`
-      : "";
+    payMethod === "tap_to_pay_on_pickup"
+      ? `<div class="muted" style="margin-top:6px;"><strong>Modo seguro (Aproximação no Embarque — Google Pay / Apple Pay / Cartão / Pix):</strong> confira placa, motorista e PIN de 4 dígitos, e aproxime seu celular ou cartão diretamente na maquininha/celular NFC do motorista.</div>`
+      : payMethod === "driver_payment_link"
+        ? `<div class="muted" style="margin-top:6px;"><strong>Link oficial do motorista (${escapeHtml(r.paymentSettlement?.paymentLinkProviderLabel || "Provedor verificado")}):</strong> confira o nome do recebedor no checkout antes de pagar. 0% taxa plataforma.</div>`
+        : payMethod === "cash_on_pickup"
+          ? `<div class="muted" style="margin-top:6px;"><strong>Modo seguro (Dinheiro no Embarque):</strong> confira placa, motorista e PIN de 4 dígitos antes de iniciar a viagem. Nenhum valor cobrado antecipadamente.</div>`
+          : r.paymentSettlement?.status === "pay_on_pickup"
+            ? `<div class="muted" style="margin-top:6px;"><strong>Modo seguro (Pagar no Embarque):</strong> confira o carro, o motorista e o PIN de 4 dígitos e pague direto no início da viagem. Eventual acerto ou estorno é feito manualmente diretamente com o motorista.</div>`
+            : "";
+  const payBadgeInit = document.getElementById("paymentConfirmedLiveBadge");
+  if (payBadgeInit) {
+    const paidNow = Boolean(
+      r.paymentSettlement?.paymentConfirmedByDriverAtIso ||
+        r.paymentSettlement?.status === "pay_on_pickup_confirmed" ||
+        r.paymentSettlement?.status === "paid_pix_api" ||
+        r.paymentSettlement?.status === "captured",
+    );
+    payBadgeInit.classList.toggle("hidden", !paidNow);
+  }
+  const linkBox = document.getElementById("driverPaymentLinkBox");
+  const linkBtn = document.getElementById("driverPaymentLinkBtn");
+  const linkMeta = document.getElementById("driverPaymentLinkMeta");
+  if (linkBox && linkBtn && linkMeta) {
+    const safeLink =
+      r.paymentSettlement?.paymentLinkUrl && isSafeHttpsUrl(r.paymentSettlement.paymentLinkUrl)
+        ? r.paymentSettlement.paymentLinkUrl
+        : null;
+    if (safeLink) {
+      linkBtn.href = safeLink;
+      linkMeta.textContent = `Provedor verificado: ${r.paymentSettlement.paymentLinkProviderLabel || "Checkout oficial"} · Valor combinado: R$ ${formatBrl(r.fareBrl)} · Titular: ${r.providerDisplayName}`;
+      linkBox.classList.remove("hidden");
+    } else {
+      linkBox.classList.add("hidden");
+    }
+  }
   const vehicleParts = currentDriverVehicle
     ? [
         currentDriverVehicle.model,
@@ -2911,6 +2956,28 @@ async function requestQuote() {
         </div>
         <div class="muted" style="font-size:0.82rem;">Taxa da plataforma: <strong>R$ 0,00</strong> · Preço fechado antes do embarque</div>
       `;
+      const paySel = document.getElementById("quotePaymentMethodSelect");
+      if (paySel) {
+        const matchedDrv = availableDrivers.find((d) => d.driverId === o.providerDriverId);
+        const accepted =
+          Array.isArray(matchedDrv?.acceptedPaymentMethods) && matchedDrv.acceptedPaymentMethods.length > 0
+            ? matchedDrv.acceptedPaymentMethods
+            : [matchedDrv?.defaultPaymentMode || "pix_on_pickup"];
+        const payLabels = {
+          pix_on_pickup: "Pix direto no embarque (0% taxa)",
+          tap_to_pay_on_pickup: "Cartão / Google Pay / Apple Pay por aproximação no embarque",
+          driver_payment_link: "Link oficial do motorista (Cartão / Google Pay / Apple Pay)",
+          cash_on_pickup: "Dinheiro no embarque",
+          pix_api_prepaid: "Pix antecipado via API do motorista (estorno automático)",
+        };
+        paySel.innerHTML = "";
+        for (const m of accepted) {
+          paySel.add(new Option(payLabels[m] || m, m));
+        }
+        if (matchedDrv?.defaultPaymentMode && accepted.includes(matchedDrv.defaultPaymentMode)) {
+          paySel.value = matchedDrv.defaultPaymentMode;
+        }
+      }
       quoteCard.classList.remove("hidden");
       msg.textContent = "Cotação pronta para confirmação.";
       quoteCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -2938,6 +3005,8 @@ async function confirmQuote() {
   try {
     const passengerContact = document.getElementById("passengerContact")?.value.trim() || undefined;
     const notes = document.getElementById("openNotes")?.value.trim() || undefined;
+    const chosenPaymentMethod =
+      document.getElementById("quotePaymentMethodSelect")?.value || undefined;
     const res = await fetch("/api/public/confirm", {
       method: "POST",
       credentials: "same-origin",
@@ -2946,6 +3015,7 @@ async function confirmQuote() {
         quoteId: currentOffer.quoteId,
         passengerId: currentPassengerId,
         idempotencyKey: `idem_${currentOffer.quoteId}`,
+        paymentMethod: chosenPaymentMethod,
         passengerContact,
         notes,
       }),

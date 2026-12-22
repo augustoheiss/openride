@@ -157,12 +157,20 @@ export function calculateCancellationRefund(input: {
 
 export function formatCancellationPolicySummary(
   policy: CancellationPolicy = DEFAULT_CANCELLATION_POLICY,
-  paymentMode: PaymentMode = "pix_on_pickup",
+  paymentMode: PaymentMode | string = "pix_on_pickup",
 ): string {
   const modeLabel =
     paymentMode === "pix_api_prepaid"
       ? "Pré-pago via API Pix do motorista (estorno automático via BCB e2eid)"
-      : "Pagar no embarque via Pix direto (nenhum valor cobrado antecipadamente)";
+      : paymentMode === "tap_to_pay_on_pickup"
+        ? "Pagar no embarque por aproximação (Google Pay, Apple Pay, Cartão ou Pix — confira placa e PIN antes de pagar)"
+        : paymentMode === "driver_payment_link"
+          ? "Link oficial de pagamento do motorista (Google Pay / Cartão — confira o nome do titular antes de pagar; 0% taxa plataforma)"
+          : paymentMode === "cash_on_pickup"
+            ? "Pagar em dinheiro no embarque (nenhum valor cobrado antecipadamente)"
+            : paymentMode === "card_preauth_byok"
+              ? "Pré-autorização no cartão/Google Pay na conta do motorista (liberada automaticamente se cancelar antes do embarque)"
+              : "Pagar no embarque via Pix direto (nenhum valor cobrado antecipadamente — confira placa e PIN antes de pagar)";
 
   return (
     `${modeLabel}. ` +

@@ -980,6 +980,22 @@ export class DriverAuthService {
       if (!accountColNames.has("google_drive_folder_id")) {
         this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN google_drive_folder_id TEXT;`);
       }
+      if (!accountColNames.has("payment_link_enc")) {
+        this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN payment_link_enc TEXT;`);
+      }
+      if (!accountColNames.has("payment_link_provider")) {
+        this.db.exec(`ALTER TABLE driver_accounts ADD COLUMN payment_link_provider TEXT;`);
+      }
+      if (!accountColNames.has("tap_to_pay_enabled")) {
+        this.db.exec(
+          `ALTER TABLE driver_accounts ADD COLUMN tap_to_pay_enabled INTEGER NOT NULL DEFAULT 0;`,
+        );
+      }
+      if (!accountColNames.has("cash_enabled")) {
+        this.db.exec(
+          `ALTER TABLE driver_accounts ADD COLUMN cash_enabled INTEGER NOT NULL DEFAULT 0;`,
+        );
+      }
 
       const paxCols = this.db
         .prepare(`PRAGMA table_info(passenger_accounts)`)
@@ -1692,6 +1708,111 @@ export class DriverAuthService {
       merchantName: row.display_name,
       merchantCity: row.city,
     };
+  }
+
+  getDirectPaymentConfig(driverId: string): DriverPixAccountConfig | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT display_name, city, pix_key, payment_link_enc, payment_link_provider,
+                tap_to_pay_enabled, cash_enabled
+         FROM driver_accounts WHERE driver_id = ?`,
+      )
+      .get(driverId) as
+      | {
+          display_name: string;
+          city: string;
+          pix_key: string | null;
+          payment_link_enc: string | null;
+          payment_link_provider: string | null;
+          tap_to_pay_enabled: number;
+          cash_enabled: number;
+        }
+      | undefined;
+
+    if (!row) return undefined;
+    const plainPix =
+      this.decodeFieldSecret(row.pix_key, `driver_accounts:pix_key:${driverId}`) ?? "";
+    const plainLink = this.decodeFieldSecret(
+      row.payment_link_enc,
+      `driver_accounts:payment_link_enc:${driverId}`,
+    );
+    const tapToPayEnabled = row.tap_to_pay_enabled === 1;
+    const cashEnabled = row.cash_enabled === 1;
+    if (!plainPix && !plainLink && !tapToPayEnabled && !cashEnabled) {
+      return undefined;
+    }
+    return {
+      pixKey: plainPix,
+      merchantName: row.display_name,
+      merchantCity: row.city,
+      paymentLinkUrl: plainLink,
+      paymentLinkProviderLabel: row.payment_link_provider ?? undefined,
+      tapToPayEnabled,
+      cashEnabled,
+    };
+  }
+
+  getDriverDirectPaymentSummary(driverId: string): {
+    hasPixKey: boolean;
+    hasPaymentLink: boolean;
+    paymentLinkProviderLabel?: string;
+    paymentLinkHost?: string;
+    tapToPayEnabled: boolean;
+    cashEnabled: boolean;
+  } {
+    const cfg = this.getDirectPaymentConfig(driverId);
+    let paymentLinkHost: string | undefined;
+    if (cfg?.paymentLinkUrl) {
+      try {
+        paymentLinkHost = new URL(cfg.paymentLinkUrl).hostname;
+      } catch {
+        paymentLinkHost = undefined;
+      }
+    }
+    return {
+      hasPixKey: Boolean(cfg?.pixKey),
+      hasPaymentLink: Boolean(cfg?.paymentLinkUrl),
+      paymentLinkProviderLabel: cfg?.paymentLinkProviderLabel,
+      paymentLinkHost,
+      tapToPayEnabled: Boolean(cfg?.tapToPayEnabled),
+      cashEnabled: Boolean(cfg?.cashEnabled),
+    };
+  }
+
+  updateDirectPaymentOptions(
+    driverId: string,
+    input: {
+      tapToPayEnabled?: boolean;
+      cashEnabled?: boolean;
+      paymentLinkUrl?: string;
+      paymentLinkProviderLabel?: string;
+    },
+  ): void {
+    const sets: string[] = [];
+    const params: Array<string | number | null> = [];
+    if (typeof input.tapToPayEnabled === "boolean") {
+      sets.push("tap_to_pay_enabled = ?");
+      params.push(input.tapToPayEnabled ? 1 : 0);
+    }
+    if (typeof input.cashEnabled === "boolean") {
+      sets.push("cash_enabled = ?");
+      params.push(input.cashEnabled ? 1 : 0);
+    }
+    if (input.paymentLinkUrl !== undefined) {
+      const cleaned = input.paymentLinkUrl.trim();
+      if (!cleaned) {
+        sets.push("payment_link_enc = NULL", "payment_link_provider = NULL");
+      } else {
+        sets.push("payment_link_enc = ?", "payment_link_provider = ?");
+        params.push(
+          this.encodeFieldSecret(cleaned, `driver_accounts:payment_link_enc:${driverId}`),
+          input.paymentLinkProviderLabel?.trim().slice(0, 64) || null,
+        );
+      }
+    }
+    if (sets.length === 0) return;
+    params.push(driverId);
+    this.db.prepare(`UPDATE driver_accounts SET ${sets.join(", ")} WHERE driver_id = ?`).run(...params);
   }
 
   updatePixKey(driverId: string, pixKey: string): void {

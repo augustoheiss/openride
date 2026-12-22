@@ -14,3 +14,4 @@ export * from "./geocoding-port.js";
 export * from "./cancellation-policy.js";
 export * from "./kyc-port.js";
 export * from "./ssrf-guard.js";
+export * from "./payment-link-guard.js";

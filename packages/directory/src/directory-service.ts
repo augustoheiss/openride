@@ -79,7 +79,8 @@ export interface DiscoverAgentsQuery {
   onlineOnly?: boolean;
   feature?: string;
   minPassengers?: number;
-  paymentMode?: "pix_on_pickup" | "pix_api_prepaid";
+  paymentMode?: "pix_on_pickup" | "tap_to_pay_on_pickup" | "pix_api_prepaid" | "card_preauth_byok";
+  paymentMethod?: string;
   minRating?: number;
   nowMs?: number;
 }
