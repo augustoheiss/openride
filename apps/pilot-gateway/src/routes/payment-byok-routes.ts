@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import express from "express";
+import { rateLimit } from "express-rate-limit";
 import { loadDriverPolicyFromFile, saveDriverPolicyAtomic, type RunningDriverAgentServer } from "@openride/agents";
 import {
   DriverPolicySchema,
@@ -49,9 +50,18 @@ export interface PaymentByokWebhookDeps {
  */
 export function createPaymentByokWebhookRouter(deps: PaymentByokWebhookDeps): express.Router {
   const router = express.Router();
+  const webhookRateLimit = rateLimit({
+    windowMs: 60_000,
+    limit: 120,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    validate: { xForwardedForHeader: false },
+    message: { error: "Muitas requisições ao webhook de pagamento. Tente novamente em instantes." },
+  });
 
   router.post(
     "/api/webhooks/payment/:driverId/:provider",
+    webhookRateLimit,
     express.raw({ type: "application/json", limit: "256kb" }),
     async (req, res) => {
       const driverId = String(req.params.driverId ?? "").trim();
@@ -239,6 +249,14 @@ export function createPaymentByokWebhookRouter(deps: PaymentByokWebhookDeps): ex
 
 export function createPaymentByokDriverRouter(ctx: GatewayRouteContext): express.Router {
   const router = express.Router();
+  const byokConfigRateLimit = rateLimit({
+    windowMs: 60_000,
+    limit: 30,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    validate: { xForwardedForHeader: false },
+    message: { error: "Muitas alterações de gateway em sequência. Aguarde um minuto." },
+  });
   const {
     auth,
     dataDir,
@@ -250,7 +268,7 @@ export function createPaymentByokDriverRouter(ctx: GatewayRouteContext): express
     requireOwnDriverSession,
   } = ctx;
 
-  router.put("/api/me/payment-gateway", requireOwnDriverSession, async (req, res) => {
+  router.put("/api/me/payment-gateway", byokConfigRateLimit, requireOwnDriverSession, async (req, res) => {
     const session = (req as express.Request & { driverSession: AuthenticatedDriver }).driverSession;
 
     // RT-29-4 anti-SSRF invariant: never accept custom gateway base URLs from drivers
@@ -365,7 +383,7 @@ export function createPaymentByokDriverRouter(ctx: GatewayRouteContext): express
   return router;
 }
 
-export async function createByokPreAuthForBooking(
+export async function createByokCardHoldForBooking(
   ctx: GatewayRouteContext,
   input: {
     driverId: string;
@@ -414,7 +432,7 @@ export async function createByokPreAuthForBooking(
   };
 }
 
-export async function captureByokPreAuthOnBoarding(
+export async function captureByokCardHoldOnBoarding(
   ctx: GatewayRouteContext,
   input: { driverId: string; bookingId: string },
 ): Promise<{ captured: boolean; status?: string; note?: string }> {

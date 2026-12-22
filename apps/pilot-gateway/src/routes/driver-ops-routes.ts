@@ -1,4 +1,5 @@
 import express from "express";
+import { rateLimit } from "express-rate-limit";
 import {
   CURRENT_TERMS_VERSION,
   buildClearSessionCookieHeader,
@@ -57,11 +58,19 @@ import {
   verifyBookingPinHash,
 } from "../passenger-reputation.js";
 import { summarizeBookingRecordingStatus } from "./safety-recording-routes.js";
-import { captureByokPreAuthOnBoarding } from "./payment-byok-routes.js";
+import { captureByokCardHoldOnBoarding } from "./payment-byok-routes.js";
 import { type GatewayRouteContext } from "./gateway-context.js";
 
 export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router {
   const router = express.Router();
+  const bookingOpsRateLimit = rateLimit({
+    windowMs: 60_000,
+    limit: 120,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    validate: { xForwardedForHeader: false },
+    message: { error: "Muitas operações de corrida em sequência. Aguarde um instante." },
+  });
   const {
     agentIdentities,
     alertTestIpRateLimiter,
@@ -1544,7 +1553,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       return res.json({ ok: true, trustedPeers: updated.trustedPeers });
     });
 
-  router.post("/api/me/bookings/:bookingId/complete", requireOwnDriverSession, async (req, res) => {
+  router.post("/api/me/bookings/:bookingId/complete", bookingOpsRateLimit, requireOwnDriverSession, async (req, res) => {
       const session = getDriverSession(req);
       const srv = drivers.get(session.driverId);
       if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
@@ -1558,8 +1567,8 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
             "Inicie a corrida (status Em Andamento com embarque confirmado) antes de marcá-la como concluída.",
         });
       }
-      // Idempotent safety capture: if a BYOK pre-auth hold wasn't captured yet on PIN start, capture now
-      await captureByokPreAuthOnBoarding(ctx, { driverId: session.driverId, bookingId });
+      // Idempotent safety capture: if a BYOK card hold wasn't captured yet on PIN start, capture now
+      await captureByokCardHoldOnBoarding(ctx, { driverId: session.driverId, bookingId });
       const completed = srv.ledger.markBookingCompleted(
         session.driverId,
         bookingId,
@@ -1640,6 +1649,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
 
   router.post(
     "/api/me/bookings/:bookingId/confirm-payment-received",
+    bookingOpsRateLimit,
     requireOwnDriverSession,
     async (req, res) => {
       const session = getDriverSession(req);
@@ -1693,7 +1703,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
     },
   );
 
-  router.post("/api/me/bookings/:bookingId/status", requireOwnDriverSession, async (req, res) => {
+  router.post("/api/me/bookings/:bookingId/status", bookingOpsRateLimit, requireOwnDriverSession, async (req, res) => {
       const session = getDriverSession(req);
       const statusRateKey = `bstatus:${session.driverId}`;
       const statusRate = driverGpsRateLimiter.check(statusRateKey);
@@ -1953,8 +1963,8 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       }
       if (nextStatus === "IN_PROGRESS") {
         srv.ledger.markBookingStarted?.(session.driverId, bookingId, nowIso);
-        // Wave 29B: automatically capture BYOK card/Google Pay pre-authorization upon verified boarding!
-        await captureByokPreAuthOnBoarding(ctx, { driverId: session.driverId, bookingId });
+        // Wave 29B: automatically capture BYOK card/Google Pay hold upon verified boarding!
+        await captureByokCardHoldOnBoarding(ctx, { driverId: session.driverId, bookingId });
       }
 
       pushBookingTrackingUpdate(session.driverId, bookingId);
