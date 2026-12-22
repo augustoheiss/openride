@@ -174,8 +174,15 @@ export function createTelemetryDirectoryRouter(ctx: GatewayRouteContext): expres
           ? Math.floor(minPassengersRaw)
           : undefined;
       const paymentMode =
-        req.query.paymentMode === "pix_on_pickup" || req.query.paymentMode === "pix_api_prepaid"
+        req.query.paymentMode === "pix_on_pickup" ||
+        req.query.paymentMode === "tap_to_pay_on_pickup" ||
+        req.query.paymentMode === "pix_api_prepaid" ||
+        req.query.paymentMode === "card_preauth_byok"
           ? req.query.paymentMode
+          : undefined;
+      const paymentMethod =
+        typeof req.query.paymentMethod === "string" && req.query.paymentMethod.trim().length > 0
+          ? req.query.paymentMethod.trim()
           : undefined;
       const minRatingRaw =
         req.query.minRating !== undefined ? Number(req.query.minRating) : undefined;
@@ -226,6 +233,12 @@ export function createTelemetryDirectoryRouter(ctx: GatewayRouteContext): expres
             if (cap < minPassengers) return false;
           }
           if (paymentMode && agent.paymentPolicy?.defaultMode !== paymentMode) return false;
+          if (paymentMethod) {
+            const accepted = agent.paymentPolicy?.acceptedMethods ?? [
+              agent.paymentPolicy?.defaultMode ?? "pix_on_pickup",
+            ];
+            if (!accepted.includes(paymentMethod as never)) return false;
+          }
           if (minRating !== undefined) {
             const avg = agent.reputation?.approvedRatingAvg;
             if (avg === null || avg === undefined || avg < minRating) return false;

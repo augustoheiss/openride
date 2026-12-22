@@ -6,8 +6,10 @@ import {
   OPENRIDE_EXTENSION_URI,
   extractBearerToken,
   isRoleEnabled,
+  resolveDriverAcceptedPaymentMethods,
   type AgentAvailabilityStatus,
   type DriverPolicy,
+  type PaymentMethod,
   type RideStatusResponse,
   type ServiceRole,
 } from "@openride/protocol";
@@ -446,11 +448,16 @@ export function formatDirectoryAgentForPublicDiscovery(input: {
     languages: liveProfile?.languages ?? record.languages ?? ["pt-BR"],
     reputation: liveProfile?.reputation ?? record.reputation,
     paymentPolicy: localDriver
-      ? {
-          defaultMode: localDriver.policy.defaultPaymentMode,
-          zeroPlatformFee: true,
-          currency: "BRL",
-        }
+      ? (() => {
+          const accepted = resolveDriverAcceptedPaymentMethods(localDriver.policy) as PaymentMethod[];
+          return {
+            defaultMode: localDriver.policy.defaultPaymentMode,
+            acceptedMethods: accepted,
+            supportsContactlessOnPickup: accepted.includes("tap_to_pay_on_pickup"),
+            zeroPlatformFee: true as const,
+            currency: "BRL" as const,
+          };
+        })()
       : record.paymentPolicy,
     cancellationPolicy: cancelSummary,
     safetyCapabilities: liveProfile?.safetyCapabilities ?? record.safetyCapabilities,

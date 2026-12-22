@@ -3,7 +3,7 @@ import { applyCpkToPolicyGuard, createFinanceApiKey, deleteFinanceEntry, downloa
 import { addTrustedPeer, beginTotp2faSetup, cancelTwoFaLogin, changeDriverPassword, confirmTotp2faSetup, deleteDriverAvatar, deleteMyDriverAccount, disableDriver2fa, disconnectDriverGoogleDrive, enableEmail2fa, exportMyLgpdData, initAccountListeners, loadDashboard, loadDriverVehicleCatalogOnce, loadPeers, logout, removeTrustedPeer, renderAvatarAndPrivacy, renderDriverGoogleDriveStatus, renderGoogleLinkStatus, renderTwoFactorSection, renderWhatsAppAlertPrefs, revokeAllTrustedDevices, savePixKey, savePolicy, saveProfilePrivacy, saveVehicleInfo, saveWhatsAppAlertPrefs, sendEmailAlertTest, sendWhatsAppAlertTest, startDriverGoogleLink, unlinkDriverGoogle, uploadDriverAvatar } from "./account.js";
 import { connectLiveAlerts, disableDriverWebPush, enableBrowserNotifications, enableDriverWebPush, initDriverGpsMap, initGpsPushListeners, openLiveCentralWindow, renderDriverPushButtonState, restorePersistedOnlineState, sendBasePositionOnline, sendDriverBookingNudge, toggleDriverLiveGps } from "./gps-push.js";
 import { renderKycCard, uploadKycDocument } from "./kyc.js";
-import { acceptOpenRequest, advanceOnRoute, blockWindow, cancelDriverBooking, closeDriverChat, closeDriverSafetyModal, completeBooking, declineDirectRequest, initRidesChatListeners, loadOpenRequests, openDriverChat, openDriverSafetyModal, retryRefund, sendRealGps, submitDriverPassengerRecommendation, triggerDriverSos, unblockWindow, updateRideStatus } from "./rides-chat.js";
+import { acceptOpenRequest, advanceOnRoute, blockWindow, cancelDriverBooking, closeDriverChat, closeDriverSafetyModal, completeBooking, confirmPaymentReceived, declineDirectRequest, initRidesChatListeners, loadOpenRequests, openDriverChat, openDriverSafetyModal, retryRefund, sendRealGps, submitDriverPassengerRecommendation, triggerDriverSos, unblockWindow, updateRideStatus } from "./rides-chat.js";
 import { copyAgentCardUrl, copyAgentDid, initAgentIdentityListeners, publishCarpoolRoute, renderAgentIdentitySection, saveAgentIdentityProfile } from "./agent-identity.js";
 
 export function switchCockpitTab(tabName) {
@@ -193,12 +193,28 @@ export function showLoggedIn(data) {
     initDriverGpsMap(data.policy.baseLocation, data.agentActive);
     restorePersistedOnlineState(data.onlineState, data.agentActive);
     const pixStatus = document.getElementById("pixStatus");
+    const dpo = data.directPaymentOptions || {};
+    const extras = [];
+    if (dpo.tapToPayEnabled) extras.push("Google Pay / Cartão no embarque");
+    if (dpo.hasPaymentLink) {
+      extras.push(
+        `Link ${escapeHtml(dpo.paymentLinkProviderLabel || "oficial")}${dpo.paymentLinkHost ? ` (${escapeHtml(dpo.paymentLinkHost)})` : ""}`,
+      );
+    }
+    if (dpo.cashEnabled) extras.push("Dinheiro");
     const apiNote = data.hasExternalPixApiConfigured
       ? ` · API Pix externa ativa (${escapeHtml(data.pixApiProvider || "configurada")})`
       : "";
+    const extrasHtml = extras.length > 0 ? ` · Ativos: <strong>${extras.join(" · ")}</strong>` : "";
     pixStatus.innerHTML = data.hasPixKeyConfigured
-      ? `Status: <span class="tag-ok">Chave Pix configurada</span> (protegida no servidor)${apiNote}`
-      : `Status: <span class="tag-blk">Não configurada</span> — cadastre abaixo para emitir Pix Copia e Cola automático.`;
+      ? `Status: <span class="tag-ok">Chave Pix configurada</span> (protegida no servidor)${extrasHtml}${apiNote}`
+      : `Status: <span class="tag-blk">Chave Pix não configurada</span>${extrasHtml} — cadastre abaixo para emitir Pix Copia e Cola automático.`;
+    if (!isUserEditingInside("pixCard")) {
+      const tapEl = document.getElementById("tapToPayEnabledCheck");
+      const cashEl = document.getElementById("cashEnabledCheck");
+      if (tapEl) tapEl.checked = Boolean(dpo.tapToPayEnabled);
+      if (cashEl) cashEl.checked = Boolean(dpo.cashEnabled);
+    }
     const warnEl = document.getElementById("pixPrepaidWarning");
     if (warnEl) {
       const showWarn =
@@ -423,6 +439,14 @@ export function showLoggedIn(data) {
             if (state.gatewayMode !== "real") {
               btns.push(`<button type="button" class="secondary small" data-slot-action="advance" data-booking-id="${bid}">Avançar na Rota (Demo)</button>`);
             }
+          }
+          if (
+            !st?.paymentConfirmedByDriverAtIso &&
+            st?.paymentStatus !== "pay_on_pickup_confirmed" &&
+            st?.paymentStatus !== "paid_pix_api" &&
+            st?.paymentStatus !== "captured"
+          ) {
+            btns.push(`<button type="button" class="secondary small" data-slot-action="confirm-payment" data-booking-id="${bid}">💳 Confirmar Pagamento Recebido</button>`);
           }
           btns.push(`<button type="button" class="green small" data-slot-action="complete" data-booking-id="${bid}">🏁 Concluir Corrida</button>`);
           if (isInProgress) {
@@ -693,6 +717,7 @@ document.addEventListener("click", (ev) => {
     else if (slotAction === "status" && bid) updateRideStatus(bid, el.getAttribute("data-status"), el);
     else if (slotAction === "gps" && bid) sendRealGps(bid);
     else if (slotAction === "advance" && bid) advanceOnRoute(bid);
+    else if (slotAction === "confirm-payment" && bid) confirmPaymentReceived(bid, el);
     else if (slotAction === "complete" && bid) completeBooking(bid, el);
     else if (slotAction === "interrupt" && bid) cancelDriverBooking(bid, true, el);
     else if (slotAction === "cancel" && bid) cancelDriverBooking(bid, false, el);

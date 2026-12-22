@@ -167,9 +167,15 @@ export function initDefaultBlockInputs() {
 export function formatPayStatus(st) {
   const labels = {
     pay_on_pickup: "Pagar no Embarque",
+    pay_on_pickup_confirmed: "✓ Pagamento Confirmado no Embarque",
     pending_direct_pix: "Pix Direto Pendente",
     confirmed_direct_pix: "Pix Direto Confirmado",
+    awaiting_driver_payment_link: "Link Oficial do Motorista",
     paid_pix_api: "Pix Pago (API BCB e2eid)",
+    preauth_pending: "Pré-autorização Pendente",
+    preauth_held: "Pré-autorização Ativa (Hold)",
+    captured: "Capturado na Conta do Motorista",
+    voided: "Pré-autorização Liberada",
     refunding: "Estornando Pix...",
     refund_pending: "Estorno Pendente (Saldo/Erro)",
     refunded: "Estorno Pix Concluído",

@@ -76,6 +76,7 @@ export const EDITABLE_POLICY_KEYS = [
   "workingHours",
   "handoff",
   "defaultPaymentMode",
+  "acceptedPaymentMethods",
   "cancellationPolicy",
   "timezone",
 ] as const;

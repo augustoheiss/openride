@@ -998,6 +998,7 @@
               <label for="paymentModeSelect">Modo de pagamento padrão</label>
               <select id="paymentModeSelect">
                 <option value="pix_on_pickup">Pagar no Embarque via Pix Direto (R$ 0,00 taxa · acerto/estorno manual direto)</option>
+                <option value="tap_to_pay_on_pickup">Pagar no Embarque por Aproximação (Google Pay, Apple Pay, Cartão ou Pix)</option>
                 <option value="pix_api_prepaid">Pré-Pago via API Pix Própria (estorno automático BCB e2eid)</option>
               </select>
               <div id="pixPrepaidWarning" class="muted hidden" style="margin-top:6px;color:var(--amber);font-size:0.8rem;">
@@ -1021,13 +1022,37 @@
         </section>
 
         <section class="card hidden" id="pixCard">
-          <h2>💳 Chave Pix Privada &amp; Política de Acerto (0% Taxa Plataforma)</h2>
+          <h2>💳 Formas de Pagamento Direto (0% Taxa Plataforma)</h2>
           <div id="pixStatus" class="muted" style="margin-bottom:8px;">Status: verificando...</div>
           <div class="notice-box" style="margin-bottom:10px;font-size:0.83rem;">
-            <strong>Importante:</strong> No modo padrão <strong>Pagar no Embarque via Pix Direto</strong>, o cliente paga direto na sua chave Pix no início da viagem — o sistema não retém dinheiro e <strong>qualquer eventual estorno é feito manualmente por você</strong>. O estorno automático só existe se você configurar abaixo sua própria integração de API Pix bancária.
+            <strong>Importante:</strong> Todo pagamento vai <strong>100% direto para você</strong> — o OpenRide nunca retém saldo nem cobra comissão. No embarque, o passageiro confere seu carro e o PIN de 4 dígitos antes de pagar (Pix, aproximação Google Pay / Apple Pay / Cartão ou Dinheiro).
           </div>
           <label for="pixKeyInput">Atualizar Chave Pix (máx. 77 caracteres · protegida no servidor · nunca pública)</label>
-          <input id="pixKeyInput" maxlength="77" placeholder="Digite a nova chave Pix ou deixe vazio para remover" />
+          <input id="pixKeyInput" maxlength="77" placeholder="Deixe vazio para manter a chave atual ou informe a nova chave Pix" />
+
+          <div style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--border);display:grid;gap:8px;">
+            <strong style="font-size:0.88rem;">Outras formas aceitas direto por você (sem intermediário):</strong>
+            <label class="check-row">
+              <input id="tapToPayEnabledCheck" type="checkbox" />
+              <span>Aceito <strong>Cartão, Google Pay, Apple Pay ou Pix por aproximação</strong> no embarque (maquininha ou celular NFC — ex.: InfiniteTap, Mercado Pago Point Tap, PagBank, SumUp)</span>
+            </label>
+            <label class="check-row">
+              <input id="cashEnabledCheck" type="checkbox" />
+              <span>Aceito <strong>Dinheiro</strong> no embarque</span>
+            </label>
+            <div style="margin-top:4px;">
+              <label for="driverPaymentLinkInput">Link oficial de pagamento próprio (opcional · Cartão / Google Pay / Apple Pay)</label>
+              <input id="driverPaymentLinkInput" maxlength="300" placeholder="Ex.: https://checkout.infinitepay.io/seu-link (deixe vazio para manter)" />
+              <div class="muted" style="font-size:0.78rem;margin-top:4px;">
+                🛡️ Proteção anti-phishing: aceitamos apenas links HTTPS oficiais de <strong>InfinitePay, Mercado Pago, PagBank/PagSeguro, SumUp, Stripe ou Asaas</strong>. O link fica criptografado e só aparece ao passageiro após confirmar a corrida.
+              </div>
+              <label class="check-row" style="margin-top:6px;">
+                <input id="clearPaymentLinkCheck" type="checkbox" />
+                <span>Remover link de pagamento próprio salvo</span>
+              </label>
+            </div>
+          </div>
+
           <details class="dev-box" style="margin-top:12px;">
             <summary>Configuração avançada (opcional): API Pix própria para estorno automático</summary>
             <div class="notice-box" style="margin-top:10px;font-size:0.8rem;">
@@ -1052,7 +1077,7 @@
             <label for="pixApiTokenInput">Token de acesso da API Pix (armazenado com criptografia)</label>
             <input id="pixApiTokenInput" type="password" autocomplete="new-password" placeholder="Deixe vazio para manter o token atual" />
           </details>
-          <button type="button" class="green" data-action="savePixKey">Salvar Chave Pix Privada</button>
+          <button type="button" class="green" data-action="savePixKey">Salvar Formas de Pagamento</button>
           <div id="pixMsg" class="muted" style="margin-top:8px;"></div>
         </section>
 

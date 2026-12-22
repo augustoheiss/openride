@@ -664,13 +664,25 @@ export async function savePixKey() {
     const pixApiProvider = document.getElementById("pixApiProviderSelect").value;
     const apiBaseUrl = document.getElementById("pixApiBaseUrlInput").value.trim();
     const apiToken = document.getElementById("pixApiTokenInput").value.trim();
-    const body = { pixKey };
+    const tapToPayEl = document.getElementById("tapToPayEnabledCheck");
+    const cashEl = document.getElementById("cashEnabledCheck");
+    const linkEl = document.getElementById("driverPaymentLinkInput");
+    const clearLinkEl = document.getElementById("clearPaymentLinkCheck");
+    const body = {};
+    if (pixKey) body.pixKey = pixKey;
+    if (tapToPayEl) body.tapToPayEnabled = Boolean(tapToPayEl.checked);
+    if (cashEl) body.cashEnabled = Boolean(cashEl.checked);
+    if (clearLinkEl?.checked) {
+      body.driverPaymentLinkUrl = "";
+    } else if (linkEl && linkEl.value.trim()) {
+      body.driverPaymentLinkUrl = linkEl.value.trim();
+    }
     if (pixApiProvider) {
       body.pixApiProvider = pixApiProvider;
       if (apiBaseUrl) body.apiBaseUrl = apiBaseUrl;
       if (apiToken) body.apiToken = apiToken;
     }
-    const res = await fetch("/api/me/pix", {
+    const res = await fetch("/api/me/payment-methods", {
       method: "PUT",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
@@ -681,11 +693,13 @@ export async function savePixKey() {
     if (res.ok) {
       document.getElementById("pixKeyInput").value = "";
       document.getElementById("pixApiTokenInput").value = "";
-      msg.innerHTML = `<span class="ok">${data.hasPixKeyConfigured ? "Chave Pix salva com segurança!" : "Chave Pix removida."}</span>`;
-      if (window.openrideToast) window.openrideToast("Chave Pix atualizada!", "success");
+      if (linkEl) linkEl.value = "";
+      if (clearLinkEl) clearLinkEl.checked = false;
+      msg.innerHTML = `<span class="ok">Formas de pagamento direto salvas com segurança!</span>`;
+      if (window.openrideToast) window.openrideToast("Pagamentos diretos atualizados!", "success");
       await loadDashboard();
     } else {
-      msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Erro ao salvar Pix.")}</span>`;
+      msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Erro ao salvar formas de pagamento.")}</span>`;
     }
   });
 }

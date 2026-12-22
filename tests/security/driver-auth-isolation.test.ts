@@ -237,11 +237,12 @@ describe("Onda 3.5 — Modo Real, Auth Individual (Cookie HttpOnly), Isolamento 
     expect(crossWrite.status).toBe(403);
 
     // 7. Natural-language São Paulo capital intent (Avenida Paulista -> Aeroporto de Congonhas) + Real A2A Quote + AP2 Confirm + Pix BR Code
+    const futureDateYmd = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
     const parseRes = await fetch(`${gw.url}/api/public/parse-intent`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        text: "De Avenida Paulista para Aeroporto de Congonhas 2026-12-22 às 08h15",
+        text: `De Avenida Paulista para Aeroporto de Congonhas ${futureDateYmd} às 08h15`,
       }),
     });
     expect(parseRes.status).toBe(200);

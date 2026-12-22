@@ -80,8 +80,25 @@ export const HandoffPolicySchema = z.object({
 });
 export type HandoffPolicy = z.infer<typeof HandoffPolicySchema>;
 
-export const PaymentModeSchema = z.enum(["pix_on_pickup", "pix_api_prepaid"]);
+export const PaymentModeSchema = z.enum([
+  "pix_on_pickup",
+  "tap_to_pay_on_pickup",
+  "pix_api_prepaid",
+  "card_preauth_byok",
+]);
 export type PaymentMode = z.infer<typeof PaymentModeSchema>;
+
+export const PaymentMethodSchema = z.enum([
+  "pix_direct",
+  "pix_scheduled",
+  "pix_on_pickup",
+  "pix_api_prepaid",
+  "tap_to_pay_on_pickup",
+  "driver_payment_link",
+  "cash_on_pickup",
+  "card_preauth_byok",
+]);
+export type PaymentMethod = z.infer<typeof PaymentMethodSchema>;
 
 export const CancellationPolicySchema = z.object({
   /** Free 100% cancellation window immediately after confirming booking */
@@ -121,6 +138,8 @@ export const DriverPolicySchema = z.object({
   handoff: HandoffPolicySchema,
   compliance: ComplianceDeclarationSchema,
   defaultPaymentMode: PaymentModeSchema.default("pix_on_pickup"),
+  /** Wave 29 BYOP: optional explicit list of direct payment methods accepted by this driver */
+  acceptedPaymentMethods: z.array(PaymentMethodSchema).min(1).max(8).optional(),
   cancellationPolicy: CancellationPolicySchema.default({
     freeGraceMinutesAfterBooking: 5,
     freeCancelMinHoursBeforePickup: 1,
@@ -174,14 +193,6 @@ export const RideCounterOfferSchema = z.object({
   notes: z.string().max(400).default(""),
 });
 export type RideCounterOffer = z.infer<typeof RideCounterOfferSchema>;
-
-export const PaymentMethodSchema = z.enum([
-  "pix_direct",
-  "pix_scheduled",
-  "pix_on_pickup",
-  "pix_api_prepaid",
-]);
-export type PaymentMethod = z.infer<typeof PaymentMethodSchema>;
 
 export const RideConfirmCommandSchema = z.object({
   kind: z.literal("openride.confirm_booking"),
@@ -356,6 +367,7 @@ export const RejectionCodeSchema = z.enum([
   "DRIVER_NOT_VERIFIED",
   "DRIVER_CNH_EXPIRED",
   "PAYMENT_MODE_REQUIRED",
+  "PAYMENT_METHOD_NOT_ACCEPTED",
   "SCHEDULE_IN_PAST",
   "INVALID_CANCEL_TOKEN",
   "UNAUTHORIZED_FINANCE_ACCESS",
@@ -380,9 +392,15 @@ export type RideRejection = z.infer<typeof RideRejectionSchema>;
 
 export const PaymentSettlementStatusSchema = z.enum([
   "pay_on_pickup",
+  "pay_on_pickup_confirmed",
   "pending_direct_pix",
   "confirmed_direct_pix",
+  "awaiting_driver_payment_link",
   "paid_pix_api",
+  "preauth_pending",
+  "preauth_held",
+  "captured",
+  "voided",
   "refunding",
   "refund_pending",
   "refunded",
@@ -399,6 +417,13 @@ export const PaymentSettlementReceiptSchema = z.object({
   referralCreditCents: z.number().int().min(0),
   /** Optional official BCB EMV BR Code ("Pix Copia e Cola") payload when driver Pix key is configured */
   pixPayload: z.string().min(20).max(512).optional(),
+  /** Optional allowlisted direct checkout link owned by the driver (Google Pay / Apple Pay / Card) */
+  paymentLinkUrl: z.string().url().max(300).optional(),
+  paymentLinkProviderLabel: z.string().min(2).max(64).optional(),
+  /** Optional on-pickup contactless hints (e.g. Google Pay, Apple Pay, Card NFC, Pix) */
+  onPickupAcceptedHints: z.array(z.string().min(2).max(48)).max(6).optional(),
+  /** Timestamp when driver confirmed receiving direct on-pickup/link payment */
+  paymentConfirmedByDriverAtIso: z.string().datetime({ offset: true }).optional(),
   /** Official BCB endToEndId once Pix API payment is confirmed */
   endToEndId: z.string().min(8).max(64).optional(),
   refundId: z.string().min(4).max(64).optional(),
