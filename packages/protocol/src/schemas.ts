@@ -420,6 +420,10 @@ export const PaymentSettlementReceiptSchema = z.object({
   /** Optional allowlisted direct checkout link owned by the driver (Google Pay / Apple Pay / Card) */
   paymentLinkUrl: z.string().url().max(300).optional(),
   paymentLinkProviderLabel: z.string().min(2).max(64).optional(),
+  /** Optional BYOK Hold -> Capture checkout URL on the driver's own Stripe / Mercado Pago account */
+  preauthCheckoutUrl: z.string().url().max(600).optional(),
+  preauthProvider: z.enum(["stripe", "mercadopago", "byok_simulator"]).optional(),
+  externalPaymentId: z.string().min(4).max(128).optional(),
   /** Optional on-pickup contactless hints (e.g. Google Pay, Apple Pay, Card NFC, Pix) */
   onPickupAcceptedHints: z.array(z.string().min(2).max(48)).max(6).optional(),
   /** Timestamp when driver confirmed receiving direct on-pickup/link payment */

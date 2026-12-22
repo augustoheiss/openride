@@ -10,6 +10,7 @@ import type {
 } from "@openride/protocol";
 import type {
   BcbPixApiPaymentAdapter,
+  ByokCardGatewayAdapter,
   DriverPixAccountConfig,
 } from "@openride/mcp-driver-tools";
 import type { SqliteDriverFinanceStore } from "@openride/finance-engine";
@@ -204,6 +205,8 @@ export interface GatewayRouteContext {
   liveNotifications: LiveNotificationService;
   passenger: PassengerAgentClient;
   paymentAdapter: BcbPixApiPaymentAdapter;
+  byokCardGateway: ByokCardGatewayAdapter;
+  allowByokSimulator: boolean;
   whatsappAlertNotifier: WhatsAppAlertNotifierPort;
   emailAlertNotifier: EmailAlertNotifierPort;
   gatewayMandateKeys: MandateKeyPairJwk;

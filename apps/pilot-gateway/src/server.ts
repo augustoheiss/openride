@@ -28,6 +28,7 @@ import {
 } from "@openride/protocol";
 import {
   BcbPixApiPaymentAdapter,
+  ByokCardGatewayAdapter,
   OsmBrazilGeocoder,
   OsrmRoutingAdapter,
   SqliteScheduleLedger,
@@ -150,6 +151,7 @@ import {
   summarizeBookingRecordingStatus,
 } from "./routes/safety-recording-routes.js";
 import { createTelemetryDirectoryRouter } from "./routes/telemetry-directory-routes.js";
+import { createPaymentByokDriverRouter, createPaymentByokWebhookRouter, releaseByokPreAuthOnCancellation } from "./routes/payment-byok-routes.js";
 
 export { validateRealModeSecrets };
 
@@ -221,6 +223,8 @@ export interface PilotGatewayOptions {
   rideMonitorIntervalMs?: number;
   /** Optional custom fetch implementation for Google OAuth & Google Drive uploads (for tests) */
   googleOAuthFetchImpl?: typeof fetch;
+  byokCardFetchImpl?: typeof fetch;
+  allowByokSimulator?: boolean;
   /** Optional Google OAuth 2.0 credentials (defaults to OPENRIDE_GOOGLE_CLIENT_ID / SECRET env) */
   googleOAuth?: Partial<GoogleOAuthConfig> | null;
   /** Optional Wave 12 zero-card Maps Guardrail configuration (HERE / Geoapify / LocationIQ + SQLite cache) */
@@ -258,6 +262,7 @@ export interface RunningPilotGateway {
   mapsGovernor: MapsBudgetGovernor;
   liveNotifications: LiveNotificationService;
   paymentAdapter: BcbPixApiPaymentAdapter;
+  byokCardGateway: ByokCardGatewayAdapter;
   geocoder: GeocodingPort;
   telemetry: TelemetryEngine;
   directory: FederatedDirectoryService;
@@ -454,6 +459,8 @@ export async function startPilotGateway(
     (driverId) => auth.getPixApiConfig(driverId),
     { allowSimulatorFallback: allowPixSimulatorFallback },
   );
+  const allowByokSimulator = options.allowByokSimulator ?? (mode !== "real");
+  const byokCardGateway = new ByokCardGatewayAdapter((id) => auth.getDriverByokGatewayConfig(id), { fetchImpl: options.byokCardFetchImpl, allowSimulatorFallback: allowByokSimulator });
   const paymentPort = paymentAdapter;
 
   // Allow any registered driver in this closed network to issue/verify peer JWTs
@@ -1899,7 +1906,8 @@ export async function startPilotGateway(
     return next();
   });
 
-  // Mount WhatsApp webhook BEFORE express.json() so raw Buffer is preserved for HMAC-SHA256
+  // Mount WhatsApp & BYOK payment webhooks BEFORE express.json() so raw Buffer is preserved for HMAC-SHA256
+  app.use(createPaymentByokWebhookRouter({ mode, allowByokSimulator, auth, drivers, multiplexer, byokCardGateway, liveNotifications, nowFn, pushBookingTrackingUpdate, onTrace }));
   app.use(
     "/webhooks/whatsapp",
     createWhatsAppWebhookRouter({
@@ -2543,6 +2551,9 @@ export async function startPilotGateway(
           });
           explanation = `${began.explanation} Atenção: estorno ficou PENDENTE (${refundRes.reason}).`;
         }
+      } else if (began.needsByokPreAuthRelease && began.externalPaymentId) {
+        const rel = await releaseByokPreAuthOnCancellation({ byokCardGateway, nowFn }, { srv: input.srv, bookingId: input.bookingId, externalPaymentId: began.externalPaymentId, retainedCents: began.retainedCents, refundCents: began.refundCents, baseExplanation: began.explanation });
+        finalStatus = rel.finalStatus; explanation = rel.explanation;
       }
 
       const cancelledAtIso = began.settlement.cancelledAtIso ?? new Date().toISOString();
@@ -2622,6 +2633,8 @@ export async function startPilotGateway(
     liveNotifications,
     passenger,
     paymentAdapter,
+    byokCardGateway,
+    allowByokSimulator,
     whatsappAlertNotifier,
     emailAlertNotifier,
     gatewayMandateKeys,
@@ -2716,6 +2729,7 @@ export async function startPilotGateway(
   app.use(createOpenRequestsRouter(routeCtx));
   app.use(createCarpoolRouter(routeCtx));
   app.use(createSafetyRecordingRouter(routeCtx));
+  app.use(createPaymentByokDriverRouter(routeCtx));
 
 
   // Mount Wave 9.3 Sovereign Driver Wallet + Assistente Moeda / Sekundo API Router
@@ -2863,6 +2877,7 @@ export async function startPilotGateway(
     mapsGovernor,
     liveNotifications,
     paymentAdapter,
+    byokCardGateway,
     geocoder,
     telemetry,
     directory,
@@ -2880,29 +2895,19 @@ export async function startPilotGateway(
       for (const res of telemetrySseClients) res.end();
       telemetrySseClients.clear();
       telemetrySseByIp.clear();
-      for (const bucket of liveFeedSseClients.values()) {
-        for (const res of bucket) res.end();
-        bucket.clear();
+      for (const bucketMap of [
+        liveFeedSseClients,
+        driverAlertClients,
+        bookingTrackingClients,
+        shareTrackingClients,
+        openRequestStreamClients,
+      ]) {
+        for (const bucket of bucketMap.values()) {
+          for (const res of bucket) res.end();
+          bucket.clear();
+        }
+        bucketMap.clear();
       }
-      liveFeedSseClients.clear();
-      for (const bucket of driverAlertClients.values()) {
-        for (const res of bucket) res.end();
-        bucket.clear();
-      }
-      for (const bucket of bookingTrackingClients.values()) {
-        for (const res of bucket) res.end();
-        bucket.clear();
-      }
-      for (const bucket of shareTrackingClients.values()) {
-        for (const res of bucket) res.end();
-        bucket.clear();
-      }
-      shareTrackingClients.clear();
-      for (const bucket of openRequestStreamClients.values()) {
-        for (const res of bucket) res.end();
-        bucket.clear();
-      }
-      openRequestStreamClients.clear();
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
       });

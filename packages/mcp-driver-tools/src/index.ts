@@ -5,4 +5,5 @@ export * from "./ledger/sqlite-schedule-ledger.js";
 export * from "./payment/simulated-pix-adapter.js";
 export * from "./payment/brcode-pix-adapter.js";
 export * from "./payment/bcb-pix-api-adapter.js";
+export * from "./payment/byok-card-gateway-adapter.js";
 export * from "./server.js";

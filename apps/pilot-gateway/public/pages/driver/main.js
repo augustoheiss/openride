@@ -1,6 +1,6 @@
 import { deriveBoardingCode, escapeHtml, formatCents, formatLocalPtBr, formatPayStatus, initDefaultBlockInputs, isUserEditingInside, normalizeSlugPreview, normalizeWaDigits, state } from "./state.js";
 import { applyCpkToPolicyGuard, createFinanceApiKey, deleteFinanceEntry, downloadWalletCsv, importWalletCsv, issueFinanceA2aToken, loadWalletConfigAndKeys, loadWalletSummary, onFinanceTypeChange, renderWalletPrivacyBanner, revokeFinanceApiKey, saveVehicleAndGoals, setWalletPeriod, submitFinanceEntry, submitManualShift, toggleFinanceCloudOptIn } from "./wallet.js";
-import { addTrustedPeer, beginTotp2faSetup, cancelTwoFaLogin, changeDriverPassword, confirmTotp2faSetup, deleteDriverAvatar, deleteMyDriverAccount, disableDriver2fa, disconnectDriverGoogleDrive, enableEmail2fa, exportMyLgpdData, initAccountListeners, loadDashboard, loadDriverVehicleCatalogOnce, loadPeers, logout, removeTrustedPeer, renderAvatarAndPrivacy, renderDriverGoogleDriveStatus, renderGoogleLinkStatus, renderTwoFactorSection, renderWhatsAppAlertPrefs, revokeAllTrustedDevices, savePixKey, savePolicy, saveProfilePrivacy, saveVehicleInfo, saveWhatsAppAlertPrefs, sendEmailAlertTest, sendWhatsAppAlertTest, startDriverGoogleLink, unlinkDriverGoogle, uploadDriverAvatar } from "./account.js";
+import { addTrustedPeer, beginTotp2faSetup, cancelTwoFaLogin, changeDriverPassword, confirmTotp2faSetup, deleteDriverAvatar, deleteMyDriverAccount, disableDriver2fa, disconnectDriverGoogleDrive, enableEmail2fa, exportMyLgpdData, initAccountListeners, loadDashboard, loadDriverVehicleCatalogOnce, loadPeers, logout, removeTrustedPeer, renderAvatarAndPrivacy, renderDriverGoogleDriveStatus, renderGoogleLinkStatus, renderTwoFactorSection, renderWhatsAppAlertPrefs, revokeAllTrustedDevices, saveByokGateway, savePixKey, savePolicy, saveProfilePrivacy, saveVehicleInfo, saveWhatsAppAlertPrefs, sendEmailAlertTest, sendWhatsAppAlertTest, startDriverGoogleLink, unlinkDriverGoogle, uploadDriverAvatar } from "./account.js";
 import { connectLiveAlerts, disableDriverWebPush, enableBrowserNotifications, enableDriverWebPush, initDriverGpsMap, initGpsPushListeners, openLiveCentralWindow, renderDriverPushButtonState, restorePersistedOnlineState, sendBasePositionOnline, sendDriverBookingNudge, toggleDriverLiveGps } from "./gps-push.js";
 import { renderKycCard, uploadKycDocument } from "./kyc.js";
 import { acceptOpenRequest, advanceOnRoute, blockWindow, cancelDriverBooking, closeDriverChat, closeDriverSafetyModal, completeBooking, confirmPaymentReceived, declineDirectRequest, initRidesChatListeners, loadOpenRequests, openDriverChat, openDriverSafetyModal, retryRefund, sendRealGps, submitDriverPassengerRecommendation, triggerDriverSos, unblockWindow, updateRideStatus } from "./rides-chat.js";
@@ -214,6 +214,22 @@ export function showLoggedIn(data) {
       const cashEl = document.getElementById("cashEnabledCheck");
       if (tapEl) tapEl.checked = Boolean(dpo.tapToPayEnabled);
       if (cashEl) cashEl.checked = Boolean(dpo.cashEnabled);
+      const bg = data.byokGateway || {};
+      const byokSel = document.getElementById("byokProviderSelect");
+      const byokChk = document.getElementById("byokEnabledCheck");
+      if (byokSel && (bg.provider === "stripe" || bg.provider === "mercadopago")) byokSel.value = bg.provider;
+      if (byokChk) byokChk.checked = Boolean(bg.enabled);
+    }
+    const bgStatus = document.getElementById("byokGatewayStatus");
+    const bgUrl = document.getElementById("byokWebhookUrlCode");
+    if (bgUrl && data.byokGateway?.webhookUrl) bgUrl.textContent = data.byokGateway.webhookUrl;
+    if (bgStatus) {
+      const bg = data.byokGateway || {};
+      bgStatus.innerHTML = bg.ready
+        ? `Status: <span class="tag-ok">Ativo (${escapeHtml(bg.provider)})</span> · Pré-autorização Hold → Capture habilitada`
+        : bg.hasSecretKey || bg.hasWebhookSecret
+          ? `Status: <span class="tag-blk">Incompleto</span> (chave=${bg.hasSecretKey ? "OK" : "falta"} · webhook=${bg.hasWebhookSecret ? "OK" : "falta"})`
+          : `Status: <span class="muted">Desativado (opcional)</span>`;
     }
     const warnEl = document.getElementById("pixPrepaidWarning");
     if (warnEl) {
@@ -658,6 +674,8 @@ const DRIVER_CLICK_ACTIONS = {
   enableBrowserNotifications: () => enableBrowserNotifications(),
   savePolicy: () => savePolicy(),
   savePixKey: () => savePixKey(),
+  saveByokGateway: () => saveByokGateway(false),
+  clearByokGateway: () => saveByokGateway(true),
   uploadDriverAvatar: () => uploadDriverAvatar(),
   deleteDriverAvatar: () => deleteDriverAvatar(),
   saveVehicleInfo: () => saveVehicleInfo(),

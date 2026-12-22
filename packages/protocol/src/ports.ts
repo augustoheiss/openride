@@ -114,6 +114,8 @@ export interface BookingSettlementRecord {
   cancelTokenHash?: string;
   paymentConfirmedByDriverAtIso?: string;
   paymentConfirmedNote?: string;
+  externalPaymentId?: string;
+  externalPaymentProvider?: string;
   bookedAtIso: string;
   updatedAtIso: string;
 }
@@ -244,6 +246,9 @@ export type BeginCancellationResult =
   | {
       ok: true;
       needsPixApiRefund: boolean;
+      needsByokPreAuthRelease?: boolean;
+      externalPaymentId?: string;
+      externalPaymentProvider?: string;
       endToEndId?: string;
       refundId?: string;
       refundCents: number;
@@ -321,6 +326,44 @@ export interface ScheduleLedgerPort {
     confirmedAtIso?: string,
     note?: string,
   ): MarkPaymentReceivedResult;
+  recordByokPreAuthCreated?(input: {
+    driverId: string;
+    bookingId: string;
+    externalPaymentId: string;
+    provider: string;
+    initialStatus?: "preauth_pending" | "preauth_held";
+    nowIso?: string;
+  }): BookingSettlementRecord | null;
+  recordByokPreAuthHeld?(input: {
+    driverId: string;
+    bookingId: string;
+    externalPaymentId: string;
+    provider: string;
+    nowIso?: string;
+  }): BookingSettlementRecord | null;
+  claimByokPreAuthForCapture?(
+    driverId: string,
+    bookingId: string,
+    nowIso?: string,
+  ): {
+    ok: true;
+    externalPaymentId: string;
+    provider: string;
+    grossFareCents: number;
+    settlement: BookingSettlementRecord;
+  } | {
+    ok: false;
+    reason: string;
+  };
+  completeByokPreAuthTransition?(input: {
+    driverId: string;
+    bookingId: string;
+    status: "captured" | "voided";
+    retainedCents?: number;
+    refundedCents?: number;
+    note?: string;
+    nowIso?: string;
+  }): BookingSettlementRecord | null;
   upsertBookingTracking(input: {
     bookingId: string;
     driverId: string;

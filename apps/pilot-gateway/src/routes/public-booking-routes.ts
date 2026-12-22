@@ -1,4 +1,5 @@
 import express from "express";
+import { rateLimit } from "express-rate-limit";
 import {
   CANONICAL_SERVICE_ROLES,
   OPENRIDE_APP_VERSION,
@@ -50,9 +51,18 @@ import {
   hashTrackingShareToken,
 } from "../passenger-reputation.js";
 import { type GatewayRouteContext } from "./gateway-context.js";
+import { MAX_BYOK_PREAUTH_ADVANCE_MS, createByokCardHoldForBooking } from "./payment-byok-routes.js";
 
 export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Router {
   const router = express.Router();
+  const publicConfirmMiddlewareLimit = rateLimit({
+    windowMs: 60_000,
+    limit: 120,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    validate: { xForwardedForHeader: false },
+    message: { error: "Muitas confirmações em sequência. Aguarde um instante." },
+  });
   const {
     agentIdentities,
     alertTestIpRateLimiter,
@@ -736,7 +746,7 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
       }
     });
 
-  router.post("/api/public/confirm", async (req, res) => {
+  router.post("/api/public/confirm", publicConfirmMiddlewareLimit, async (req, res) => {
       const confirmRateKey = `confirm:${getClientIp(req)}`;
       const confirmRate = publicConfirmRateLimiter.check(confirmRateKey);
       if (!confirmRate.allowed) {
@@ -789,17 +799,28 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
             error: "Esta cotação pertence a uma conta de passageiro autenticada.",
           });
         }
-        const passengerId = paxSession
-          ? paxSession.passengerId
-          : rawBodyPassengerId || (cached?.passengerId?.startsWith("guest_") ? cached.passengerId : "");
-        if (!passengerId) {
-          return res.status(400).json({ error: "Identificador de passageiro ausente." });
-        }
-        if (cached?.passengerId && cached.passengerId !== passengerId) {
-          return res.status(403).json({
-            code: "QUOTE_PASSENGER_MISMATCH",
-            error: "Esta cotação pertence a outro passageiro.",
-          });
+        let passengerId: string;
+        if (paxSession) {
+          passengerId = paxSession.passengerId;
+          if (cached?.passengerId && cached.passengerId !== passengerId) {
+            return res.status(403).json({
+              code: "QUOTE_PASSENGER_MISMATCH",
+              error: "Esta cotação pertence a outro passageiro.",
+            });
+          }
+        } else if (cached?.passengerId) {
+          if (rawBodyPassengerId && rawBodyPassengerId !== cached.passengerId) {
+            return res.status(403).json({
+              code: "QUOTE_PASSENGER_MISMATCH",
+              error: "Esta cotação pertence a outro passageiro.",
+            });
+          }
+          passengerId = cached.passengerId;
+        } else {
+          if (!rawBodyPassengerId) {
+            return res.status(400).json({ error: "Identificador de passageiro ausente." });
+          }
+          passengerId = rawBodyPassengerId;
         }
         // Wave-29 anti-self-farming: also guard after handoff in case providerDriverId resolves to caller's own driver account
         if (auth.isSameIdentityAsDriver(offer.providerDriverId, passengerId)) {
@@ -867,6 +888,28 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
             code: "PAYMENT_METHOD_NOT_ACCEPTED",
             error: "Este motorista não possui link oficial de pagamento ativo no momento.",
           });
+        }
+        if (targetSrv && chosenPaymentMethod === "card_preauth_byok") {
+          if (!cached) {
+            return res.status(404).json({
+              error: "Cotação expirada ou não encontrada para pré-autorização de cartão.",
+            });
+          }
+          const byokSummary = auth.getDriverByokGatewaySummary(targetSrv.driverId);
+          if (!byokSummary.ready) {
+            return res.status(422).json({
+              code: "PAYMENT_METHOD_NOT_ACCEPTED",
+              error: "Este motorista não possui gateway próprio de pré-autorização (BYOK) ativo.",
+            });
+          }
+          const schedMs = Date.parse(offer.scheduledAtIso);
+          if (Number.isFinite(schedMs) && schedMs - nowFn().getTime() > MAX_BYOK_PREAUTH_ADVANCE_MS) {
+            return res.status(422).json({
+              code: "PREAUTH_WINDOW_TOO_FAR",
+              error:
+                "A pré-autorização no cartão/Google Pay só está disponível para corridas em até 5 dias (limite de validade das bandeiras). Para datas mais distantes, escolha pagar no embarque (aproximação ou Pix).",
+            });
+          }
         }
         const rawPassengerContact =
           typeof req.body?.passengerContact === "string"
@@ -1029,6 +1072,23 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
                 viaHandoffFromDriverId: r.viaHandoffFromDriverId,
               });
               rememberCancelToken(cmd.idempotencyKey, passengerCancelToken);
+
+              if (r.paymentSettlement.method === "card_preauth_byok") {
+                const preauth = await createByokCardHoldForBooking(ctx, {
+                  driverId: r.providerDriverId,
+                  driverDisplayName: r.providerDisplayName,
+                  bookingId: r.bookingId,
+                  fareCents: r.fareCents,
+                  idempotencyKey: cmd.idempotencyKey,
+                  req,
+                });
+                if (preauth.ok) {
+                  r.paymentSettlement.preauthCheckoutUrl = preauth.checkoutUrl;
+                  r.paymentSettlement.preauthProvider = preauth.provider;
+                  r.paymentSettlement.externalPaymentId = preauth.externalPaymentId;
+                  r.paymentSettlement.status = preauth.status;
+                }
+              }
 
               // SEC-P0-3: Do NOT store/expose driver home baseLocation while booking is only CONFIRMED!
               targetSrv.ledger.upsertBookingTracking({

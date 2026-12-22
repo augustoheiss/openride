@@ -215,7 +215,7 @@ function renderLiveTrackingUpdate(snap) {
     }
   }
 
-  // Bilateral payment confirmation live badge (Wave 29 BYOP)
+  // Bilateral payment confirmation & BYOK pre-auth live status badge (Wave 29)
   const payBadge = document.getElementById("paymentConfirmedLiveBadge");
   if (payBadge) {
     const payDone = Boolean(
@@ -224,7 +224,25 @@ function renderLiveTrackingUpdate(snap) {
         snap.paymentStatus === "paid_pix_api" ||
         snap.paymentStatus === "captured",
     );
+    payBadge.textContent =
+      snap.paymentStatus === "captured"
+        ? "✅ Cobrança capturada no embarque direto na conta do motorista!"
+        : "✅ Pagamento confirmado pelo motorista!";
     payBadge.classList.toggle("hidden", !payDone);
+  }
+  const preauthStatusEl = document.getElementById("byokPreauthStatusText");
+  const preauthBtnEl = document.getElementById("byokPreauthCheckoutBtn");
+  if (preauthStatusEl && snap.paymentMethod === "card_preauth_byok") {
+    if (snap.paymentStatus === "preauth_held") {
+      preauthStatusEl.textContent = "🔒 Limite pré-autorizado com sucesso! A cobrança só será capturada quando você informar o PIN no embarque.";
+      preauthBtnEl?.classList.add("hidden");
+    } else if (snap.paymentStatus === "captured") {
+      preauthStatusEl.textContent = "✅ Pré-autorização capturada no embarque direto na conta do motorista.";
+      preauthBtnEl?.classList.add("hidden");
+    } else if (snap.paymentStatus === "voided") {
+      preauthStatusEl.textContent = "🔓 Pré-autorização liberada (void) automaticamente no seu cartão/Google Pay.";
+      preauthBtnEl?.classList.add("hidden");
+    }
   }
 
   // Bilateral boarding status badge
@@ -1582,6 +1600,36 @@ async function renderConfirmedReceipt(data, pickup, dropoff) {
         r.paymentSettlement?.status === "captured",
     );
     payBadgeInit.classList.toggle("hidden", !paidNow);
+  }
+  const preauthBox = document.getElementById("byokPreauthBox");
+  const preauthBtn = document.getElementById("byokPreauthCheckoutBtn");
+  const preauthTxt = document.getElementById("byokPreauthStatusText");
+  if (preauthBox && preauthBtn && preauthTxt) {
+    if (payMethod === "card_preauth_byok") {
+      const safePreauth =
+        r.paymentSettlement?.preauthCheckoutUrl && isSafeHttpsUrl(r.paymentSettlement.preauthCheckoutUrl)
+          ? r.paymentSettlement.preauthCheckoutUrl
+          : null;
+      const provLabel =
+        r.paymentSettlement?.preauthProvider === "mercadopago"
+          ? "Mercado Pago"
+          : r.paymentSettlement?.preauthProvider === "stripe"
+            ? "Stripe"
+            : "Gateway próprio";
+      preauthTxt.textContent =
+        r.paymentSettlement?.status === "preauth_held"
+          ? `🔒 Limite pré-autorizado (${provLabel}) · Só cobra ao informar o PIN no embarque.`
+          : `⏳ Aguardando reserva de limite (${provLabel}) · Valor: R$ ${formatBrl(r.fareBrl)} direto para ${r.providerDisplayName}.`;
+      if (safePreauth && r.paymentSettlement?.status !== "preauth_held" && r.paymentSettlement?.status !== "captured") {
+        preauthBtn.href = safePreauth;
+        preauthBtn.classList.remove("hidden");
+      } else {
+        preauthBtn.classList.add("hidden");
+      }
+      preauthBox.classList.remove("hidden");
+    } else {
+      preauthBox.classList.add("hidden");
+    }
   }
   const linkBox = document.getElementById("driverPaymentLinkBox");
   const linkBtn = document.getElementById("driverPaymentLinkBtn");
@@ -2968,6 +3016,7 @@ async function requestQuote() {
           tap_to_pay_on_pickup: "Cartão / Google Pay / Apple Pay por aproximação no embarque",
           driver_payment_link: "Link oficial do motorista (Cartão / Google Pay / Apple Pay)",
           cash_on_pickup: "Dinheiro no embarque",
+          card_preauth_byok: "Cartão / Google Pay / Apple Pay Online (Pré-autorização — só cobra no embarque)",
           pix_api_prepaid: "Pix antecipado via API do motorista (estorno automático)",
         };
         paySel.innerHTML = "";
