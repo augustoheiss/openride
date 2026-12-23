@@ -16,6 +16,7 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
     emailAlertNotifier,
     emailLoginRateLimiter,
     emailResetRateLimiter,
+    enrichOpenRequestWithDispatchSummary,
     executeSafeCancellation,
     forgotIpRateLimiter,
     forgotPasswordRateLimiter,
@@ -467,7 +468,9 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
           tracking,
         };
       });
-      const openRequests = openRideBoard.listRequestsByPassenger(pax.passengerId, 30);
+      const openRequests = openRideBoard
+        .listRequestsByPassenger(pax.passengerId, 30)
+        .map((r) => enrichOpenRequestWithDispatchSummary(r));
       const carpoolBookings = carpoolStore.listByPassenger(pax.passengerId);
       const profileStats = getPassengerReputation(pax.passengerId);
       return res.json({

@@ -80,6 +80,46 @@ export type VoidByokPreAuthResult =
       reason: string;
     };
 
+export interface RefundCapturedByokInput {
+  driverId: string;
+  bookingId: string;
+  externalPaymentId: string;
+  refundAmountCents: number;
+  reason?: string;
+  idempotencyKey: string;
+}
+
+export type RefundCapturedByokResult =
+  | {
+      ok: true;
+      provider: ByokCardGatewayProvider;
+      externalPaymentId: string;
+      refundedAmountCents: number;
+      providerReference: string;
+    }
+  | {
+      ok: false;
+      code: "GATEWAY_NOT_CONFIGURED" | "INVALID_STATE" | "PROVIDER_ERROR";
+      reason: string;
+    };
+
+export type FetchMercadoPagoPaymentResult =
+  | {
+      ok: true;
+      id: string;
+      status: string;
+      currencyId: string;
+      transactionAmountCents: number;
+      externalReference?: string;
+      metadataDriverId?: string;
+      metadataBookingId?: string;
+    }
+  | {
+      ok: false;
+      code: "GATEWAY_NOT_CONFIGURED" | "PROVIDER_ERROR";
+      reason: string;
+    };
+
 // Hardcoded official API bases (RT-29-4: drivers NEVER supply arbitrary gateway hosts -> zero SSRF)
 const STRIPE_API_BASE = "https://api.stripe.com/v1";
 const MERCADOPAGO_API_BASE = "https://api.mercadopago.com";
@@ -187,12 +227,13 @@ interface SimulatedPreAuthRecord {
   externalPaymentId: string;
   amountCents: number;
   capturedCents: number;
-  status: "preauth_pending" | "preauth_held" | "captured" | "voided";
+  refundedCents: number;
+  status: "preauth_pending" | "preauth_held" | "captured" | "voided" | "refunded";
   checkoutUrl: string;
 }
 
 /**
- * Deterministic in-memory Hold -> Capture / Void simulator for local development and security tests.
+ * Deterministic in-memory Hold -> Capture / Void / Refund simulator for local development and security tests.
  * Enforces strict single-terminal state machine (cannot capture after void, cannot void after capture).
  */
 export class InMemoryByokCardSimulator {
@@ -200,6 +241,7 @@ export class InMemoryByokCardSimulator {
   public createCalls = 0;
   public captureCalls = 0;
   public voidCalls = 0;
+  public refundCalls = 0;
 
   createPreAuth(input: CreateByokPreAuthInput): CreateByokPreAuthResult {
     this.createCalls += 1;
@@ -221,6 +263,7 @@ export class InMemoryByokCardSimulator {
       externalPaymentId: extId,
       amountCents: input.amountCents,
       capturedCents: 0,
+      refundedCents: 0,
       status: "preauth_pending",
       checkoutUrl,
     });
@@ -297,7 +340,7 @@ export class InMemoryByokCardSimulator {
         providerReference: `void_sim_${rec.externalPaymentId.slice(-10)}`,
       };
     }
-    if (rec.status === "captured") {
+    if (rec.status === "captured" || rec.status === "refunded") {
       return {
         ok: false,
         code: "INVALID_STATE",
@@ -310,6 +353,42 @@ export class InMemoryByokCardSimulator {
       provider: "byok_simulator",
       externalPaymentId: rec.externalPaymentId,
       providerReference: `void_sim_${rec.externalPaymentId.slice(-10)}`,
+    };
+  }
+
+  refundCaptured(input: RefundCapturedByokInput): RefundCapturedByokResult {
+    this.refundCalls += 1;
+    const rec = [...this.records.values()].find(
+      (r) => r.externalPaymentId === input.externalPaymentId && r.driverId === input.driverId,
+    );
+    if (!rec) {
+      return { ok: false, code: "INVALID_STATE", reason: "Cobrança BYOK não encontrada no simulador." };
+    }
+    if (rec.status === "refunded") {
+      return {
+        ok: true,
+        provider: "byok_simulator",
+        externalPaymentId: rec.externalPaymentId,
+        refundedAmountCents: rec.refundedCents,
+        providerReference: `re_sim_${rec.externalPaymentId.slice(-10)}`,
+      };
+    }
+    if (rec.status !== "captured") {
+      return {
+        ok: false,
+        code: "INVALID_STATE",
+        reason: `Estorno bloqueado: pagamento está em estado '${rec.status}'.`,
+      };
+    }
+    const capped = Math.min(rec.capturedCents || rec.amountCents, Math.max(1, Math.round(input.refundAmountCents)));
+    rec.refundedCents = capped;
+    rec.status = "refunded";
+    return {
+      ok: true,
+      provider: "byok_simulator",
+      externalPaymentId: rec.externalPaymentId,
+      refundedAmountCents: capped,
+      providerReference: `re_sim_${rec.externalPaymentId.slice(-10)}`,
     };
   }
 
@@ -641,20 +720,22 @@ export class ByokCardGatewayAdapter {
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
       if (cfg.provider === "stripe") {
-        const res = await fetchFn(
-          `${STRIPE_API_BASE}/payment_intents/${encodeURIComponent(input.externalPaymentId)}/cancel`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${cfg.secretKey}`,
-              "Content-Type": "application/x-www-form-urlencoded",
-              "Idempotency-Key": `openride:void:${input.idempotencyKey}`.slice(0, 120),
-            },
-            body: "cancellation_reason=requested_by_customer",
-            signal: controller.signal,
-            redirect: "error",
+        // Expire uncompleted Checkout Sessions (cs_*) cleanly; cancel PaymentIntents (pi_*) otherwise
+        const isCheckoutSession = input.externalPaymentId.startsWith("cs_");
+        const endpoint = isCheckoutSession
+          ? `${STRIPE_API_BASE}/checkout/sessions/${encodeURIComponent(input.externalPaymentId)}/expire`
+          : `${STRIPE_API_BASE}/payment_intents/${encodeURIComponent(input.externalPaymentId)}/cancel`;
+        const res = await fetchFn(endpoint, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${cfg.secretKey}`,
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Idempotency-Key": `openride:void:${input.idempotencyKey}`.slice(0, 120),
           },
-        );
+          body: isCheckoutSession ? "" : "cancellation_reason=requested_by_customer",
+          signal: controller.signal,
+          redirect: "error",
+        });
         const data = (await res.json().catch(() => ({}))) as { id?: string; error?: { message?: string } };
         if (!res.ok) {
           return {
@@ -705,6 +786,210 @@ export class ByokCardGatewayAdapter {
         ok: false,
         code: "PROVIDER_ERROR",
         reason: `Falha de rede ao liberar pré-autorização: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Refunds an already-captured BYOK card payment on the driver's OWN Stripe / Mercado Pago account
+   * (e.g. when a driver cancels/interrupts a ride after boarding PIN capture).
+   */
+  async refundCapturedPayment(input: RefundCapturedByokInput): Promise<RefundCapturedByokResult> {
+    if (!Number.isSafeInteger(input.refundAmountCents) || input.refundAmountCents <= 0) {
+      return {
+        ok: false,
+        code: "INVALID_STATE",
+        reason: "Valor de estorno BYOK deve ser inteiro positivo em centavos.",
+      };
+    }
+    const cfg = this.resolveConfig(input.driverId);
+    if (!cfg || !cfg.enabled) {
+      return {
+        ok: false,
+        code: "GATEWAY_NOT_CONFIGURED",
+        reason: "Gateway BYOK não configurado para este motorista.",
+      };
+    }
+    if (cfg.provider === "byok_simulator") {
+      if (!this.allowSimulatorFallback) {
+        return {
+          ok: false,
+          code: "GATEWAY_NOT_CONFIGURED",
+          reason: "Simulador BYOK desativado em modo real.",
+        };
+      }
+      return this.simulator.refundCaptured(input);
+    }
+    if (!cfg.secretKey) {
+      return {
+        ok: false,
+        code: "GATEWAY_NOT_CONFIGURED",
+        reason: "Credencial do gateway BYOK ausente.",
+      };
+    }
+
+    const fetchFn = this.getFetch();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    try {
+      if (cfg.provider === "stripe") {
+        const form = new URLSearchParams();
+        form.set("payment_intent", input.externalPaymentId);
+        form.set("amount", String(Math.round(input.refundAmountCents)));
+        form.set("reason", "requested_by_customer");
+        const res = await fetchFn(`${STRIPE_API_BASE}/refunds`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${cfg.secretKey}`,
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Idempotency-Key": `openride:refund:${input.idempotencyKey}`.slice(0, 120),
+          },
+          body: form.toString(),
+          signal: controller.signal,
+          redirect: "error",
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          id?: string;
+          amount?: number;
+          error?: { message?: string };
+        };
+        if (!res.ok) {
+          return {
+            ok: false,
+            code: "PROVIDER_ERROR",
+            reason: `Stripe recusou estorno (HTTP ${res.status}): ${data.error?.message || "erro"}.`,
+          };
+        }
+        return {
+          ok: true,
+          provider: "stripe",
+          externalPaymentId: input.externalPaymentId,
+          refundedAmountCents: Number(data.amount ?? input.refundAmountCents),
+          providerReference: String(data.id || input.externalPaymentId),
+        };
+      }
+
+      const res = await fetchFn(
+        `${MERCADOPAGO_API_BASE}/v1/payments/${encodeURIComponent(input.externalPaymentId)}/refunds`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${cfg.secretKey}`,
+            "Content-Type": "application/json",
+            "X-Idempotency-Key": `openride:refund:${input.idempotencyKey}`.slice(0, 120),
+          },
+          body: JSON.stringify({
+            amount: Number((input.refundAmountCents / 100).toFixed(2)),
+          }),
+          signal: controller.signal,
+          redirect: "error",
+        },
+      );
+      const data = (await res.json().catch(() => ({}))) as { id?: string | number; message?: string };
+      if (!res.ok) {
+        return {
+          ok: false,
+          code: "PROVIDER_ERROR",
+          reason: `Mercado Pago recusou estorno (HTTP ${res.status}): ${data.message || "erro"}.`,
+        };
+      }
+      return {
+        ok: true,
+        provider: "mercadopago",
+        externalPaymentId: input.externalPaymentId,
+        refundedAmountCents: input.refundAmountCents,
+        providerReference: String(data.id ?? input.externalPaymentId),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        code: "PROVIDER_ERROR",
+        reason: `Falha de rede ao estornar pagamento BYOK: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Authoritatively fetches a Mercado Pago payment directly from api.mercadopago.com using the driver's
+   * encrypted access token. Required because Mercado Pago's `x-signature` header signs ONLY
+   * `id`, `request-id` and `ts` — NOT the JSON webhook body (prevents body-tampering attacks!).
+   */
+  async fetchMercadoPagoPayment(
+    driverId: string,
+    paymentId: string,
+  ): Promise<FetchMercadoPagoPaymentResult> {
+    const cleanId = paymentId.trim();
+    if (!/^[A-Za-z0-9_-]{4,64}$/.test(cleanId)) {
+      return { ok: false, code: "PROVIDER_ERROR", reason: "Identificador de pagamento Mercado Pago inválido." };
+    }
+    const cfg = this.resolveConfig(driverId);
+    if (!cfg || !cfg.enabled || cfg.provider !== "mercadopago" || !cfg.secretKey) {
+      return {
+        ok: false,
+        code: "GATEWAY_NOT_CONFIGURED",
+        reason: "Gateway Mercado Pago não configurado para este motorista.",
+      };
+    }
+
+    const fetchFn = this.getFetch();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    try {
+      const res = await fetchFn(
+        `${MERCADOPAGO_API_BASE}/v1/payments/${encodeURIComponent(cleanId)}`,
+        {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${cfg.secretKey}`,
+            Accept: "application/json",
+          },
+          signal: controller.signal,
+          redirect: "error",
+        },
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        id?: string | number;
+        status?: string;
+        currency_id?: string;
+        transaction_amount?: number;
+        external_reference?: string;
+        metadata?: Record<string, unknown>;
+        message?: string;
+      };
+      if (!res.ok || data.id === undefined || !data.status) {
+        return {
+          ok: false,
+          code: "PROVIDER_ERROR",
+          reason: `Mercado Pago não confirmou pagamento '${cleanId}' (HTTP ${res.status}): ${data.message || "indisponível"}.`,
+        };
+      }
+      const amt = Number(data.transaction_amount ?? 0);
+      return {
+        ok: true,
+        id: String(data.id),
+        status: String(data.status).toLowerCase(),
+        currencyId: String(data.currency_id ?? "").toUpperCase(),
+        transactionAmountCents: Number.isFinite(amt) ? Math.round(amt * 100) : 0,
+        externalReference:
+          typeof data.external_reference === "string" ? data.external_reference.trim() : undefined,
+        metadataDriverId:
+          data.metadata?.openride_driver_id !== undefined
+            ? String(data.metadata.openride_driver_id).trim()
+            : undefined,
+        metadataBookingId:
+          data.metadata?.openride_booking_id !== undefined
+            ? String(data.metadata.openride_booking_id).trim()
+            : undefined,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        code: "PROVIDER_ERROR",
+        reason: `Falha ao verificar pagamento Mercado Pago: ${err instanceof Error ? err.message : String(err)}`,
       };
     } finally {
       clearTimeout(timer);

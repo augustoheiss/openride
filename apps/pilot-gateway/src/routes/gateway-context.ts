@@ -284,6 +284,10 @@ export interface GatewayRouteContext {
     options?: { ignoreCooldown?: boolean },
   ) => Promise<void>;
   dispatchOpenRideAlerts: (request: OpenRideRequestPublic) => Promise<void>;
+  enrichOpenRequestWithDispatchSummary: (
+    request: OpenRideRequestPublic,
+    options?: { persistEligibleCount?: boolean; nowMs?: number },
+  ) => OpenRideRequestPublic;
   notifyDriverBooking: (input: {
     driverId: string;
     bookingId: string;

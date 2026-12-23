@@ -13,6 +13,27 @@ export type OpenRideRequestStatus = "OPEN" | "CLAIMED" | "DECLINED" | "CANCELLED
 
 export type OpenRideVisibility = "open" | "direct_only" | "trusted_network";
 
+export type OpenRideDispatchPhase =
+  | "dispatching"
+  | "priority_window"
+  | "awaiting_drivers"
+  | "no_drivers_nearby"
+  | "matched"
+  | "declined"
+  | "cancelled"
+  | "expired";
+
+export interface OpenRideDispatchSummary {
+  phase: OpenRideDispatchPhase;
+  eligibleDriversCount: number;
+  notifiedDriversCount: number;
+  declinedDriversCount: number;
+  awaitingDriversCount: number;
+  priorityWindowActive: boolean;
+  priorityUntilIso?: string;
+  dispatchedAtIso?: string;
+}
+
 export type AlertDeliveryChannel = "whatsapp" | "email";
 
 export interface OpenRideAlertLogEntry {
@@ -67,6 +88,7 @@ export interface OpenRideRequestPublic {
   claimedByDisplayName?: string;
   claimedFareCents?: number;
   bookingId?: string;
+  dispatchSummary?: OpenRideDispatchSummary;
   createdAtIso: string;
   expiresAtIso: string;
   updatedAtIso: string;
@@ -185,6 +207,9 @@ interface OpenRequestRow {
   claimed_fare_cents: number | null;
   booking_id: string | null;
   claimed_payload_json: string | null;
+  eligible_drivers_count?: number | null;
+  notified_drivers_count?: number | null;
+  dispatched_at_iso?: string | null;
   created_at_iso: string;
   expires_at_iso: string;
   updated_at_iso: string;
@@ -319,9 +344,99 @@ function rowToPublic(row: OpenRequestRow): OpenRideRequestPublic {
     claimedByDisplayName: row.claimed_by_display_name ?? undefined,
     claimedFareCents: row.claimed_fare_cents ?? undefined,
     bookingId: row.booking_id ?? undefined,
+    dispatchSummary: buildDefaultDispatchSummaryFromRow(row),
     createdAtIso: row.created_at_iso,
     expiresAtIso: row.expires_at_iso,
     updatedAtIso: row.updated_at_iso,
+  };
+}
+
+function buildDefaultDispatchSummaryFromRow(
+  row: OpenRequestRow,
+  declinedDriversCount = 0,
+  nowMs: number = Date.now(),
+): OpenRideDispatchSummary {
+  const eligible = Math.max(0, Number(row.eligible_drivers_count ?? 0));
+  const notified = Math.max(0, Number(row.notified_drivers_count ?? 0));
+  const dispatchedAtIso = row.dispatched_at_iso ?? undefined;
+  const priorityUntilIso = row.priority_until_iso ?? undefined;
+  const priorityWindowActive =
+    row.status === "OPEN" &&
+    Boolean(priorityUntilIso) &&
+    Number.isFinite(Date.parse(priorityUntilIso!)) &&
+    Date.parse(priorityUntilIso!) > nowMs;
+
+  if (row.status === "CLAIMED") {
+    return {
+      phase: "matched",
+      eligibleDriversCount: Math.max(eligible, 1),
+      notifiedDriversCount: Math.max(notified, 1),
+      declinedDriversCount,
+      awaitingDriversCount: 0,
+      priorityWindowActive: false,
+      priorityUntilIso,
+      dispatchedAtIso,
+    };
+  }
+  if (row.status === "DECLINED") {
+    return {
+      phase: "declined",
+      eligibleDriversCount: Math.max(eligible, 1),
+      notifiedDriversCount: Math.max(notified, 1),
+      declinedDriversCount: Math.max(declinedDriversCount, 1),
+      awaitingDriversCount: 0,
+      priorityWindowActive: false,
+      priorityUntilIso,
+      dispatchedAtIso,
+    };
+  }
+  if (row.status === "CANCELLED") {
+    return {
+      phase: "cancelled",
+      eligibleDriversCount: eligible,
+      notifiedDriversCount: notified,
+      declinedDriversCount,
+      awaitingDriversCount: 0,
+      priorityWindowActive: false,
+      priorityUntilIso,
+      dispatchedAtIso,
+    };
+  }
+  if (row.status === "EXPIRED") {
+    return {
+      phase: "expired",
+      eligibleDriversCount: eligible,
+      notifiedDriversCount: notified,
+      declinedDriversCount,
+      awaitingDriversCount: 0,
+      priorityWindowActive: false,
+      priorityUntilIso,
+      dispatchedAtIso,
+    };
+  }
+
+  const isDirectOnly = row.visibility === "direct_only" && Boolean(row.target_driver_id);
+  const basePool = isDirectOnly ? 1 : priorityWindowActive && row.target_driver_id ? 1 : Math.max(eligible, notified);
+  const awaiting = isDirectOnly ? 1 : Math.max(0, basePool - declinedDriversCount);
+  const phase: OpenRideDispatchSummary["phase"] = priorityWindowActive
+    ? "priority_window"
+    : !dispatchedAtIso && basePool > 0
+      ? "dispatching"
+      : awaiting > 0
+        ? "awaiting_drivers"
+        : !dispatchedAtIso
+          ? "dispatching"
+          : "no_drivers_nearby";
+
+  return {
+    phase,
+    eligibleDriversCount: isDirectOnly ? 1 : eligible,
+    notifiedDriversCount: notified,
+    declinedDriversCount,
+    awaitingDriversCount: awaiting,
+    priorityWindowActive,
+    priorityUntilIso,
+    dispatchedAtIso,
   };
 }
 
@@ -563,9 +678,34 @@ export class OpenRideBoardService {
     if (!latestColNames.has("role_payload_json")) {
       this.db.exec(`ALTER TABLE open_ride_requests ADD COLUMN role_payload_json TEXT;`);
     }
-    this.db.exec(
-      `CREATE INDEX IF NOT EXISTS idx_open_requests_service_role ON open_ride_requests (service_role, status);`,
-    );
+    if (!latestColNames.has("eligible_drivers_count")) {
+      this.db.exec(
+        `ALTER TABLE open_ride_requests ADD COLUMN eligible_drivers_count INTEGER NOT NULL DEFAULT 0;`,
+      );
+    }
+    if (!latestColNames.has("notified_drivers_count")) {
+      this.db.exec(
+        `ALTER TABLE open_ride_requests ADD COLUMN notified_drivers_count INTEGER NOT NULL DEFAULT 0;`,
+      );
+    }
+    if (!latestColNames.has("dispatched_at_iso")) {
+      this.db.exec(`ALTER TABLE open_ride_requests ADD COLUMN dispatched_at_iso TEXT;`);
+    }
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_open_requests_service_role ON open_ride_requests (service_role, status);
+
+      CREATE TABLE IF NOT EXISTS open_request_driver_responses (
+        request_id TEXT NOT NULL,
+        driver_id TEXT NOT NULL,
+        response TEXT NOT NULL CHECK(response IN ('declined')),
+        reason TEXT,
+        responded_at_iso TEXT NOT NULL,
+        PRIMARY KEY (request_id, driver_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_open_req_responses_driver
+        ON open_request_driver_responses (driver_id, request_id);
+    `);
   }
 
   private withImmediateTx<T>(fn: () => T): T {
@@ -826,8 +966,14 @@ export class OpenRideBoardService {
         )
         .all() as unknown as OpenRequestRow[];
 
+      const declinedRows = this.db
+        .prepare(`SELECT request_id FROM open_request_driver_responses WHERE driver_id = ?`)
+        .all(driverId) as Array<{ request_id: string }>;
+      const declinedRequestIds = new Set(declinedRows.map((r) => r.request_id));
+
       const visible: OpenRideRequestPublic[] = [];
       for (const row of rows) {
+        if (declinedRequestIds.has(row.request_id)) continue;
         const pub = rowToPublic(row);
         if (driverRoles && driverRoles.length > 0) {
           const reqRole = pub.serviceRole ?? "mobility.passenger.private";
@@ -893,9 +1039,18 @@ export class OpenRideBoardService {
           confirmedBooking = undefined;
         }
       }
+      const declinedCntRow = this.db
+        .prepare(`SELECT COUNT(*) AS cnt FROM open_request_driver_responses WHERE request_id = ?`)
+        .get(requestId) as { cnt: number } | undefined;
+      const pub = rowToPublic(row);
+      pub.dispatchSummary = buildDefaultDispatchSummaryFromRow(
+        row,
+        Number(declinedCntRow?.cnt ?? 0),
+        Date.parse(now),
+      );
       return {
         authorized: true as const,
-        request: rowToPublic(row),
+        request: pub,
         confirmedBooking,
       };
     });
@@ -1184,6 +1339,9 @@ export class OpenRideBoardService {
                allowed_driver_ids_json = NULL,
                priority_until_iso = NULL,
                declined_reason = NULL,
+               eligible_drivers_count = 0,
+               notified_drivers_count = 0,
+               dispatched_at_iso = NULL,
                status = 'OPEN',
                expires_at_iso = ?,
                updated_at_iso = ?
@@ -1191,11 +1349,154 @@ export class OpenRideBoardService {
         )
         .run(nextExpIso, now, requestId);
 
+      this.db
+        .prepare(`DELETE FROM open_request_driver_responses WHERE request_id = ?`)
+        .run(requestId);
+
       const updated = this.db
         .prepare(`SELECT * FROM open_ride_requests WHERE request_id = ?`)
         .get(requestId) as unknown as OpenRequestRow;
       return { ok: true, request: rowToPublic(updated) };
     });
+  }
+
+  updateDispatchMetrics(
+    requestId: string,
+    input: {
+      eligibleDriversCount?: number;
+      notifiedDriversCount?: number;
+      dispatchedAtIso?: string;
+      nowIso?: string;
+    },
+  ): OpenRideRequestPublic | null {
+    const now = new Date(input.nowIso ?? new Date().toISOString()).toISOString();
+    return this.withImmediateTx(() => {
+      const existing = this.db
+        .prepare(`SELECT * FROM open_ride_requests WHERE request_id = ?`)
+        .get(requestId) as OpenRequestRow | undefined;
+      if (!existing) return null;
+      const nextEligible =
+        input.eligibleDriversCount !== undefined
+          ? Math.max(0, Math.floor(input.eligibleDriversCount))
+          : Number(existing.eligible_drivers_count ?? 0);
+      const nextNotified =
+        input.notifiedDriversCount !== undefined
+          ? Math.max(0, Math.floor(input.notifiedDriversCount))
+          : Number(existing.notified_drivers_count ?? 0);
+      const nextDispatchedAt = input.dispatchedAtIso ?? existing.dispatched_at_iso ?? null;
+
+      this.db
+        .prepare(
+          `UPDATE open_ride_requests
+           SET eligible_drivers_count = ?,
+               notified_drivers_count = ?,
+               dispatched_at_iso = ?
+           WHERE request_id = ?`,
+        )
+        .run(nextEligible, nextNotified, nextDispatchedAt, requestId);
+
+      const updated = this.db
+        .prepare(`SELECT * FROM open_ride_requests WHERE request_id = ?`)
+        .get(requestId) as unknown as OpenRequestRow;
+      const declinedCntRow = this.db
+        .prepare(`SELECT COUNT(*) AS cnt FROM open_request_driver_responses WHERE request_id = ?`)
+        .get(requestId) as { cnt: number } | undefined;
+      const pub = rowToPublic(updated);
+      pub.dispatchSummary = buildDefaultDispatchSummaryFromRow(
+        updated,
+        Number(declinedCntRow?.cnt ?? 0),
+        Date.parse(now),
+      );
+      return pub;
+    });
+  }
+
+  recordDriverDeclineForOpenRequest(
+    requestId: string,
+    driverId: string,
+    reason?: string,
+    nowIso: string = new Date().toISOString(),
+  ):
+    | { ok: true; request: OpenRideRequestPublic; alreadyDeclined: boolean }
+    | { ok: false; code: "NOT_FOUND" | "FORBIDDEN_DIRECT_TARGET" | "ALREADY_CLOSED"; reason: string } {
+    const now = new Date(nowIso).toISOString();
+    const cleanReason = reason?.trim().slice(0, 200) || "Motorista indisponível no momento.";
+    return this.withImmediateTx(() => {
+      this.expireStale(now);
+      const row = this.db
+        .prepare(`SELECT * FROM open_ride_requests WHERE request_id = ?`)
+        .get(requestId) as OpenRequestRow | undefined;
+      if (!row) {
+        return { ok: false, code: "NOT_FOUND", reason: "Pedido não encontrado." };
+      }
+      if (row.status !== "OPEN") {
+        return {
+          ok: false,
+          code: "ALREADY_CLOSED",
+          reason: `Este pedido não está mais aberto (${row.status}).`,
+        };
+      }
+      if (row.visibility === "direct_only") {
+        if (row.target_driver_id !== driverId) {
+          return {
+            ok: false,
+            code: "FORBIDDEN_DIRECT_TARGET",
+            reason: "Apenas o motorista destinatário pode recusar uma proposta direta exclusiva.",
+          };
+        }
+        this.db
+          .prepare(
+            `UPDATE open_ride_requests
+             SET status = 'DECLINED',
+                 declined_reason = ?,
+                 updated_at_iso = ?
+             WHERE request_id = ? AND status = 'OPEN' AND target_driver_id = ?`,
+          )
+          .run(cleanReason, now, requestId, driverId);
+        const updated = this.db
+          .prepare(`SELECT * FROM open_ride_requests WHERE request_id = ?`)
+          .get(requestId) as unknown as OpenRequestRow;
+        const pub = rowToPublic(updated);
+        pub.dispatchSummary = buildDefaultDispatchSummaryFromRow(updated, 1, Date.parse(now));
+        return { ok: true, request: pub, alreadyDeclined: false };
+      }
+      if (row.visibility === "trusted_network") {
+        const allowed = parseAllowedDriverIds(row.allowed_driver_ids_json) ?? [];
+        if (!allowed.includes(driverId) && row.target_driver_id !== driverId) {
+          return {
+            ok: false,
+            code: "FORBIDDEN_DIRECT_TARGET",
+            reason: "Este pedido está restrito ao motorista convidado e à rede de indicação dele.",
+          };
+        }
+      }
+
+      const ins = this.db
+        .prepare(
+          `INSERT OR IGNORE INTO open_request_driver_responses (
+             request_id, driver_id, response, reason, responded_at_iso
+           ) VALUES (?, ?, 'declined', ?, ?)`,
+        )
+        .run(requestId, driverId, cleanReason, now);
+      const alreadyDeclined = Number(ins.changes ?? 0) === 0;
+      const declinedCntRow = this.db
+        .prepare(`SELECT COUNT(*) AS cnt FROM open_request_driver_responses WHERE request_id = ?`)
+        .get(requestId) as { cnt: number } | undefined;
+      const pub = rowToPublic(row);
+      pub.dispatchSummary = buildDefaultDispatchSummaryFromRow(
+        row,
+        Number(declinedCntRow?.cnt ?? 0),
+        Date.parse(now),
+      );
+      return { ok: true, request: pub, alreadyDeclined };
+    });
+  }
+
+  listDeclinedDriverIdsForRequest(requestId: string): Set<string> {
+    const rows = this.db
+      .prepare(`SELECT driver_id FROM open_request_driver_responses WHERE request_id = ?`)
+      .all(requestId) as Array<{ driver_id: string }>;
+    return new Set(rows.map((r) => r.driver_id));
   }
 
   revertClaim(
@@ -1500,6 +1801,9 @@ export class OpenRideBoardService {
     return this.withImmediateTx(() => {
       const a = this.db
         .prepare(`DELETE FROM open_request_alert_log WHERE driver_id = ?`)
+        .run(driverId);
+      this.db
+        .prepare(`DELETE FROM open_request_driver_responses WHERE driver_id = ?`)
         .run(driverId);
       const r1 = this.db
         .prepare(

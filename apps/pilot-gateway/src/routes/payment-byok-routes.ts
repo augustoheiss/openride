@@ -138,12 +138,14 @@ export function createPaymentByokWebhookRouter(deps: PaymentByokWebhookDeps): ex
       let eventType = typeof payload.type === "string" ? payload.type : String(payload.action ?? "");
       let bookingId = "";
       let externalPaymentId = "";
+      let stripeDataObj: Record<string, unknown> | undefined;
 
       if (provider === "stripe" || provider === "byok_simulator") {
         const dataObj =
           payload.data && typeof payload.data === "object"
             ? ((payload.data as Record<string, unknown>).object as Record<string, unknown> | undefined)
             : undefined;
+        stripeDataObj = dataObj;
         const meta =
           dataObj?.metadata && typeof dataObj.metadata === "object"
             ? (dataObj.metadata as Record<string, unknown>)
@@ -166,14 +168,10 @@ export function createPaymentByokWebhookRouter(deps: PaymentByokWebhookDeps): ex
           payload.data && typeof payload.data === "object"
             ? (payload.data as Record<string, unknown>)
             : {};
-        const meta =
-          dataObj.metadata && typeof dataObj.metadata === "object"
-            ? (dataObj.metadata as Record<string, unknown>)
-            : {};
-        bookingId = String(
-          dataObj.external_reference ?? meta.openride_booking_id ?? payload.bookingId ?? "",
-        ).trim();
-        externalPaymentId = String(dataObj.id ?? payload.externalPaymentId ?? "").trim();
+        const dataId =
+          (typeof req.query["data.id"] === "string" ? req.query["data.id"] : undefined) ??
+          (dataObj.id !== undefined ? String(dataObj.id) : undefined);
+        externalPaymentId = String(dataId ?? payload.externalPaymentId ?? "").trim();
         if (!eventId) {
           eventId = String(req.header("x-request-id") ?? `${externalPaymentId}:${eventType}`);
         }
@@ -183,22 +181,115 @@ export function createPaymentByokWebhookRouter(deps: PaymentByokWebhookDeps): ex
         return res.status(400).json({ error: "Evento de webhook sem identificador único." });
       }
       const dedupKey = `byok:${driverId}:${provider}:${eventId}`;
+
+      const srv = deps.drivers.get(driverId);
+      const ledger = srv?.ledger ?? deps.multiplexer.sharedLedger;
+
+      if (provider === "mercadopago") {
+        // Defense-in-depth against MP webhook body tampering: x-signature signs ONLY (data.id, request-id, ts),
+        // NOT the JSON body — ALWAYS verify payment status, amount, currency & external_reference directly with api.mercadopago.com!
+        if (!externalPaymentId) {
+          return res.status(200).json({ ok: true, ignored: true, reason: "missing_mp_payment_id" });
+        }
+        const mpAuth = await deps.byokCardGateway.fetchMercadoPagoPayment(driverId, externalPaymentId);
+        if (!mpAuth.ok) {
+          // Return 502 so Mercado Pago automatically retries webhooks on transient upstream errors without poisoning dedupKey!
+          return res.status(502).json({
+            code: "MP_AUTHORITATIVE_CHECK_FAILED",
+            error: mpAuth.reason,
+          });
+        }
+        if (mpAuth.metadataDriverId && mpAuth.metadataDriverId !== driverId) {
+          return res.status(403).json({
+            code: "CROSS_DRIVER_WEBHOOK_BLOCKED",
+            error: "Pagamento Mercado Pago pertence a outro motorista.",
+          });
+        }
+        if (mpAuth.status !== "authorized") {
+          return res.status(200).json({ ok: true, ignored: true, status: mpAuth.status });
+        }
+        bookingId = String(mpAuth.externalReference ?? mpAuth.metadataBookingId ?? "").trim();
+        if (!bookingId) {
+          return res.status(200).json({ ok: true, ignored: true, reason: "missing_booking_reference" });
+        }
+        const existingMp = ledger.getBookingSettlement(driverId, bookingId);
+        if (!existingMp || existingMp.paymentMethod !== "card_preauth_byok") {
+          return res.status(200).json({ ok: true, ignored: true, reason: "booking_not_eligible" });
+        }
+        if (mpAuth.currencyId !== "BRL") {
+          return res.status(422).json({
+            code: "WEBHOOK_CURRENCY_MISMATCH",
+            error: `Moeda do pagamento Mercado Pago inválida (${mpAuth.currencyId}); esperado BRL.`,
+          });
+        }
+        if (mpAuth.transactionAmountCents < existingMp.grossFareCents) {
+          return res.status(422).json({
+            code: "WEBHOOK_AMOUNT_MISMATCH",
+            error: "Valor pré-autorizado no Mercado Pago inferior à tarifa fechada da corrida.",
+          });
+        }
+      } else {
+        const isHoldAuthorizedEvent =
+          eventType === "payment_intent.amount_capturable_updated" ||
+          eventType === "checkout.session.completed" ||
+          eventType === "payment.authorized" ||
+          eventType === "preauth.held";
+
+        if (!isHoldAuthorizedEvent || !bookingId || !externalPaymentId) {
+          return res.status(200).json({ ok: true, ignored: true, eventType });
+        }
+
+        const existingStripe = ledger.getBookingSettlement(driverId, bookingId);
+        if (!existingStripe || existingStripe.paymentMethod !== "card_preauth_byok") {
+          return res.status(200).json({ ok: true, ignored: true, reason: "booking_not_eligible" });
+        }
+
+        // Strict integrity checks on Stripe signed payload (currency, capturable amount & payment status)
+        if (stripeDataObj) {
+          if (typeof stripeDataObj.currency === "string" && stripeDataObj.currency.trim() !== "") {
+            if (stripeDataObj.currency.trim().toLowerCase() !== "brl") {
+              return res.status(422).json({
+                code: "WEBHOOK_CURRENCY_MISMATCH",
+                error: "Moeda do evento Stripe incompatível (esperado BRL).",
+              });
+            }
+          }
+          const rawAmount =
+            stripeDataObj.amount_capturable ??
+            stripeDataObj.amount_total ??
+            stripeDataObj.amount;
+          if (rawAmount !== undefined && rawAmount !== null) {
+            const parsedAmount = Number(rawAmount);
+            if (!Number.isSafeInteger(parsedAmount) || parsedAmount < existingStripe.grossFareCents) {
+              return res.status(422).json({
+                code: "WEBHOOK_AMOUNT_MISMATCH",
+                error: "Valor pré-autorizado no Stripe inferior à tarifa fechada da corrida.",
+              });
+            }
+          }
+          if (eventType === "payment_intent.amount_capturable_updated") {
+            const piStatus = typeof stripeDataObj.status === "string" ? stripeDataObj.status.toLowerCase() : "";
+            if (piStatus && piStatus !== "requires_capture" && piStatus !== "succeeded") {
+              return res.status(200).json({ ok: true, ignored: true, status: piStatus });
+            }
+          }
+          if (eventType === "checkout.session.completed") {
+            const paySt =
+              typeof stripeDataObj.payment_status === "string"
+                ? stripeDataObj.payment_status.toLowerCase()
+                : "";
+            if (paySt === "unpaid") {
+              return res.status(200).json({ ok: true, ignored: true, paymentStatus: paySt });
+            }
+          }
+        }
+      }
+
+      // Durable SQLite deduplication AFTER authoritative validation (prevents transient PSP error from poisoning retries)
       if (!deps.multiplexer.sharedLedger.tryMarkWebhookProcessed(dedupKey, nowIso)) {
         return res.status(200).json({ ok: true, idempotentReplay: true });
       }
 
-      const isHoldAuthorizedEvent =
-        eventType === "payment_intent.amount_capturable_updated" ||
-        eventType === "checkout.session.completed" ||
-        eventType === "payment.authorized" ||
-        eventType === "preauth.held";
-
-      if (!isHoldAuthorizedEvent || !bookingId || !externalPaymentId) {
-        return res.status(200).json({ ok: true, ignored: true, eventType });
-      }
-
-      const srv = deps.drivers.get(driverId);
-      const ledger = srv?.ledger ?? deps.multiplexer.sharedLedger;
       const updated = ledger.recordByokPreAuthHeld?.({
         driverId,
         bookingId,
@@ -372,6 +463,36 @@ export function createPaymentByokDriverRouter(ctx: GatewayRouteContext): express
     const pubBase = getPublicBaseUrl(req).replace(/\/+$/, "");
     const webhookUrl = `${pubBase}/api/webhooks/payment/${encodeURIComponent(session.driverId)}/${encodeURIComponent(summary.provider || provider)}`;
 
+    // Security audit trail & anti-account-takeover alert whenever payment gateway credentials change
+    void ctx.liveNotifications
+      .publish({
+        ownerType: "driver",
+        ownerId: session.driverId,
+        category: "security_alert",
+        title: "🔐 Configuração de gateway de pagamento (BYOK) atualizada",
+        body: clearSecrets
+          ? "As credenciais do seu gateway próprio (BYOK) foram removidas."
+          : `Gateway ${summary.provider || provider} ${summary.enabled ? "ativado" : "desativado"} na sua conta.`,
+        url: "/meu-painel",
+        badge: "SEGURANÇA",
+        metadata: { provider: summary.provider || provider, enabled: summary.enabled, cleared: clearSecrets },
+      })
+      .catch(() => {});
+    if (ctx.emailAlertNotifier.providerName !== "disabled" && session.email) {
+      void ctx.emailAlertNotifier
+        .sendEmailAlert({
+          toEmail: session.email,
+          subject: "[OpenRide Segurança] Alteração no seu gateway de pagamento (BYOK)",
+          text:
+            `Olá, ${session.displayName}!\n\n` +
+            `As configurações do seu gateway próprio de cartão/Google Pay (${summary.provider || provider}) foram alteradas em ${ctx.nowFn().toISOString()}.\n` +
+            `Status: ${clearSecrets ? "Credenciais removidas" : summary.enabled ? "Ativo" : "Desativado"}.\n\n` +
+            `Se você não reconhece esta alteração, acesse ${pubBase}/meu-painel imediatamente, altere sua senha e ative 2FA.`,
+          priority: "critical",
+        })
+        .catch(() => {});
+    }
+
     return res.json({
       ok: true,
       mode,
@@ -446,21 +567,35 @@ export async function captureByokCardHoldOnBoarding(
   if (!claimed.ok) {
     return { captured: false };
   }
-  const capRes = await ctx.byokCardGateway.capturePreAuth({
-    driverId: input.driverId,
-    bookingId: input.bookingId,
-    externalPaymentId: claimed.externalPaymentId,
-    captureAmountCents: claimed.grossFareCents,
-    idempotencyKey: input.bookingId,
-  });
+  let capRes: Awaited<ReturnType<ByokCardGatewayAdapter["capturePreAuth"]>>;
+  try {
+    capRes = await ctx.byokCardGateway.capturePreAuth({
+      driverId: input.driverId,
+      bookingId: input.bookingId,
+      externalPaymentId: claimed.externalPaymentId,
+      captureAmountCents: claimed.grossFareCents,
+      idempotencyKey: input.bookingId,
+    });
+  } catch (err) {
+    ledger.releaseByokCaptureToHeld?.(input.driverId, input.bookingId, ctx.nowFn().toISOString());
+    const reason = err instanceof Error ? err.message : String(err);
+    ctx.onTrace({
+      timestampIso: nowIso,
+      agentId: input.driverId,
+      phase: "rejected",
+      summary: `Erro inesperado ao capturar pré-autorização BYOK de ${input.bookingId}: ${reason}`,
+    });
+    return { captured: false, status: "preauth_held", note: reason };
+  }
   if (!capRes.ok) {
+    ledger.releaseByokCaptureToHeld?.(input.driverId, input.bookingId, ctx.nowFn().toISOString());
     ctx.onTrace({
       timestampIso: nowIso,
       agentId: input.driverId,
       phase: "rejected",
       summary: `Falha ao capturar pré-autorização BYOK de ${input.bookingId}: ${capRes.reason}`,
     });
-    return { captured: false, note: capRes.reason };
+    return { captured: false, status: "preauth_held", note: capRes.reason };
   }
   ledger.completeByokPreAuthTransition?.({
     driverId: input.driverId,
@@ -492,10 +627,50 @@ export async function releaseByokPreAuthOnCancellation(
     externalPaymentId: string;
     retainedCents: number;
     refundCents: number;
+    isCapturedRefund?: boolean;
     baseExplanation: string;
   },
-): Promise<{ finalStatus: "voided" | "captured" | "refund_pending"; explanation: string }> {
+): Promise<{ finalStatus: "voided" | "captured" | "refunded" | "refund_pending"; explanation: string }> {
   const nowIso = deps.nowFn().toISOString();
+
+  if (input.isCapturedRefund) {
+    const refundRes = await deps.byokCardGateway.refundCapturedPayment({
+      driverId: input.srv.driverId,
+      bookingId: input.bookingId,
+      externalPaymentId: input.externalPaymentId,
+      refundAmountCents: input.refundCents,
+      idempotencyKey: `${input.bookingId}:cancel-refund`,
+    });
+    if (refundRes.ok) {
+      input.srv.ledger.completeByokPreAuthTransition?.({
+        driverId: input.srv.driverId,
+        bookingId: input.bookingId,
+        status: "refunded",
+        retainedCents: input.retainedCents,
+        refundedCents: refundRes.refundedAmountCents,
+        note: `Estorno automático no cartão/Google Pay concluído (${refundRes.provider}: ${refundRes.providerReference}).`,
+        nowIso,
+      });
+      return {
+        finalStatus: "refunded",
+        explanation: `${input.baseExplanation} Estorno automático de R$ ${centsToBrl(refundRes.refundedAmountCents).toFixed(2).replace(".", ",")} concluído no cartão/Google Pay (${refundRes.providerReference}).`,
+      };
+    }
+    input.srv.ledger.completeByokPreAuthTransition?.({
+      driverId: input.srv.driverId,
+      bookingId: input.bookingId,
+      status: "refund_pending",
+      retainedCents: input.retainedCents,
+      refundedCents: input.refundCents,
+      note: `Estorno BYOK pendente: ${refundRes.reason}`,
+      nowIso,
+    });
+    return {
+      finalStatus: "refund_pending",
+      explanation: `${input.baseExplanation} Atenção: estorno no cartão ficou pendente (${refundRes.reason}).`,
+    };
+  }
+
   if (input.retainedCents > 0) {
     const partialCap = await deps.byokCardGateway.capturePreAuth({
       driverId: input.srv.driverId,
@@ -519,6 +694,15 @@ export async function releaseByokPreAuthOnCancellation(
         explanation: `${input.baseExplanation} Captura parcial de R$ ${centsToBrl(partialCap.capturedAmountCents).toFixed(2).replace(".", ",")} concluída e restante liberado automaticamente no cartão.`,
       };
     }
+    input.srv.ledger.completeByokPreAuthTransition?.({
+      driverId: input.srv.driverId,
+      bookingId: input.bookingId,
+      status: "refund_pending",
+      retainedCents: input.retainedCents,
+      refundedCents: input.refundCents,
+      note: `Ajuste BYOK pendente: ${partialCap.reason}`,
+      nowIso,
+    });
     return {
       finalStatus: "refund_pending",
       explanation: `${input.baseExplanation} Atenção: ajuste da pré-autorização ficou pendente (${partialCap.reason}).`,
@@ -546,6 +730,15 @@ export async function releaseByokPreAuthOnCancellation(
       explanation: `${input.baseExplanation} Pré-autorização liberada (void) automaticamente no cartão/Google Pay (${voidRes.providerReference}).`,
     };
   }
+  input.srv.ledger.completeByokPreAuthTransition?.({
+    driverId: input.srv.driverId,
+    bookingId: input.bookingId,
+    status: "refund_pending",
+    retainedCents: 0,
+    refundedCents: input.refundCents,
+    note: `Liberação BYOK pendente: ${voidRes.reason}`,
+    nowIso,
+  });
   return {
     finalStatus: "refund_pending",
     explanation: `${input.baseExplanation} Atenção: liberação da pré-autorização ficou pendente (${voidRes.reason}).`,

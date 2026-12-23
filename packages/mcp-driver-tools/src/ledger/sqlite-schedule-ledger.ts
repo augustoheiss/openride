@@ -1345,19 +1345,30 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
           : undefined;
 
       if (!row) return null;
-      // Reject mismatched amount or already cancelled/completed/refunded bookings
-      if (row.gross_fare_cents !== input.paidAmountCents) return null;
+      // Reject mismatched amount or non-CONFIRMED bookings
+      if (!Number.isSafeInteger(input.paidAmountCents) || row.gross_fare_cents !== input.paidAmountCents) {
+        return null;
+      }
       if (row.ride_status !== "CONFIRMED") return null;
-      if (
-        row.payment_status === "refunding" ||
-        row.payment_status === "refunded" ||
-        row.payment_status === "refund_pending"
-      ) {
+      // Only Pix payment methods may be settled via /webhooks/pix (prevents cross-method corruption of BYOK/cash/tap bookings!)
+      const isPixMethod =
+        row.payment_method === "pix_api_prepaid" ||
+        row.payment_method === "pix_on_pickup" ||
+        row.payment_method === "pix_direct" ||
+        row.payment_method === "pix_scheduled";
+      if (!isPixMethod) {
         return null;
       }
       if (row.payment_status === "paid_pix_api") {
         // Idempotent replay only if the exact same BCB e2eid is reported
         return row.e2eid === input.endToEndId ? rowToSettlement(row) : null;
+      }
+      // Strictly allow transitions ONLY from unpaid/pending Pix states
+      if (
+        row.payment_status !== "pay_on_pickup" &&
+        row.payment_status !== "pending_direct_pix"
+      ) {
+        return null;
       }
 
       // SEC-A4: Prevent replaying the same BCB e2eid across two distinct bookings (double-credit / double-refund)
@@ -1533,6 +1544,42 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
           reason: "Esta reserva foi cancelada e não pode ser marcada como paga.",
         };
       }
+      // Security invariant: never allow manual confirmation to overwrite BYOK pre-auth, refunds, voids, or unverified prepaid Pix API!
+      if (
+        existing.payment_status === "refunding" ||
+        existing.payment_status === "refund_pending" ||
+        existing.payment_status === "refunded" ||
+        existing.payment_status === "voided" ||
+        existing.payment_status === "capturing"
+      ) {
+        return {
+          ok: false,
+          code: "INVALID_PAYMENT_STATE",
+          reason: `Não é possível confirmar pagamento manual no status '${existing.payment_status}'.`,
+        };
+      }
+      if (
+        existing.payment_method === "card_preauth_byok" &&
+        existing.payment_status !== "captured"
+      ) {
+        return {
+          ok: false,
+          code: "INVALID_PAYMENT_STATE",
+          reason:
+            "Pagamentos por pré-autorização (BYOK) são capturados automaticamente ao validar o PIN no embarque — não podem ser marcados manualmente.",
+        };
+      }
+      if (
+        existing.payment_method === "pix_api_prepaid" &&
+        existing.payment_status !== "paid_pix_api"
+      ) {
+        return {
+          ok: false,
+          code: "INVALID_PAYMENT_STATE",
+          reason:
+            "Pix antecipado via API bancária só pode ser confirmado pelo webhook autenticado do banco (e2eid).",
+        };
+      }
 
       const nextStatus: PaymentSettlementStatus =
         existing.payment_status === "paid_pix_api" || existing.payment_status === "captured"
@@ -1606,17 +1653,34 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
         .get(input.driverId, input.bookingId) as SettlementRow | undefined;
       if (!existing || existing.ride_status !== "CONFIRMED") return null;
-      if (
-        existing.payment_status === "captured" ||
-        existing.payment_status === "voided" ||
-        existing.payment_status === "refunded"
-      ) {
-        return null;
-      }
+      // Strict method guard: BYOK webhook can ONLY transition card_preauth_byok bookings!
+      if (existing.payment_method !== "card_preauth_byok") return null;
       if (existing.payment_status === "preauth_held") {
         return existing.external_payment_id === input.externalPaymentId
           ? rowToSettlement(existing)
           : null;
+      }
+      if (existing.payment_status !== "preauth_pending") {
+        return null;
+      }
+      // Enforce provider binding if already recorded at checkout creation
+      if (
+        existing.external_payment_provider &&
+        existing.external_payment_provider !== input.provider
+      ) {
+        return null;
+      }
+      // Enforce externalPaymentId binding: once bound to a Stripe PaymentIntent (pi_*), never allow substituting another ID!
+      if (
+        existing.external_payment_id &&
+        existing.external_payment_id !== input.externalPaymentId
+      ) {
+        const allowUpgradeFromSession =
+          (input.provider === "stripe" && existing.external_payment_id.startsWith("cs_")) ||
+          input.provider === "mercadopago";
+        if (!allowUpgradeFromSession) {
+          return null;
+        }
       }
       // Prevent replaying the same externalPaymentId on a different booking
       const conflict = this.db
@@ -1634,7 +1698,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
                external_payment_id = ?,
                external_payment_provider = ?,
                updated_at_iso = ?
-           WHERE driver_id = ? AND booking_id = ?`,
+           WHERE driver_id = ? AND booking_id = ? AND payment_status = 'preauth_pending'`,
         )
         .run(input.externalPaymentId, input.provider, now, input.driverId, input.bookingId);
       const updated = this.db
@@ -1666,29 +1730,63 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
       if (existing.ride_status === "CANCELLED") {
         return { ok: false, reason: "Captura bloqueada: reserva já foi cancelada." };
       }
+      if (existing.payment_method !== "card_preauth_byok") {
+        return { ok: false, reason: "Reserva não utiliza pré-autorização BYOK." };
+      }
       if (existing.payment_status !== "preauth_held" || !existing.external_payment_id) {
         return {
           ok: false,
           reason: `Captura não aplicável para status atual '${existing.payment_status}'.`,
         };
       }
-      this.db
-        .prepare(`UPDATE booking_settlements SET updated_at_iso = ? WHERE booking_id = ?`)
-        .run(now, bookingId);
+      // Atomic mutual-exclusion lock: transition preauth_held -> capturing BEFORE awaiting external PSP HTTP!
+      const upd = this.db
+        .prepare(
+          `UPDATE booking_settlements
+           SET payment_status = 'capturing',
+               updated_at_iso = ?
+           WHERE driver_id = ? AND booking_id = ? AND payment_status = 'preauth_held'`,
+        )
+        .run(now, driverId, bookingId);
+      if (Number(upd.changes ?? 0) !== 1) {
+        return { ok: false, reason: "Captura já está em andamento ou foi alterada concorrentemente." };
+      }
+      const locked = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+        .get(driverId, bookingId) as unknown as SettlementRow;
       return {
         ok: true,
         externalPaymentId: existing.external_payment_id,
         provider: existing.external_payment_provider ?? "stripe",
         grossFareCents: existing.gross_fare_cents,
-        settlement: rowToSettlement(existing),
+        settlement: rowToSettlement(locked),
       };
+    });
+  }
+
+  releaseByokCaptureToHeld(
+    driverId: string,
+    bookingId: string,
+    nowIso: string = new Date().toISOString(),
+  ): boolean {
+    const now = normalizeIso(nowIso);
+    return this.withImmediateTx(() => {
+      const upd = this.db
+        .prepare(
+          `UPDATE booking_settlements
+           SET payment_status = 'preauth_held',
+               updated_at_iso = ?
+           WHERE driver_id = ? AND booking_id = ? AND payment_status = 'capturing'`,
+        )
+        .run(now, driverId, bookingId);
+      return Number(upd.changes ?? 0) === 1;
     });
   }
 
   completeByokPreAuthTransition(input: {
     driverId: string;
     bookingId: string;
-    status: "captured" | "voided";
+    status: "captured" | "voided" | "refund_pending" | "refunded";
     retainedCents?: number;
     refundedCents?: number;
     note?: string;
@@ -1700,17 +1798,20 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
         .get(input.driverId, input.bookingId) as SettlementRow | undefined;
       if (!existing) return null;
-      // Single-terminal invariant: never flip captured -> voided or voided -> captured!
+      // Single-terminal invariants: never flip captured <-> voided, never un-refund, never refund completed ride!
       if (
         (existing.payment_status === "captured" && input.status === "voided") ||
-        (existing.payment_status === "voided" && input.status === "captured")
+        (existing.payment_status === "voided" && input.status === "captured") ||
+        (existing.payment_status === "refunded" && input.status !== "refunded") ||
+        (existing.ride_status === "COMPLETED" &&
+          (input.status === "voided" || input.status === "refunded" || input.status === "refund_pending"))
       ) {
         return null;
       }
       const nextRefunded =
         input.refundedCents !== undefined
           ? input.refundedCents
-          : input.status === "voided"
+          : input.status === "voided" || input.status === "refunded"
             ? existing.gross_fare_cents
             : existing.refunded_cents;
       this.db
@@ -2067,6 +2168,16 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         };
       }
 
+      // Mutual exclusion with in-flight BYOK card capture (prevents capture/void race!)
+      if (settlement.payment_status === "capturing") {
+        return {
+          ok: false,
+          code: "RIDE_ALREADY_STARTED",
+          reason:
+            "Captura de pré-autorização em andamento no gateway do motorista. Aguarde a conclusão antes de cancelar.",
+        };
+      }
+
       const evaluation = calculateCancellationRefund({
         actor: input.actor,
         fareCents: settlement.gross_fare_cents,
@@ -2103,24 +2214,35 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
       const wasByokPreAuthPending =
         settlement.payment_status === "preauth_pending" && Boolean(settlement.external_payment_id);
       const needsByokPreAuthRelease = wasByokPreAuthHeld || wasByokPreAuthPending;
+      // Passenger protection: if driver cancels AFTER BYOK capture (e.g. mid-ride early stop), refund passenger automatically!
+      const needsByokCapturedRefund =
+        input.actor === "driver" &&
+        settlement.payment_method === "card_preauth_byok" &&
+        settlement.payment_status === "captured" &&
+        Boolean(settlement.external_payment_id) &&
+        evaluation.refundCents > 0;
       // SEC-A4: Official BCB Pix v2 refund id MUST match ^[a-zA-Z0-9]{1,35}$ (no underscores!)
-      const refundId = needsPixApiRefund
-        ? `RF${crypto.createHash("sha256").update(input.bookingId).digest("hex").slice(0, 20).toUpperCase()}`
-        : null;
-      const nextPaymentStatus: PaymentSettlementStatus = needsPixApiRefund
-        ? "refunding"
-        : settlement.payment_status;
+      const refundId =
+        needsPixApiRefund || needsByokCapturedRefund
+          ? `RF${crypto.createHash("sha256").update(input.bookingId).digest("hex").slice(0, 20).toUpperCase()}`
+          : null;
+      const nextPaymentStatus: PaymentSettlementStatus =
+        needsPixApiRefund || needsByokCapturedRefund
+          ? "refunding"
+          : settlement.payment_status;
 
-      const effectiveRefundCents = needsPixApiRefund
-        ? evaluation.refundCents
-        : wasByokPreAuthHeld
+      const effectiveRefundCents =
+        needsPixApiRefund || needsByokCapturedRefund
           ? evaluation.refundCents
-          : 0;
-      const effectiveRetainedCents = needsPixApiRefund
-        ? evaluation.retainedCents
-        : wasByokPreAuthHeld
+          : wasByokPreAuthHeld
+            ? evaluation.refundCents
+            : 0;
+      const effectiveRetainedCents =
+        needsPixApiRefund || needsByokCapturedRefund
           ? evaluation.retainedCents
-          : 0;
+          : wasByokPreAuthHeld
+            ? evaluation.retainedCents
+            : 0;
 
       this.db
         .prepare(
@@ -2164,6 +2286,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         ok: true,
         needsPixApiRefund,
         needsByokPreAuthRelease,
+        needsByokCapturedRefund,
         externalPaymentId: updated.external_payment_id ?? undefined,
         externalPaymentProvider: updated.external_payment_provider ?? undefined,
         endToEndId: updated.e2eid ?? undefined,
@@ -2172,7 +2295,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         retainedCents: effectiveRetainedCents,
         refundPercent: evaluation.refundPercent,
         explanation:
-          needsPixApiRefund || needsByokPreAuthRelease
+          needsPixApiRefund || needsByokPreAuthRelease || needsByokCapturedRefund
             ? evaluation.explanation
             : `Corrida cancelada (${input.actor === "driver" ? "motorista" : "passageiro"}). Nenhum valor antecipado foi cobrado — horário liberado na agenda.`,
         settlement: rowToSettlement(updated),
@@ -2352,6 +2475,44 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         )
         .run(now, driverId, bookingId);
       return Number(upd.changes ?? 0) === 1;
+    });
+  }
+
+  /** Atomic BEGIN IMMEDIATE claim for retrying a pending BYOK card void/refund (`refund_pending -> refunding`). */
+  claimByokRefundRetry(
+    driverId: string,
+    bookingId: string,
+    nowIso: string = new Date().toISOString(),
+  ): BookingSettlementRecord | null {
+    const now = normalizeIso(nowIso);
+    return this.withImmediateTx(() => {
+      const existing = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+        .get(driverId, bookingId) as SettlementRow | undefined;
+      if (!existing) return null;
+      if (existing.ride_status === "COMPLETED") return null;
+      if (
+        existing.payment_method !== "card_preauth_byok" ||
+        existing.payment_status !== "refund_pending" ||
+        !existing.external_payment_id
+      ) {
+        return null;
+      }
+
+      const upd = this.db
+        .prepare(
+          `UPDATE booking_settlements
+           SET payment_status = 'refunding',
+               updated_at_iso = ?
+           WHERE driver_id = ? AND booking_id = ? AND payment_status = 'refund_pending'`,
+        )
+        .run(now, driverId, bookingId);
+      if (Number(upd.changes ?? 0) !== 1) return null;
+
+      const updated = this.db
+        .prepare(`SELECT * FROM booking_settlements WHERE driver_id = ? AND booking_id = ?`)
+        .get(driverId, bookingId) as unknown as SettlementRow;
+      return rowToSettlement(updated);
     });
   }
 

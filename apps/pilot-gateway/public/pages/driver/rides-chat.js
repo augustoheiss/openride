@@ -522,7 +522,7 @@ export async function loadOpenRequests() {
             : "";
         const declineBtn = isDirect
           ? `<button type="button" class="danger small" data-openreq-action="decline" data-req-id="${reqIdEsc}">Recusar Proposta</button>`
-          : "";
+          : `<button type="button" class="secondary small" data-openreq-action="decline" data-req-id="${reqIdEsc}">Indisponível / Passar</button>`;
         const roleBadgeMap = {
           "mobility.passenger.private": "🚗 Corrida Particular",
           "roadside.tow_truck": "🚛 Guincho 24h",
@@ -642,8 +642,12 @@ export async function declineDirectRequest(requestId, triggerBtn) {
     });
     const data = await res.json().catch(() => ({}));
     msg.innerHTML = res.ok
-      ? `<span class="ok">Proposta direta recusada. O passageiro foi avisado e pode abrir o pedido para outros motoristas da região.</span>`
-      : `<span class="err">${escapeHtml(data.error || "Erro ao recusar proposta.")}</span>`;
+      ? `<span class="ok">${escapeHtml(
+          data.request?.status === "DECLINED"
+            ? "Proposta direta recusada. O passageiro foi avisado e pode abrir o pedido para outros motoristas da região."
+            : "Solicitação dispensada. O passageiro teve a contagem de motoristas aguardando atualizada em tempo real.",
+        )}</span>`
+      : `<span class="err">${escapeHtml(data.error || "Erro ao dispensar solicitação.")}</span>`;
     await loadOpenRequests();
   });
 }

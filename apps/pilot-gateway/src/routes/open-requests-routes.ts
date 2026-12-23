@@ -41,6 +41,7 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
     drivers,
     enabledRoles,
     enforceAllApprovedCnhValidity,
+    enrichOpenRequestWithDispatchSummary,
     findActiveRideForDriver,
     getDriverSession,
     getLiveDriverCoords,
@@ -519,13 +520,18 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
       const srv = drivers.get(session.driverId);
       if (!srv) {
         return res.status(403).json({
-          error: "Seu cadastro precisa estar verificado para gerenciar propostas diretas.",
+          error: "Seu cadastro precisa estar verificado para gerenciar solicitações.",
         });
       }
       const requestId = String(req.params.requestId ?? "").trim();
       const reason = typeof req.body?.reason === "string" ? req.body.reason : undefined;
       const nowIso = nowFn().toISOString();
-      const declined = openRideBoard.declineDirectRequest(requestId, srv.driverId, reason, nowIso);
+      const declined = openRideBoard.recordDriverDeclineForOpenRequest(
+        requestId,
+        srv.driverId,
+        reason,
+        nowIso,
+      );
       if (!declined.ok) {
         const status =
           declined.code === "NOT_FOUND"
@@ -535,11 +541,19 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
               : 409;
         return res.status(status).json({ error: declined.reason, code: declined.code });
       }
-      broadcastOpenRequestEvent(requestId, {
-        type: "declined",
-        request: declined.request,
-      });
-      return res.json({ ok: true, request: declined.request });
+      const enriched = enrichOpenRequestWithDispatchSummary(declined.request);
+      if (enriched.status === "DECLINED") {
+        broadcastOpenRequestEvent(requestId, {
+          type: "declined",
+          request: enriched,
+        });
+      } else {
+        broadcastOpenRequestEvent(requestId, {
+          type: "dispatch_update",
+          request: enriched,
+        });
+      }
+      return res.json({ ok: true, request: enriched, alreadyDeclined: declined.alreadyDeclined });
     });
 
   router.get("/api/public/open-requests/:requestId", (req, res) => {
@@ -559,7 +573,7 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
         return res.status(403).json({ error: "Token inválido para acompanhar este pedido." });
       }
       return res.json({
-        request: result.request,
+        request: enrichOpenRequestWithDispatchSummary(result.request),
         confirmedBooking: result.confirmedBooking,
       });
     });
@@ -581,14 +595,15 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
         return res.status(403).json({ error: "Token inválido para acompanhar este pedido." });
       }
 
+      const initialRequest = enrichOpenRequestWithDispatchSummary(initial.request);
       const initialPayload = `data: ${JSON.stringify({
         type:
-          initial.request.status === "CLAIMED"
+          initialRequest.status === "CLAIMED"
             ? "claimed"
-            : initial.request.status === "DECLINED"
+            : initialRequest.status === "DECLINED"
               ? "declined"
               : "snapshot",
-        request: initial.request,
+        request: initialRequest,
         confirmedBooking: initial.confirmedBooking,
       })}\n\n`;
 
@@ -836,12 +851,17 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
           );
         }
 
+        const enrichedCreated = enrichOpenRequestWithDispatchSummary(created.request, {
+          persistEligibleCount: true,
+          nowMs,
+        });
+
         // Async Email & WhatsApp dispatch (exclusively to targetDriverId when direct_only!)
-        void dispatchOpenRideAlerts(created.request);
+        void dispatchOpenRideAlerts(enrichedCreated);
 
         return res.status(201).json({
           ok: true,
-          request: created.request,
+          request: enrichedCreated,
           passengerToken: created.passengerToken,
         });
       } catch (err) {
@@ -881,16 +901,19 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
                 : 409;
         return res.status(status).json({ error: promoted.reason, code: promoted.code });
       }
+      const enrichedPromoted = enrichOpenRequestWithDispatchSummary(promoted.request, {
+        persistEligibleCount: true,
+      });
       broadcastOpenRequestEvent(requestId, {
         type: "promoted",
-        request: promoted.request,
+        request: enrichedPromoted,
       });
       broadcastOpenBoardChangeToDrivers(
-        `Proposta aberta para a região: ${promoted.request.pickup.zoneLabel} → ${promoted.request.dropoff.zoneLabel} (R$ ${centsToBrl(promoted.request.minPriceCents).toFixed(2)}–R$ ${centsToBrl(promoted.request.maxPriceCents).toFixed(2)}).`,
-        { requestId: promoted.request.requestId, status: "OPEN" },
+        `Proposta aberta para a região: ${enrichedPromoted.pickup.zoneLabel} → ${enrichedPromoted.dropoff.zoneLabel} (R$ ${centsToBrl(enrichedPromoted.minPriceCents).toFixed(2)}–R$ ${centsToBrl(enrichedPromoted.maxPriceCents).toFixed(2)}).`,
+        { requestId: enrichedPromoted.requestId, status: "OPEN" },
       );
-      void dispatchOpenRideAlerts(promoted.request);
-      return res.json({ ok: true, request: promoted.request });
+      void dispatchOpenRideAlerts(enrichedPromoted);
+      return res.json({ ok: true, request: enrichedPromoted });
     });
 
   router.post("/api/public/open-requests/:requestId/cancel", (req, res) => {

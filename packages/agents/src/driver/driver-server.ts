@@ -43,6 +43,7 @@ import { DeterministicNegotiationAdapter } from "../llm/deterministic-fallback-a
 import {
   DriverAgentExecutor,
   type DriverBookingConfirmedHook,
+  type DriverByokPreAuthReleaseHook,
   type DriverFinanceActionHandler,
   type DriverRideStatusHandler,
 } from "./driver-executor.js";
@@ -366,6 +367,8 @@ export interface StartDriverAgentServerOptions {
   onBookingConfirmed?: DriverBookingConfirmedHook;
   /** Optional live ride status handler for openride.ride_status skill */
   rideStatusHandler?: DriverRideStatusHandler;
+  /** Optional hook to release/void/refund BYOK card holds when cancelled via A2A */
+  onReleaseByokPreAuth?: DriverByokPreAuthReleaseHook;
   /** Optional dynamic LGPD-safe discovery profile for AgentCard */
   discoveryProfile?: AgentDiscoveryProfile;
   /** Optional persistent Ed25519 sovereign identity (auto-generated if omitted) */
@@ -476,6 +479,7 @@ export async function createDriverAgentRuntime(
     financeActionHandler: options.financeActionHandler,
     onBookingConfirmed: options.onBookingConfirmed,
     rideStatusHandler: options.rideStatusHandler,
+    onReleaseByokPreAuth: options.onReleaseByokPreAuth,
     onTrace: options.onTrace,
   });
 

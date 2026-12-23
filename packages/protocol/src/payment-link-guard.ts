@@ -57,8 +57,8 @@ export function validateSafeDriverPaymentLink(
   if (trimmed.length > 300) {
     return { ok: false, reason: "Link de pagamento muito longo (máximo 300 caracteres)." };
   }
-  if (/[\s\x00-\x1f\x7f]/.test(trimmed)) {
-    return { ok: false, reason: "Link de pagamento contém espaços ou caracteres de controle inválidos." };
+  if (/[\s\x00-\x1f\x7f\\]/.test(trimmed)) {
+    return { ok: false, reason: "Link de pagamento contém espaços, barras invertidas ou caracteres de controle inválidos." };
   }
 
   let parsed: URL;
@@ -74,10 +74,10 @@ export function validateSafeDriverPaymentLink(
       reason: "Por segurança, o link de pagamento próprio deve usar exclusivamente HTTPS.",
     };
   }
-  if (parsed.username || parsed.password) {
+  if (parsed.username || parsed.password || trimmed.includes("@")) {
     return {
       ok: false,
-      reason: "Link de pagamento não pode conter credenciais embutidas na URL.",
+      reason: "Link de pagamento não pode conter credenciais ou '@' na URL.",
     };
   }
   if (parsed.port && parsed.port !== "443") {
@@ -112,11 +112,27 @@ export function validateSafeDriverPaymentLink(
     };
   }
 
-  // Require a non-root path so drivers link to a real checkout/payment page, not bare homepage
+  // Require a clean non-root path (block raw/encoded path traversal, double slashes, and script schemes BEFORE URL normalization)
+  const rawAfterScheme = trimmed.slice(8);
+  const rawSlashIdx = rawAfterScheme.indexOf("/");
+  const rawPathAndRest = rawSlashIdx >= 0 ? rawAfterScheme.slice(rawSlashIdx) : "";
   if (!parsed.pathname || parsed.pathname === "/") {
     return {
       ok: false,
       reason: "Informe o link completo da sua página de pagamento (não apenas o domínio raiz).",
+    };
+  }
+  if (
+    rawPathAndRest.includes("..") ||
+    rawPathAndRest.includes("//") ||
+    /(?:%2e%2e|%2f%2f)/i.test(rawPathAndRest) ||
+    parsed.pathname.includes("//") ||
+    parsed.pathname.includes("..") ||
+    /(?:javascript|data|vbscript):/i.test(`${parsed.pathname}${parsed.search}${parsed.hash}`)
+  ) {
+    return {
+      ok: false,
+      reason: "Link de pagamento contém caminho ou parâmetros inseguros.",
     };
   }
 

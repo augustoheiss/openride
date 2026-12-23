@@ -203,11 +203,29 @@
     ensureMap(snap);
   }
 
+  async function refreshSnapshot() {
+    if (!shareToken) return;
+    try {
+      const res = await fetch(`/api/public/track/${encodeURIComponent(shareToken)}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.tracking) {
+        if (res.status === 404 || res.status === 410) {
+          showError(data.error || "Link de acompanhamento indisponível ou expirado.");
+        }
+        return;
+      }
+      renderSnapshot(data.tracking);
+    } catch {
+      // ignore transient offline hiccup
+    }
+  }
+
   async function boot() {
     if (!shareToken) {
       showError("Token de acompanhamento ausente na URL.");
       return;
     }
+    const connPill = document.getElementById("trackConnPill");
     try {
       const res = await fetch(`/api/public/track/${encodeURIComponent(shareToken)}`);
       const data = await res.json().catch(() => ({}));
@@ -218,13 +236,38 @@
       renderSnapshot(data.tracking);
 
       evtSource = new EventSource(`/api/public/track/${encodeURIComponent(shareToken)}/stream`);
+      evtSource.onopen = () => {
+        if (connPill) {
+          connPill.className = "pill";
+          connPill.innerHTML = `<span class="live-dot" aria-hidden="true"></span> Monitoramento Ao Vivo · Somente Leitura`;
+        }
+      };
+      evtSource.onerror = () => {
+        if (connPill) {
+          connPill.className = "pill demo";
+          connPill.textContent = "Reconectando sinal ao vivo...";
+        }
+      };
       evtSource.onmessage = (ev) => {
         try {
-          renderSnapshot(JSON.parse(ev.data));
+          const payload = JSON.parse(ev.data);
+          if (payload?.eventType === "tracking_expired" || payload?.code === "TRACKING_LINK_EXPIRED") {
+            showError(
+              payload.error ||
+                "Esta viagem já foi encerrada há mais de 30 minutos e o link de acompanhamento expirou automaticamente por privacidade (LGPD).",
+            );
+            return;
+          }
+          renderSnapshot(payload);
         } catch {
           // ignore malformed chunk
         }
       };
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible" && evtSource) {
+          void refreshSnapshot();
+        }
+      });
     } catch {
       showError("Não foi possível conectar ao servidor OpenRide.");
     }
