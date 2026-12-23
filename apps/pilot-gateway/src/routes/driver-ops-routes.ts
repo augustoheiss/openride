@@ -2758,7 +2758,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       });
     });
 
-  router.post("/api/me/bookings/:bookingId/retry-refund", requireOwnDriverSession, async (req, res) => {
+  router.post("/api/me/bookings/:bookingId/retry-refund", bookingOpsRateLimit, requireOwnDriverSession, async (req, res) => {
       const session = getDriverSession(req);
       const srv = drivers.get(session.driverId);
       if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
@@ -2809,19 +2809,41 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           });
         }
         const isCapturedRefund = Boolean(settlement.refundId);
-        const retainedCents = Math.max(0, settlement.grossFareCents - settlement.refundedCents);
-        const rel = await releaseByokPreAuthOnCancellation(
-          { byokCardGateway: ctx.byokCardGateway, nowFn },
-          {
-            srv,
+        // CRITICAL SAFETY: Never treat a failed preauth_pending/free-cancel void (refundedCents === 0 or cs_*) as a 100% late-fee capture!
+        const isLateFeePartialCapturePending =
+          !isCapturedRefund &&
+          !settlement.externalPaymentId.startsWith("cs_") &&
+          ((settlement.refundedCents > 0 && settlement.refundedCents < settlement.grossFareCents) ||
+            Boolean(settlement.refundNote?.startsWith("Ajuste BYOK pendente:")));
+        const retainedCents =
+          isCapturedRefund || isLateFeePartialCapturePending
+            ? Math.max(0, settlement.grossFareCents - settlement.refundedCents)
+            : 0;
+        let rel: Awaited<ReturnType<typeof releaseByokPreAuthOnCancellation>>;
+        try {
+          rel = await releaseByokPreAuthOnCancellation(
+            { byokCardGateway: ctx.byokCardGateway, nowFn },
+            {
+              srv,
+              bookingId,
+              externalPaymentId: settlement.externalPaymentId,
+              retainedCents,
+              refundCents: settlement.refundedCents,
+              isCapturedRefund,
+              baseExplanation: settlement.refundNote ?? "Reprocessamento de estorno BYOK.",
+            },
+          );
+        } catch (err) {
+          srv.ledger.releaseRefundRetryToPending?.(
+            session.driverId,
             bookingId,
-            externalPaymentId: settlement.externalPaymentId,
-            retainedCents: isCapturedRefund ? retainedCents : retainedCents,
-            refundCents: settlement.refundedCents,
-            isCapturedRefund,
-            baseExplanation: settlement.refundNote ?? "Reprocessamento de estorno BYOK.",
-          },
-        );
+            nowFn().toISOString(),
+          );
+          return res.status(502).json({
+            code: "BYOK_REFUND_RETRY_FAILED",
+            error: err instanceof Error ? err.message : "Erro ao contatar gateway BYOK para reenvio do estorno.",
+          });
+        }
         if (rel.finalStatus === "refund_pending") {
           return res.status(502).json({
             code: "BYOK_REFUND_RETRY_FAILED",

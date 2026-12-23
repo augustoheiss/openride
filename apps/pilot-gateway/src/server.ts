@@ -1103,7 +1103,7 @@ export async function startPilotGateway(
     driverAlertClients,
     emailAlertNotifier,
     whatsappAlertNotifier,
-    resolvedPublicBaseUrl,
+    getResolvedPublicBaseUrl: () => resolvedPublicBaseUrl,
     nowFn,
     getLiveDriverCoords,
     broadcastOpenRequestEvent,

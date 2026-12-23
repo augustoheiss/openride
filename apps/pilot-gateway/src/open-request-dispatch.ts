@@ -27,7 +27,7 @@ export interface OpenRequestDispatcherDeps {
   driverAlertClients: Map<string, Set<express.Response>>;
   emailAlertNotifier: EmailAlertNotifierPort;
   whatsappAlertNotifier: WhatsAppAlertNotifierPort;
-  resolvedPublicBaseUrl: string;
+  getResolvedPublicBaseUrl: () => string;
   nowFn: () => Date;
   getLiveDriverCoords: (driverId: string) => { lat: number; lng: number; updatedAtMs: number } | undefined;
   broadcastOpenRequestEvent: (requestId: string, payload: unknown) => void;
@@ -42,7 +42,7 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
     driverAlertClients,
     emailAlertNotifier,
     whatsappAlertNotifier,
-    resolvedPublicBaseUrl,
+    getResolvedPublicBaseUrl,
     nowFn,
     getLiveDriverCoords,
     broadcastOpenRequestEvent,
@@ -169,7 +169,7 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
       const result =
         channel === "email"
           ? await (async () => {
-              const mail = formatOpenRidesDigestEmail(itemsForMessage, resolvedPublicBaseUrl);
+              const mail = formatOpenRidesDigestEmail(itemsForMessage, getResolvedPublicBaseUrl());
               return emailAlertNotifier.sendEmailAlert({
                 toEmail: pref.alertEmail!,
                 subject: mail.subject,
@@ -179,7 +179,7 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
               });
             })()
           : await (async () => {
-              const text = formatOpenRidesDigestMessage(itemsForMessage, resolvedPublicBaseUrl);
+              const text = formatOpenRidesDigestMessage(itemsForMessage, getResolvedPublicBaseUrl());
               return whatsappAlertNotifier.sendTextAlert({
                 toE164: pref.whatsappE164!,
                 text,
@@ -585,7 +585,7 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
           pickup: input.pickup,
           dropoff: input.dropoff,
           scheduledAtIso: input.scheduledAtIso,
-          publicBaseUrl: resolvedPublicBaseUrl,
+          publicBaseUrl: getResolvedPublicBaseUrl(),
           isPixPaid: input.isPixPaid,
         });
         tasks.push(
@@ -609,7 +609,7 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
           pickup: input.pickup,
           dropoff: input.dropoff,
           scheduledAtIso: input.scheduledAtIso,
-          publicBaseUrl: resolvedPublicBaseUrl,
+          publicBaseUrl: getResolvedPublicBaseUrl(),
           isPixPaid: input.isPixPaid,
         });
         tasks.push(

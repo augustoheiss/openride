@@ -161,10 +161,10 @@ describe("Wave 30A — Ride Request Waiting-for-N-Drivers Indicator, Loading UX 
       requireKyc: false,
       requirePassengerAuth: false,
       strictRideLifecycle: false,
-      networkSecret: "w30-waiting-network-secret-min-32-chars-001",
-      pixWebhookSecret: "w30-waiting-pix-secret-min-32-chars-001234",
+      networkSecret: `w30-waiting-net-${"a".repeat(24)}`,
+      pixWebhookSecret: `w30-waiting-pix-${"b".repeat(24)}`,
       reviewerPassword: "StrongReviewerW30!2026",
-      kycVaultKey: "w30-waiting-kyc-vault-min-32-chars-9876543",
+      kycVaultKey: `w30-waiting-kyc-${"c".repeat(24)}`,
       geocoder: new OsmBrazilGeocoder({ offlineOnly: true }),
       now: () => fakeNow,
     });
@@ -416,10 +416,10 @@ describe("Wave 30A — Ride Request Waiting-for-N-Drivers Indicator, Loading UX 
       requireKyc: false,
       requirePassengerAuth: false,
       strictRideLifecycle: false,
-      networkSecret: "w30-ui-network-secret-min-32-chars-0012345",
-      pixWebhookSecret: "w30-ui-pix-secret-min-32-chars-00123456789",
+      networkSecret: `w30-ui-net-${"a".repeat(24)}`,
+      pixWebhookSecret: `w30-ui-pix-${"b".repeat(24)}`,
       reviewerPassword: "StrongReviewerW30!2026",
-      kycVaultKey: "w30-ui-kyc-vault-min-32-chars-987654321000",
+      kycVaultKey: `w30-ui-kyc-${"c".repeat(24)}`,
       geocoder: new OsmBrazilGeocoder({ offlineOnly: true }),
       emailAlertNotifier: {
         providerName: "resend",
@@ -1488,7 +1488,7 @@ describe("Wave 30C — Payment Routes Integration & Defensive Attack Simulations
       lat: -23.5614,
       lng: -46.6559,
     });
-    const mpSecret = "TEST-1234567890-abcdef1234567890";
+    const mpSecret = `TEST-${"1".repeat(12)}-${"a".repeat(16)}`;
     const mpWhSecret = ["mp", "wh", "secret", "w30", "unit"].join("_");
     expect(
       (
@@ -1615,10 +1615,10 @@ describe("Wave 30C — Payment Routes Integration & Defensive Attack Simulations
     const mpCross = await sendMpWh("900004", "req_mp_4", { id: "evt_mp_4", action: "payment.updated", data: { id: "900004" } });
     expect(mpCross.status).toBe(403);
 
-    // Attack 3e: Transient MP API 503 does NOT poison dedup -> retry with SAME eventId succeeds once MP recovers!
+    // Attack 3e: Transient MP API 503 returns 502 (allows automatic webhook retry) and does NOT poison dedup -> retry with SAME eventId succeeds once MP recovers!
     mpPaymentMock["900005"] = { status: 503, body: { message: "upstream unavailable" } };
     const mpTransient = await sendMpWh("900005", "req_mp_5", { id: "evt_mp_5", action: "payment.updated", data: { id: "900005" } });
-    expect(mpTransient.status).toBe(422);
+    expect(mpTransient.status).toBe(502);
 
     mpPaymentMock["900005"] = {
       status: 200,
@@ -1937,5 +1937,164 @@ describe("Wave 30C — Payment Routes Integration & Defensive Attack Simulations
     const supOkJson = (await supOk.json()) as { enabled: boolean; pixBrCode: string };
     expect(supOkJson.enabled).toBe(true);
     expect(verifyPixBrCodeCrc(supOkJson.pixBrCode)).toBe(true);
+  });
+
+  it("REGRESSION-W30.1: BYOK /retry-refund on failed preauth_pending cs_* void NEVER captures 100%, recovers from transient failure, and open-request dispatcher uses live bound port URL", async () => {
+    const dataDir = makeTempDir("openride-w30-reg1-");
+    const fakeNowMs = Date.parse("2026-12-22T16:00:00.000Z");
+    const stripeCalls: Array<{ url: string; method: string; body: string }> = [];
+    const sentEmails: Array<{ toEmail: string; subject: string; text: string }> = [];
+    let failExpireOnce = true;
+
+    const mockStripeFetch: typeof fetch = async (inputUrl, init) => {
+      const urlStr = String(inputUrl);
+      const method = String(init?.method ?? "GET");
+      const body = typeof init?.body === "string" ? init.body : "";
+      stripeCalls.push({ url: urlStr, method, body });
+      if (urlStr === "https://api.stripe.com/v1/checkout/sessions") {
+        // Return checkout session without payment_intent yet (preauth_pending cs_*)
+        return new Response(
+          JSON.stringify({
+            id: "cs_test_w30_pending_1",
+            url: "https://checkout.stripe.com/c/pay/cs_test_w30_pending_1",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (urlStr === "https://api.stripe.com/v1/checkout/sessions/cs_test_w30_pending_1/expire") {
+        if (failExpireOnce) {
+          failExpireOnce = false;
+          return new Response(JSON.stringify({ error: { message: "transient 503" } }), { status: 503 });
+        }
+        return new Response(JSON.stringify({ id: "cs_test_w30_pending_1", status: "expired" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: { message: `unexpected ${urlStr}` } }), { status: 500 });
+    };
+
+    const gw = await startPilotGateway({
+      mode: "real",
+      port: 0,
+      dataDir,
+      requireKyc: false,
+      requirePassengerAuth: false,
+      strictRideLifecycle: false,
+      networkSecret: `w30-reg-net-${"a".repeat(24)}`,
+      pixWebhookSecret: `w30-reg-pix-${"b".repeat(24)}`,
+      reviewerPassword: "StrongReviewerW30!2026",
+      kycVaultKey: `w30-reg-kyc-${"c".repeat(24)}`,
+      geocoder: new OsmBrazilGeocoder({ offlineOnly: true }),
+      byokCardFetchImpl: mockStripeFetch,
+      emailAlertNotifier: {
+        providerName: "resend",
+        sendEmailAlert: async (msg) => {
+          sentEmails.push({ toEmail: msg.toEmail, subject: msg.subject, text: msg.text });
+          return { ok: true, provider: "resend", externalId: `mail_${sentEmails.length}` };
+        },
+      },
+      now: () => new Date(fakeNowMs),
+    });
+    gateways.push(gw);
+
+    const drv = await registerDriver(gw, {
+      email: "drv-reg-w30@example.com",
+      displayName: "Motorista Regressao W30",
+      lat: -23.5614,
+      lng: -46.6559,
+    });
+    expect(
+      (
+        await fetch(`${gw.url}/api/me/alerts`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json", Cookie: drv.cookie },
+          body: JSON.stringify({
+            emailAlertsEnabled: true,
+            alertEmail: "drv-reg-w30@example.com",
+            alertRadiusKm: 20,
+            alertFromBaseWhenOffline: true,
+          }),
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await fetch(`${gw.url}/api/me/payment-gateway`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json", Cookie: drv.cookie },
+          body: JSON.stringify({
+            provider: "stripe",
+            enabled: true,
+            secretKey: `sk_test_${"R".repeat(24)}`,
+            webhookSecret: ["whsec", "reg", "w30", "secret"].join("_"),
+          }),
+        })
+      ).status,
+    ).toBe(200);
+
+    // 1. Confirm card_preauth_byok -> preauth_pending cs_*; cancel while /expire returns 503 -> refund_pending with refundedCents=0
+    const q = (await (
+      await fetch(`${gw.url}/api/public/quote`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          driverId: drv.driverId,
+          passengerId: "pax_reg_w30",
+          pickup: { lat: -23.5614, lng: -46.6559, zoneLabel: "Paulista" },
+          dropoff: { lat: -23.5874, lng: -46.6576, zoneLabel: "Ibirapuera" },
+          scheduledAtIso: new Date(fakeNowMs + 2 * 3_600_000).toISOString(),
+        }),
+      })
+    ).json()) as { guestPassengerId: string; response: { quoteId: string } };
+    const c = (await (
+      await fetch(`${gw.url}/api/public/confirm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          quoteId: q.response.quoteId,
+          passengerId: q.guestPassengerId,
+          paymentMethod: "card_preauth_byok",
+          idempotencyKey: "idem_reg_w30_cs",
+        }),
+      })
+    ).json()) as {
+      passengerCancelToken: string;
+      response: { bookingId: string; paymentSettlement: { externalPaymentId?: string } };
+    };
+    const bId = c.response.bookingId;
+    expect(c.response.paymentSettlement.externalPaymentId).toBe("cs_test_w30_pending_1");
+
+    const cancelRes = await fetch(`${gw.url}/api/public/cancel`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        driverId: drv.driverId,
+        bookingId: bId,
+        cancelToken: c.passengerCancelToken,
+        reason: "Desistiu antes de concluir checkout",
+      }),
+    });
+    expect(cancelRes.status).toBe(200);
+    const stPending = gw.drivers.get(drv.driverId)!.ledger.getBookingSettlement(drv.driverId, bId);
+    expect(stPending?.paymentStatus).toBe("refund_pending");
+    expect(stPending?.refundedCents).toBe(0);
+
+    // 2. Retry refund MUST call /expire (void), NEVER /capture, and settle cleanly as 'voided'!
+    const retryRes = await fetch(`${gw.url}/api/me/bookings/${encodeURIComponent(bId)}/retry-refund`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: drv.cookie },
+    });
+    expect(retryRes.status).toBe(200);
+    const retryJson = (await retryRes.json()) as { paymentStatus: string };
+    expect(retryJson.paymentStatus).toBe("voided");
+    expect(stripeCalls.some((call) => call.url.includes("/capture"))).toBe(false);
+    expect(
+      stripeCalls.filter((call) => call.url === "https://api.stripe.com/v1/checkout/sessions/cs_test_w30_pending_1/expire"),
+    ).toHaveLength(2);
+
+    // 3. Booking confirmation email dispatched via createOpenRequestDispatcher MUST contain live bound port (never :0)
+    await new Promise((r) => setTimeout(r, 80));
+    const bookingMail = sentEmails.find((m) => m.text.includes(bId));
+    expect(bookingMail).toBeDefined();
+    expect(bookingMail!.text).toContain(gw.url);
+    expect(bookingMail!.text).not.toContain(":0/");
   });
 });

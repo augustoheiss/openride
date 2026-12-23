@@ -193,8 +193,8 @@ export function createPaymentByokWebhookRouter(deps: PaymentByokWebhookDeps): ex
         }
         const mpAuth = await deps.byokCardGateway.fetchMercadoPagoPayment(driverId, externalPaymentId);
         if (!mpAuth.ok) {
-          // Do NOT consume dedupKey on transient PSP API errors so Mercado Pago webhook retries succeed!
-          return res.status(422).json({
+          // Return 502 so Mercado Pago automatically retries webhooks on transient upstream errors without poisoning dedupKey!
+          return res.status(502).json({
             code: "MP_AUTHORITATIVE_CHECK_FAILED",
             error: mpAuth.reason,
           });
