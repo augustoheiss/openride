@@ -58,7 +58,7 @@ import {
   verifyBookingPinHash,
 } from "../passenger-reputation.js";
 import { summarizeBookingRecordingStatus } from "./safety-recording-routes.js";
-import { captureByokCardHoldOnBoarding } from "./payment-byok-routes.js";
+import { captureByokCardHoldOnBoarding, releaseByokPreAuthOnCancellation } from "./payment-byok-routes.js";
 import { type GatewayRouteContext } from "./gateway-context.js";
 
 export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router {
@@ -70,6 +70,14 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
     legacyHeaders: false,
     validate: { xForwardedForHeader: false },
     message: { error: "Muitas operações de corrida em sequência. Aguarde um instante." },
+  });
+  const paymentConfigRateLimit = rateLimit({
+    windowMs: 60_000,
+    limit: 30,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    validate: { xForwardedForHeader: false },
+    message: { error: "Muitas alterações de pagamento em sequência. Aguarde um minuto." },
   });
   const {
     agentIdentities,
@@ -877,6 +885,29 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           compliance: currentPolicy.compliance,
           trustedPeers: currentPolicy.trustedPeers,
         });
+        // Payment configuration integrity guard: never allow enabling BYOK or payment link via policy without verified setup!
+        const nextAccepted = resolveDriverAcceptedPaymentMethods(merged);
+        if (
+          (merged.defaultPaymentMode === "card_preauth_byok" ||
+            nextAccepted.includes("card_preauth_byok")) &&
+          !auth.getDriverByokGatewaySummary(session.driverId).ready
+        ) {
+          return res.status(422).json({
+            code: "BYOK_GATEWAY_NOT_READY",
+            error:
+              "Configure e ative seu gateway próprio (Stripe ou Mercado Pago) antes de habilitar 'card_preauth_byok'.",
+          });
+        }
+        if (
+          nextAccepted.includes("driver_payment_link") &&
+          !auth.getDirectPaymentConfig(session.driverId)?.paymentLinkUrl
+        ) {
+          return res.status(422).json({
+            code: "PAYMENT_LINK_NOT_CONFIGURED",
+            error:
+              "Cadastre primeiro um link oficial de pagamento validado antes de habilitar 'driver_payment_link'.",
+          });
+        }
         // LGPD Zero-PII guard: block CPF/phone/license plate even on direct policy edits (incl. pending accounts)
         assertNoPiiInAgentCardMetadata({
           displayName: merged.displayName,
@@ -1388,6 +1419,12 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           if (summaryNow.cashEnabled && !methods.includes("cash_on_pickup")) {
             methods.push("cash_on_pickup");
           }
+          if (
+            auth.getDriverByokGatewaySummary(session.driverId).ready &&
+            !methods.includes("card_preauth_byok")
+          ) {
+            methods.push("card_preauth_byok");
+          }
           const mergedPolicy = DriverPolicySchema.parse({
             ...currentPolicy,
             acceptedPaymentMethods: methods,
@@ -1405,6 +1442,41 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
               })
               .catch(() => {});
           }
+        }
+      }
+
+      // Security audit alert whenever payment destination credentials change (anti-account-takeover defense!)
+      if (hasPixKeyField || hasLinkField || Boolean(req.body?.pixApiProvider)) {
+        const changedParts: string[] = [];
+        if (hasPixKeyField) changedParts.push("Chave Pix");
+        if (hasLinkField) changedParts.push("Link Oficial de Pagamento");
+        if (req.body?.pixApiProvider) changedParts.push("API Pix Bancária");
+        const summaryTxt = changedParts.join(", ");
+        void liveNotifications
+          .publish({
+            ownerType: "driver",
+            ownerId: session.driverId,
+            category: "security_alert",
+            title: "🔐 Dados de recebimento atualizados",
+            body: `Alteração registrada em: ${summaryTxt}. Se não foi você, altere sua senha e ative 2FA imediatamente.`,
+            url: "/meu-painel",
+            badge: "SEGURANÇA",
+            metadata: { changedFields: changedParts },
+          })
+          .catch(() => {});
+        if (emailAlertNotifier.providerName !== "disabled" && session.email) {
+          const pubBase = getPublicBaseUrl(req).replace(/\/+$/, "");
+          void emailAlertNotifier
+            .sendEmailAlert({
+              toEmail: session.email,
+              subject: "[OpenRide Segurança] Seus dados de recebimento (Pix/Pagamento) foram alterados",
+              text:
+                `Olá, ${session.displayName}!\n\n` +
+                `Seus dados de pagamento direto (${summaryTxt}) foram alterados em ${nowFn().toISOString()}.\n\n` +
+                `Se você não reconhece esta alteração, acesse ${pubBase}/meu-painel imediatamente, troque sua senha e ative a autenticação em 2 fatores (2FA).`,
+              priority: "critical",
+            })
+            .catch(() => {});
         }
       }
 
@@ -1426,8 +1498,8 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       });
     };
 
-  router.put("/api/me/pix", requireOwnDriverSession, handleUpdatePaymentMethods);
-  router.put("/api/me/payment-methods", requireOwnDriverSession, handleUpdatePaymentMethods);
+  router.put("/api/me/pix", paymentConfigRateLimit, requireOwnDriverSession, handleUpdatePaymentMethods);
+  router.put("/api/me/payment-methods", paymentConfigRateLimit, requireOwnDriverSession, handleUpdatePaymentMethods);
 
   router.get("/api/me/peers", requireOwnDriverSession, (req, res) => {
       const session = (req as express.Request & { driverSession: AuthenticatedDriver }).driverSession;
@@ -1568,7 +1640,10 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         });
       }
       // Idempotent safety capture: if a BYOK card hold wasn't captured yet on PIN start, capture now
-      await captureByokCardHoldOnBoarding(ctx, { driverId: session.driverId, bookingId });
+      const byokCapture = await captureByokCardHoldOnBoarding(ctx, {
+        driverId: session.driverId,
+        bookingId,
+      });
       const completed = srv.ledger.markBookingCompleted(
         session.driverId,
         bookingId,
@@ -1643,6 +1718,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       });
       return res.json({
         ok: true,
+        byokCapture,
         settlement: { ...completed.settlement, cancelTokenHash: undefined },
       });
     });
@@ -1961,10 +2037,14 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           recordedAtIso: nowIso,
         });
       }
+      let byokCapture: Awaited<ReturnType<typeof captureByokCardHoldOnBoarding>> | undefined;
       if (nextStatus === "IN_PROGRESS") {
         srv.ledger.markBookingStarted?.(session.driverId, bookingId, nowIso);
         // Wave 29B: automatically capture BYOK card/Google Pay hold upon verified boarding!
-        await captureByokCardHoldOnBoarding(ctx, { driverId: session.driverId, bookingId });
+        byokCapture = await captureByokCardHoldOnBoarding(ctx, {
+          driverId: session.driverId,
+          bookingId,
+        });
       }
 
       pushBookingTrackingUpdate(session.driverId, bookingId);
@@ -2014,6 +2094,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
 
       return res.json({
         ok: true,
+        byokCapture,
         tracking: {
           ...tracking,
           boardingPinHash: undefined,
@@ -2706,14 +2787,65 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         });
       }
       if (
-        settlement.paymentStatus !== "refund_pending" ||
+        settlement.paymentStatus !== "refund_pending"
+      ) {
+        return res.status(409).json({
+          code: "REFUND_ALREADY_IN_PROGRESS_OR_NOT_PENDING",
+          error: `Esta reserva não possui estorno pendente (status atual: ${settlement.paymentStatus}).`,
+        });
+      }
+
+      // Support retrying pending BYOK card voids/refunds too!
+      if (settlement.paymentMethod === "card_preauth_byok" && settlement.externalPaymentId) {
+        const claimedByok = srv.ledger.claimByokRefundRetry?.(
+          session.driverId,
+          bookingId,
+          nowFn().toISOString(),
+        );
+        if (srv.ledger.claimByokRefundRetry && !claimedByok) {
+          return res.status(409).json({
+            code: "REFUND_ALREADY_IN_PROGRESS_OR_NOT_PENDING",
+            error: "Estorno/liberação BYOK já está em processamento ou não está mais pendente.",
+          });
+        }
+        const isCapturedRefund = Boolean(settlement.refundId);
+        const retainedCents = Math.max(0, settlement.grossFareCents - settlement.refundedCents);
+        const rel = await releaseByokPreAuthOnCancellation(
+          { byokCardGateway: ctx.byokCardGateway, nowFn },
+          {
+            srv,
+            bookingId,
+            externalPaymentId: settlement.externalPaymentId,
+            retainedCents: isCapturedRefund ? retainedCents : retainedCents,
+            refundCents: settlement.refundedCents,
+            isCapturedRefund,
+            baseExplanation: settlement.refundNote ?? "Reprocessamento de estorno BYOK.",
+          },
+        );
+        if (rel.finalStatus === "refund_pending") {
+          return res.status(502).json({
+            code: "BYOK_REFUND_RETRY_FAILED",
+            error: rel.explanation,
+          });
+        }
+        const updatedByok = srv.ledger.getBookingSettlement(session.driverId, bookingId);
+        pushBookingTrackingUpdate(session.driverId, bookingId);
+        return res.json({
+          ok: true,
+          paymentStatus: rel.finalStatus,
+          explanation: rel.explanation,
+          settlement: updatedByok ? { ...updatedByok, cancelTokenHash: undefined } : undefined,
+        });
+      }
+
+      if (
         !settlement.endToEndId ||
         !settlement.refundId ||
         settlement.refundedCents <= 0
       ) {
         return res.status(409).json({
           code: "REFUND_ALREADY_IN_PROGRESS_OR_NOT_PENDING",
-          error: `Esta reserva não possui estorno pendente (status atual: ${settlement.paymentStatus}).`,
+          error: `Esta reserva não possui estorno pendente elegível (status atual: ${settlement.paymentStatus}).`,
         });
       }
 
@@ -3153,14 +3285,36 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       if (!srv) return res.status(404).json({ error: "Driver not found" });
       try {
         const editable = pickEditablePolicyFields(req.body);
-        const candidatePolicy = {
+        const candidatePolicy = DriverPolicySchema.parse({
           ...srv.policy,
           ...editable,
           driverId,
           // Never allow overriding compliance or bypassing anti-SSRF via trustedPeers here
           compliance: srv.policy.compliance,
           trustedPeers: srv.policy.trustedPeers,
-        };
+        });
+        const nextAccepted = resolveDriverAcceptedPaymentMethods(candidatePolicy);
+        if (
+          (candidatePolicy.defaultPaymentMode === "card_preauth_byok" ||
+            nextAccepted.includes("card_preauth_byok")) &&
+          !auth.getDriverByokGatewaySummary(driverId).ready
+        ) {
+          return res.status(422).json({
+            code: "BYOK_GATEWAY_NOT_READY",
+            error:
+              "Configure e ative seu gateway próprio (Stripe ou Mercado Pago) antes de habilitar 'card_preauth_byok'.",
+          });
+        }
+        if (
+          nextAccepted.includes("driver_payment_link") &&
+          !auth.getDirectPaymentConfig(driverId)?.paymentLinkUrl
+        ) {
+          return res.status(422).json({
+            code: "PAYMENT_LINK_NOT_CONFIGURED",
+            error:
+              "Cadastre primeiro um link oficial de pagamento validado antes de habilitar 'driver_payment_link'.",
+          });
+        }
         assertNoPiiInAgentCardMetadata(candidatePolicy);
         const updated = srv.updatePolicy(candidatePolicy);
         auth.updateAccountProfile(driverId, {

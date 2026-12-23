@@ -9,6 +9,7 @@ import {
   RideConfirmCommandSchema,
   RideQuoteOfferSchema,
   RideQuoteRequestSchema,
+  SAFE_IDENTIFIER_RE,
   centsToBrl,
   formatCancellationPolicySummary,
   formatShortDid,
@@ -18,6 +19,7 @@ import {
   resolveDefaultJobTitle,
   resolveDriverAcceptedPaymentMethods,
   signPaymentMandate,
+  type PaymentMethod,
   type RideQuoteOffer,
 } from "@openride/protocol";
 import { CURRENT_TERMS_VERSION } from "../driver-auth.js";
@@ -62,6 +64,14 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
     legacyHeaders: false,
     validate: { xForwardedForHeader: false },
     message: { error: "Muitas confirmações em sequência. Aguarde um instante." },
+  });
+  const pixWebhookMiddlewareLimit = rateLimit({
+    windowMs: 60_000,
+    limit: 120,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    validate: { xForwardedForHeader: false },
+    message: { error: "Muitas requisições ao webhook Pix. Aguarde um instante." },
   });
   const {
     agentIdentities,
@@ -830,20 +840,6 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
           });
         }
 
-        const mandateId = `mnd_${crypto.randomUUID().slice(0, 12)}`;
-        const paymentMandateJws = await signPaymentMandate(
-          {
-            mandateId,
-            passengerId,
-            quoteId: offer.quoteId,
-            providerDriverId: offer.providerDriverId,
-            maxAmountCents: offer.fareCents,
-            issuedAtIso: new Date().toISOString(),
-            expiresAtIso: new Date(Date.now() + 5 * 60_000).toISOString(),
-          },
-          gatewayMandateKeys.privateKeyJwk,
-        );
-
         const targetSrv = drivers.get(offer.providerDriverId);
         // RT-P0-1: If offer claims a local driverId, offer.providerUrl MUST strictly match that
         // local driver's canonical URL (prevents cross-driver impersonation & Pix hijacking).
@@ -871,8 +867,9 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
               "Este motorista exige Pix antecipado (pix_api_prepaid) para confirmar a reserva.",
           });
         }
-        const chosenPaymentMethod =
-          requestedPaymentMethod ?? targetSrv?.policy.defaultPaymentMode ?? "pix_on_pickup";
+        const chosenPaymentMethod = (requestedPaymentMethod ??
+          targetSrv?.policy.defaultPaymentMode ??
+          "pix_on_pickup") as PaymentMethod;
         if (targetSrv && !isPaymentMethodAcceptedByPolicy(targetSrv.policy, chosenPaymentMethod)) {
           return res.status(422).json({
             code: "PAYMENT_METHOD_NOT_ACCEPTED",
@@ -925,6 +922,22 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
             : undefined;
         const effectivePassengerDisplayName =
           paxSession?.displayName || rawPassengerName || passengerId;
+
+        // Cryptographically lock maxAmountCents AND chosenPaymentMethod into the Ed25519 AP2 mandate
+        const mandateId = `mnd_${crypto.randomUUID().slice(0, 12)}`;
+        const paymentMandateJws = await signPaymentMandate(
+          {
+            mandateId,
+            passengerId,
+            quoteId: offer.quoteId,
+            providerDriverId: offer.providerDriverId,
+            maxAmountCents: offer.fareCents,
+            allowedPaymentMethods: [chosenPaymentMethod],
+            issuedAtIso: new Date().toISOString(),
+            expiresAtIso: new Date(Date.now() + 5 * 60_000).toISOString(),
+          },
+          gatewayMandateKeys.privateKeyJwk,
+        );
 
         const cmd = RideConfirmCommandSchema.parse({
           kind: "openride.confirm_booking",
@@ -1082,12 +1095,24 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
                   idempotencyKey: cmd.idempotencyKey,
                   req,
                 });
-                if (preauth.ok) {
-                  r.paymentSettlement.preauthCheckoutUrl = preauth.checkoutUrl;
-                  r.paymentSettlement.preauthProvider = preauth.provider;
-                  r.paymentSettlement.externalPaymentId = preauth.externalPaymentId;
-                  r.paymentSettlement.status = preauth.status;
+                if (!preauth.ok) {
+                  // Compensating rollback: NEVER leave an unpayable zombie booking holding the driver's schedule!
+                  await executeSafeCancellation({
+                    srv: targetSrv,
+                    bookingId: r.bookingId,
+                    actor: "driver",
+                    reason: "byok_preauth_creation_failed_rollback",
+                    cancelledAtIso: nowFn().toISOString(),
+                  }).catch(() => {});
+                  return res.status(502).json({
+                    code: "BYOK_PREAUTH_CREATION_FAILED",
+                    error: `Não foi possível iniciar a pré-autorização no gateway do motorista (${preauth.reason}). Escolha Pix ou aproximação no embarque.`,
+                  });
                 }
+                r.paymentSettlement.preauthCheckoutUrl = preauth.checkoutUrl;
+                r.paymentSettlement.preauthProvider = preauth.provider;
+                r.paymentSettlement.externalPaymentId = preauth.externalPaymentId;
+                r.paymentSettlement.status = preauth.status;
               }
 
               // SEC-P0-3: Do NOT store/expose driver home baseLocation while booking is only CONFIRMED!
@@ -1858,9 +1883,38 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
       });
     });
 
-  router.post("/webhooks/pix", (req, res) => {
+  router.post("/webhooks/pix", pixWebhookMiddlewareLimit, (req, res) => {
       const providedSecret = String(req.headers["x-openride-pix-secret"] ?? "");
-      if (!providedSecret || !timingSafeEqualString(providedSecret, pixWebhookSecret)) {
+      const providedSig = String(req.headers["x-openride-pix-signature"] ?? "").trim();
+      let authenticated = false;
+
+      // Support optional timestamped HMAC-SHA256 (`t=<unix>,v1=<hex>`) OR constant-time shared secret
+      if (providedSig) {
+        const parts = providedSig.split(",").map((p) => p.trim());
+        let tsStr = "";
+        let v1 = "";
+        for (const p of parts) {
+          const eq = p.indexOf("=");
+          if (eq <= 0) continue;
+          const k = p.slice(0, eq).trim();
+          const v = p.slice(eq + 1).trim();
+          if (k === "t") tsStr = v;
+          else if (k === "v1") v1 = v;
+        }
+        const nowSec = Math.floor(nowFn().getTime() / 1000);
+        if (/^\d{9,12}$/.test(tsStr) && v1 && Math.abs(nowSec - Number(tsStr)) <= 300) {
+          const canonical = `${tsStr}.${JSON.stringify(req.body ?? {})}`;
+          const expectedHmac = crypto
+            .createHmac("sha256", pixWebhookSecret)
+            .update(canonical, "utf-8")
+            .digest("hex");
+          authenticated = timingSafeEqualString(v1.toLowerCase(), expectedHmac.toLowerCase());
+        }
+      } else if (providedSecret) {
+        authenticated = timingSafeEqualString(providedSecret, pixWebhookSecret);
+      }
+
+      if (!authenticated) {
         return res.status(401).json({ error: "Assinatura/segredo do webhook Pix inválido." });
       }
 
@@ -1868,11 +1922,21 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
       const bookingId = req.body?.bookingId ? String(req.body.bookingId).trim() : undefined;
       const referenceCode = req.body?.referenceCode ? String(req.body.referenceCode).trim() : undefined;
       const endToEndId = String(req.body?.endToEndId ?? "").trim();
-      const paidAmountCents = Math.round(Number(req.body?.paidAmountCents ?? 0));
+      const rawPaid = req.body?.paidAmountCents;
+      const paidAmountCents =
+        typeof rawPaid === "number" && Number.isSafeInteger(rawPaid) ? rawPaid : Number.NaN;
 
-      if (!driverId || (!bookingId && !referenceCode) || endToEndId.length < 8 || paidAmountCents <= 0) {
+      if (
+        !driverId ||
+        !SAFE_IDENTIFIER_RE.test(driverId) ||
+        (!bookingId && !referenceCode) ||
+        !/^[A-Za-z0-9_-]{8,64}$/.test(endToEndId) ||
+        !Number.isSafeInteger(paidAmountCents) ||
+        paidAmountCents <= 0
+      ) {
         return res.status(400).json({
-          error: "Payload Pix inválido: informe driverId, bookingId/referenceCode, endToEndId e paidAmountCents.",
+          error:
+            "Payload Pix inválido: informe driverId válido, bookingId/referenceCode, endToEndId alfanumérico (8-64 chars) e paidAmountCents inteiro positivo em centavos.",
         });
       }
 
@@ -1885,12 +1949,16 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
         referenceCode,
         endToEndId,
         paidAmountCents,
+        paidAtIso: nowFn().toISOString(),
       });
       if (!updated) {
         return res.status(422).json({
-          error: "Reserva não encontrada, já cancelada ou valor pago divergente da tarifa fechada.",
+          error:
+            "Reserva não encontrada, método incompatível, já cancelada/liquidada ou valor pago divergente da tarifa fechada.",
         });
       }
+
+      pushBookingTrackingUpdate(driverId, updated.bookingId);
 
       onTrace({
         timestampIso: new Date().toISOString(),

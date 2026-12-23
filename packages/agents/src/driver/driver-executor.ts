@@ -89,6 +89,19 @@ export type DriverRideStatusHandler = (input: {
   passengerId: string;
 }) => Promise<RideStatusResponse | null> | RideStatusResponse | null;
 
+export type DriverByokPreAuthReleaseHook = (input: {
+  driverId: string;
+  bookingId: string;
+  externalPaymentId: string;
+  retainedCents: number;
+  refundCents: number;
+  isCapturedRefund: boolean;
+  baseExplanation: string;
+}) => Promise<{
+  finalStatus: "voided" | "captured" | "refunded" | "refund_pending";
+  explanation: string;
+}>;
+
 export interface DriverAgentExecutorOptions {
   policy: DriverPolicy;
   getPublicUrl: () => string;
@@ -116,6 +129,8 @@ export interface DriverAgentExecutorOptions {
   onBookingConfirmed?: DriverBookingConfirmedHook;
   /** Optional gateway handler for openride.ride_status queries */
   rideStatusHandler?: DriverRideStatusHandler;
+  /** Optional gateway hook invoked after A2A cancel_booking to void/capture/refund BYOK card holds */
+  onReleaseByokPreAuth?: DriverByokPreAuthReleaseHook;
   onTrace?: (event: AgentTraceEvent) => void;
 }
 
@@ -1408,6 +1423,24 @@ export class DriverAgentExecutor implements AgentExecutor {
       return;
     }
 
+    if (cmd.paymentMethod === "card_preauth_byok") {
+      const nowMs = this.opts.now ? this.opts.now().getTime() : Date.now();
+      const schedMs = Date.parse(stored.offer.scheduledAtIso);
+      if (Number.isFinite(schedMs) && schedMs - nowMs > 5 * 24 * 3_600_000) {
+        this.publishRejection(ctx, eventBus, {
+          kind: "openride.rejection",
+          requestId: stored.request.requestId,
+          providerDriverId: this.opts.policy.driverId,
+          code: "PAYMENT_METHOD_NOT_ACCEPTED",
+          reason:
+            "Card pre-authorization (card_preauth_byok) is only allowed up to 5 days before pickup.",
+          attemptedHandoffPeers: [],
+          llmTokensUsed: 0,
+        });
+        return;
+      }
+    }
+
     // Optional AP2 Cryptographic Payment Mandate Verification (Ed25519 JWS; consumed only after holdSlot succeeds!)
     let mandateVerification: MandateVerificationSummary | undefined;
     if (cmd.paymentMandateJws) {
@@ -1862,6 +1895,22 @@ export class DriverAgentExecutor implements AgentExecutor {
         });
         finalExplanation = `${began.explanation} Atenção: estorno ficou PENDENTE (${refundRes.reason}).`;
       }
+    } else if (
+      (began.needsByokPreAuthRelease || began.needsByokCapturedRefund) &&
+      began.externalPaymentId &&
+      this.opts.onReleaseByokPreAuth
+    ) {
+      const rel = await this.opts.onReleaseByokPreAuth({
+        driverId: this.opts.policy.driverId,
+        bookingId: cmd.bookingId,
+        externalPaymentId: began.externalPaymentId,
+        retainedCents: began.retainedCents,
+        refundCents: began.refundCents,
+        isCapturedRefund: Boolean(began.needsByokCapturedRefund),
+        baseExplanation: began.explanation,
+      });
+      finalPaymentStatus = rel.finalStatus;
+      finalExplanation = rel.explanation;
     }
 
     const receipt: RideCancellationReceipt = {
@@ -1872,7 +1921,7 @@ export class DriverAgentExecutor implements AgentExecutor {
       cancelledAtIso: began.settlement.cancelledAtIso ?? cancelNowIso,
       reason: cmd.reason,
       paymentStatus: finalPaymentStatus,
-      refundRequired: began.needsPixApiRefund,
+      refundRequired: Boolean(began.needsPixApiRefund || began.needsByokCapturedRefund),
       refundAmountCents: began.refundCents,
       retainedAmountCents: began.retainedCents,
       refundPercent: began.refundPercent,

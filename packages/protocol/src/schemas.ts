@@ -399,6 +399,7 @@ export const PaymentSettlementStatusSchema = z.enum([
   "paid_pix_api",
   "preauth_pending",
   "preauth_held",
+  "capturing",
   "captured",
   "voided",
   "refunding",

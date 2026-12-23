@@ -247,6 +247,7 @@ export type BeginCancellationResult =
       ok: true;
       needsPixApiRefund: boolean;
       needsByokPreAuthRelease?: boolean;
+      needsByokCapturedRefund?: boolean;
       externalPaymentId?: string;
       externalPaymentProvider?: string;
       endToEndId?: string;
@@ -269,7 +270,11 @@ export type MarkCompletedResult =
 
 export type MarkPaymentReceivedResult =
   | { ok: true; settlement: BookingSettlementRecord }
-  | { ok: false; code: "BOOKING_NOT_FOUND" | "ALREADY_CANCELLED"; reason: string };
+  | {
+      ok: false;
+      code: "BOOKING_NOT_FOUND" | "ALREADY_CANCELLED" | "INVALID_PAYMENT_STATE";
+      reason: string;
+    };
 
 export interface ScheduleLedgerPort {
   isAvailable(driverId: string, startAtIso: string, endAtIso: string, nowIso?: string): boolean;
@@ -358,12 +363,22 @@ export interface ScheduleLedgerPort {
   completeByokPreAuthTransition?(input: {
     driverId: string;
     bookingId: string;
-    status: "captured" | "voided";
+    status: "captured" | "voided" | "refund_pending" | "refunded";
     retainedCents?: number;
     refundedCents?: number;
     note?: string;
     nowIso?: string;
   }): BookingSettlementRecord | null;
+  releaseByokCaptureToHeld?(
+    driverId: string,
+    bookingId: string,
+    nowIso?: string,
+  ): boolean;
+  claimByokRefundRetry?(
+    driverId: string,
+    bookingId: string,
+    nowIso?: string,
+  ): BookingSettlementRecord | null;
   upsertBookingTracking(input: {
     bookingId: string;
     driverId: string;

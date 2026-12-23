@@ -16,9 +16,12 @@ let currentBoardingPin = null;
 let currentShareTrackingUrl = null;
 let passengerSafetyRecorderCtrl = null;
 let passengerRidesCache = [];
+let passengerOpenRequestsCache = [];
 let currentOpenRequest = null;
 let currentOpenRequestToken = null;
 let openRequestEvt = null;
+let openRequestWaitTimer = null;
+let openRequestPollTimer = null;
 let userEditedPrice = false;
 let currentPassengerId = "guest_web";
 let pendingPaxResetToken = null;
@@ -417,14 +420,54 @@ function connectLiveBookingStream(driverId, bookingId, token) {
     liveBookingEvt.close();
     liveBookingEvt = null;
   }
+  const connPill = document.getElementById("liveConnPill");
+  if (connPill) {
+    connPill.className = "pill";
+    connPill.innerHTML = `<span class="live-dot" aria-hidden="true"></span> Conectando ao vivo...`;
+  }
   const baseUrl = `/api/public/booking-stream/${encodeURIComponent(driverId)}/${encodeURIComponent(bookingId)}`;
   // Prefer HttpOnly passenger cookie session (zero ?token= in URL) when authenticated!
   const url = loggedInPassenger || !token ? baseUrl : `${baseUrl}?token=${encodeURIComponent(token)}`;
   liveBookingEvt = new EventSource(url);
-  liveBookingEvt.onmessage = (e) => {
-    const snap = JSON.parse(e.data);
-    renderLiveTrackingUpdate(snap);
+  liveBookingEvt.onopen = () => {
+    if (connPill) {
+      connPill.className = "pill";
+      connPill.innerHTML = `<span class="live-dot" aria-hidden="true"></span> Acompanhamento Ao Vivo`;
+    }
   };
+  liveBookingEvt.onerror = () => {
+    if (connPill && currentLiveStatus !== "COMPLETED" && currentLiveStatus !== "CANCELLED") {
+      connPill.className = "pill demo";
+      connPill.textContent = "Reconectando sinal ao vivo...";
+    }
+  };
+  liveBookingEvt.onmessage = (e) => {
+    try {
+      const snap = JSON.parse(e.data);
+      renderLiveTrackingUpdate(snap);
+    } catch {
+      // ignore malformed chunk
+    }
+  };
+}
+
+async function resyncActiveLiveBooking() {
+  if (!currentReceipt || (!currentCancelToken && !loggedInPassenger)) return;
+  if (currentLiveStatus === "COMPLETED" || currentLiveStatus === "CANCELLED") return;
+  try {
+    const res = await fetch(
+      `/api/public/booking-status/${encodeURIComponent(currentReceipt.providerDriverId)}/${encodeURIComponent(currentReceipt.bookingId)}`,
+      {
+        credentials: "same-origin",
+        headers: !loggedInPassenger && currentCancelToken ? { "x-openride-booking-token": currentCancelToken } : {},
+      },
+    );
+    if (!res.ok) return;
+    const snap = await res.json();
+    renderLiveTrackingUpdate(snap);
+  } catch {
+    // ignore transient offline hiccup
+  }
 }
 
 function ensureRouteMap() {
@@ -1129,6 +1172,174 @@ function handlePrimaryBookingAction() {
   }
 }
 
+function setBookingLoading(active, text) {
+  const banner = document.getElementById("bookingLoadingBanner");
+  const textEl = document.getElementById("bookingLoadingText");
+  const btn = document.getElementById("quoteBtn");
+  if (textEl && text) textEl.textContent = text;
+  if (banner) banner.classList.toggle("hidden", !active);
+  if (btn) btn.setAttribute("aria-busy", active ? "true" : "false");
+}
+
+function setQuoteLoading(active, text) {
+  const banner = document.getElementById("quoteLoadingBanner");
+  const textEl = document.getElementById("quoteLoadingText");
+  const btn = document.getElementById("confirmQuoteBtn");
+  if (textEl && text) textEl.textContent = text;
+  if (banner) banner.classList.toggle("hidden", !active);
+  if (btn) btn.setAttribute("aria-busy", active ? "true" : "false");
+}
+
+function stopOpenRequestTimers() {
+  if (openRequestWaitTimer) {
+    clearInterval(openRequestWaitTimer);
+    openRequestWaitTimer = null;
+  }
+  if (openRequestPollTimer) {
+    clearInterval(openRequestPollTimer);
+    openRequestPollTimer = null;
+  }
+}
+
+function formatElapsedMmSs(ms) {
+  const safeSec = Math.max(0, Math.floor(ms / 1000));
+  const mins = Math.floor(safeSec / 60);
+  const secs = safeSec % 60;
+  return `${pad2(mins)}:${pad2(secs)}`;
+}
+
+function updateOpenRequestWaitingRadar(req) {
+  const radar = document.getElementById("openRequestWaitingRadar");
+  const headlineEl = document.getElementById("openRequestWaitHeadline");
+  const subEl = document.getElementById("openRequestWaitSub");
+  const elapsedEl = document.getElementById("openRequestElapsedBadge");
+  const barEl = document.getElementById("openRequestWaitBar");
+  const metricsEl = document.getElementById("openRequestWaitMetrics");
+  const stepsEl = document.getElementById("openRequestDispatchSteps");
+  if (!radar || !headlineEl || !subEl || !req) return;
+
+  const ds = req.dispatchSummary || {};
+  const isDirect = req.visibility === "direct_only";
+  const isTrustedNetwork = req.visibility === "trusted_network";
+  const targetName = req.targetDriverDisplayName || "motorista selecionado";
+  const eligible = Number.isFinite(Number(ds.eligibleDriversCount)) ? Number(ds.eligibleDriversCount) : (isDirect ? 1 : 0);
+  const notified = Number.isFinite(Number(ds.notifiedDriversCount)) ? Number(ds.notifiedDriversCount) : 0;
+  const declined = Number.isFinite(Number(ds.declinedDriversCount)) ? Number(ds.declinedDriversCount) : 0;
+  const awaiting = Number.isFinite(Number(ds.awaitingDriversCount))
+    ? Number(ds.awaitingDriversCount)
+    : req.status === "OPEN"
+      ? Math.max(0, eligible - declined)
+      : 0;
+  const phase = ds.phase || (req.status === "DECLINED" ? "declined" : req.status === "OPEN" ? "awaiting_drivers" : "expired");
+
+  const createdMs = Date.parse(req.createdAtIso || "");
+  if (elapsedEl) {
+    const elapsedMs = Number.isFinite(createdMs) ? Math.max(0, Date.now() - createdMs) : 0;
+    elapsedEl.textContent = `⏱ ${formatElapsedMmSs(elapsedMs)}`;
+  }
+
+  let priorityRemMs = 0;
+  const priorityIso = ds.priorityUntilIso || req.priorityUntilIso;
+  if (priorityIso) {
+    const endMs = Date.parse(priorityIso);
+    if (Number.isFinite(endMs) && endMs > Date.now()) {
+      priorityRemMs = endMs - Date.now();
+    }
+  }
+
+  radar.classList.remove("is-warning", "is-idle");
+  const isTerminal = req.status === "CANCELLED" || req.status === "EXPIRED" || req.status === "CLAIMED";
+  if (barEl) barEl.classList.toggle("hidden", isTerminal || req.status === "DECLINED");
+
+  let stepState = { sent: "done", notifying: "active", awaiting: "" };
+
+  if (req.status === "DECLINED") {
+    radar.classList.add("is-warning");
+    headlineEl.textContent = `${targetName} não pôde atender esta solicitação`;
+    subEl.textContent = "Você pode abrir esta mesma viagem para outros motoristas verificados da região com 1 toque abaixo.";
+    stepState = { sent: "done", notifying: "done", awaiting: "" };
+  } else if (req.status === "CANCELLED") {
+    radar.classList.add("is-idle");
+    headlineEl.textContent = "Solicitação cancelada";
+    subEl.textContent = "Os motoristas deixaram de ver este pedido e nenhuma cobrança foi gerada.";
+    stepState = { sent: "done", notifying: "", awaiting: "" };
+  } else if (req.status === "EXPIRED") {
+    radar.classList.add("is-idle");
+    headlineEl.textContent = "Solicitação expirada sem aceite";
+    subEl.textContent = "Você pode publicar um novo pedido ou ajustar a faixa de preço.";
+    stepState = { sent: "done", notifying: "done", awaiting: "" };
+  } else if (phase === "dispatching") {
+    headlineEl.textContent =
+      eligible > 0
+        ? `Carregando... notificando ${eligible} ${eligible === 1 ? "motorista verificado" : "motoristas verificados"} na sua região`
+        : "Carregando... buscando e notificando motoristas verificados na sua região";
+    subEl.textContent = "Enviando alerta em tempo real para os motoristas compatíveis com sua rota...";
+    stepState = { sent: "done", notifying: "active", awaiting: "" };
+  } else if (isDirect) {
+    headlineEl.textContent = `Aguardando 1 motorista responder à solicitação (${targetName})...`;
+    subEl.textContent = notified > 0
+      ? `Convite exclusivo entregue a ${targetName}. Assim que ele aceitar, o Escudo de Viagem abre automaticamente.`
+      : `Enviando convite exclusivo para ${targetName}...`;
+    stepState = { sent: "done", notifying: "done", awaiting: "active" };
+  } else if (phase === "priority_window" && priorityRemMs > 0) {
+    const plural = eligible === 1 ? "1 motorista" : `${Math.max(1, eligible)} motoristas`;
+    headlineEl.textContent = `Janela prioritária: aguardando ${targetName} responder (${formatElapsedMmSs(priorityRemMs)})`;
+    subEl.textContent = `Se ${targetName} não responder nesse prazo, o pedido libera automaticamente para ${plural} da ${isTrustedNetwork ? "rede de confiança" : "região"}.`;
+    stepState = { sent: "done", notifying: "done", awaiting: "active" };
+  } else if (awaiting > 0) {
+    headlineEl.textContent =
+      awaiting === 1
+        ? "Aguardando 1 motorista responder à sua solicitação..."
+        : `Aguardando ${awaiting} motoristas responderem à sua solicitação...`;
+    subEl.textContent =
+      notified > 0
+        ? `${notified} ${notified === 1 ? "motorista notificado" : "motoristas notificados"} em tempo real. O primeiro que aceitar confirma sua viagem na hora.`
+        : "Sua solicitação já está visível no painel ao vivo dos motoristas verificados da região.";
+    stepState = { sent: "done", notifying: "done", awaiting: "active" };
+  } else {
+    radar.classList.add("is-warning");
+    headlineEl.textContent =
+      declined > 0
+        ? "Aguardando novos motoristas disponíveis responderem..."
+        : "Nenhum motorista online no raio neste instante";
+    subEl.textContent =
+      declined > 0
+        ? `${declined} ${declined === 1 ? "motorista sinalizou indisponibilidade" : "motoristas sinalizaram indisponibilidade"}. Seu pedido segue ativo para outros motoristas verificados que ficarem disponíveis.`
+        : "Sua solicitação continua ativa e carregando em tempo real — assim que um motorista verificado entrar na região, ele verá seu pedido imediatamente.";
+    stepState = { sent: "done", notifying: "done", awaiting: "active" };
+  }
+
+  if (metricsEl) {
+    const pills = [];
+    if (req.status === "OPEN") {
+      pills.push(
+        `<span class="or-waiting-metric-pill ${awaiting > 0 ? "highlight" : "warn"}">⏳ Aguardando resposta: ${awaiting} ${awaiting === 1 ? "motorista" : "motoristas"}</span>`,
+      );
+    }
+    if (eligible > 0 && !isDirect) {
+      pills.push(`<span class="or-waiting-metric-pill">📍 No alcance: ${eligible}</span>`);
+    }
+    if (notified > 0) {
+      pills.push(`<span class="or-waiting-metric-pill">🔔 Notificados: ${notified}</span>`);
+    }
+    if (declined > 0) {
+      pills.push(`<span class="or-waiting-metric-pill warn">✕ Indisponíveis: ${declined}</span>`);
+    }
+    if (priorityRemMs > 0) {
+      pills.push(`<span class="or-waiting-metric-pill">⭐ Prioridade: ${formatElapsedMmSs(priorityRemMs)}</span>`);
+    }
+    metricsEl.innerHTML = pills.join("");
+  }
+
+  if (stepsEl) {
+    stepsEl.querySelectorAll(".or-dispatch-step").forEach((el) => {
+      const k = el.getAttribute("data-dstep");
+      el.classList.remove("done", "active");
+      if (k && stepState[k]) el.classList.add(stepState[k]);
+    });
+  }
+}
+
 function renderOpenRequestCard(req, pickup, dropoff) {
   currentOpenRequest = req;
   if (pickup) selectedPickup = pickup;
@@ -1140,6 +1351,7 @@ function renderOpenRequestCard(req, pickup, dropoff) {
   const headingEl = document.getElementById("openRequestHeading");
   const pillEl = document.getElementById("openRequestStatusPill");
   const promoteBtn = document.getElementById("promoteOpenReqBtn");
+  const awaitingCount = Number(req.dispatchSummary?.awaitingDriversCount ?? (isDirect ? 1 : 0));
 
   if (headingEl) {
     headingEl.textContent = isDeclined
@@ -1151,17 +1363,34 @@ function renderOpenRequestCard(req, pickup, dropoff) {
           : "Pedido Aberto — Procurando Motorista";
   }
   if (pillEl) {
+    pillEl.className = isDeclined ? "pill demo" : "pill";
     pillEl.innerHTML = isDeclined
       ? "Recusada pelo motorista escolhido"
       : isDirect
-        ? `<span class="live-dot" aria-hidden="true"></span> Exclusiva · Aguardando Resposta`
-        : isTrustedNetwork
-          ? `<span class="live-dot" aria-hidden="true"></span> Rede de Confiança · Aguardando Aceite`
-          : `<span class="live-dot" aria-hidden="true"></span> Aguardando Aceite Ao Vivo`;
+        ? `<span class="live-dot" aria-hidden="true"></span> Aguardando 1 motorista`
+        : awaitingCount > 0
+          ? `<span class="live-dot" aria-hidden="true"></span> Aguardando ${awaitingCount} ${awaitingCount === 1 ? "motorista" : "motoristas"}`
+          : `<span class="live-dot" aria-hidden="true"></span> Buscando motoristas ao vivo`;
   }
   if (promoteBtn) {
     promoteBtn.classList.toggle("hidden", !canPromoteToOpen);
     promoteBtn.disabled = false;
+  }
+
+  updateOpenRequestWaitingRadar(req);
+
+  if (openRequestWaitTimer) {
+    clearInterval(openRequestWaitTimer);
+    openRequestWaitTimer = null;
+  }
+  if (req.status === "OPEN") {
+    openRequestWaitTimer = setInterval(() => {
+      if (currentOpenRequest && currentOpenRequest.status === "OPEN") {
+        updateOpenRequestWaitingRadar(currentOpenRequest);
+      } else {
+        stopOpenRequestTimers();
+      }
+    }, 1000);
   }
 
   const details = document.getElementById("openRequestDetails");
@@ -1183,7 +1412,62 @@ function renderOpenRequestCard(req, pickup, dropoff) {
     ? "Proposta recusada pelo motorista escolhido. Você pode abrir para outros motoristas verificados da região ou cancelar."
     : isDirect
       ? `Aguardando resposta exclusiva de ${req.targetDriverDisplayName || "seu motorista"}...`
-      : "Aguardando um motorista verificado aceitar...";
+      : awaitingCount > 0
+        ? `Aguardando ${awaitingCount} ${awaitingCount === 1 ? "motorista responder" : "motoristas responderem"} à solicitação...`
+        : "Solicitação ativa no mural de motoristas verificados...";
+}
+
+async function applyOpenRequestClaimed(ev) {
+  stopOpenRequestTimers();
+  openRequestEvt?.close();
+  openRequestEvt = null;
+  clearOpenRequestFromStorage();
+  document.getElementById("openRequestCard").classList.add("hidden");
+  const pickup = ev.request?.pickup || selectedPickup;
+  const dropoff = ev.request?.dropoff || selectedDropoff;
+  saveActiveBookingToStorage({
+    receipt: ev.confirmedBooking.response,
+    cancelToken: ev.confirmedBooking.passengerCancelToken || null,
+    pickup,
+    dropoff,
+    pixQrSvgDataUri: ev.confirmedBooking.pixQrSvgDataUri || null,
+    whatsappShareText: ev.confirmedBooking.whatsappShareText || "",
+    driverVehicle: ev.confirmedBooking.driverVehicle || null,
+  });
+  await renderConfirmedReceipt(ev.confirmedBooking, pickup, dropoff);
+  document.getElementById("statusMsg").textContent = "Um motorista aceitou sua corrida!";
+  if (window.openrideToast) window.openrideToast("Corrida aceita! Escudo de viagem ativo.", "success");
+}
+
+async function syncOpenRequestSnapshot(requestId, token) {
+  if (!requestId) return;
+  try {
+    const baseUrl = `/api/public/open-requests/${encodeURIComponent(requestId)}`;
+    const reqUrl = loggedInPassenger || !token ? baseUrl : `${baseUrl}?token=${encodeURIComponent(token)}`;
+    const res = await fetch(reqUrl, { credentials: "same-origin" });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data.request?.status === "CLAIMED" && data.confirmedBooking?.response?.kind === "openride.booking_receipt") {
+      await applyOpenRequestClaimed(data);
+      return;
+    }
+    if (data.request && (data.request.status === "OPEN" || data.request.status === "DECLINED")) {
+      renderOpenRequestCard(data.request, data.request.pickup || selectedPickup, data.request.dropoff || selectedDropoff);
+    } else if (data.request && (data.request.status === "CANCELLED" || data.request.status === "EXPIRED")) {
+      stopOpenRequestTimers();
+      openRequestEvt?.close();
+      openRequestEvt = null;
+      clearOpenRequestFromStorage();
+      updateOpenRequestWaitingRadar(data.request);
+      document.getElementById("openRequestMsg").textContent =
+        data.request.status === "EXPIRED"
+          ? "Este pedido expirou sem aceite. Você pode publicar um novo pedido."
+          : "Pedido aberto cancelado.";
+      document.getElementById("cancelOpenReqBtn").disabled = true;
+    }
+  } catch {
+    // ignore transient offline hiccup
+  }
 }
 
 function connectOpenRequestStream(requestId, token) {
@@ -1191,30 +1475,36 @@ function connectOpenRequestStream(requestId, token) {
     openRequestEvt.close();
     openRequestEvt = null;
   }
+  if (openRequestPollTimer) {
+    clearInterval(openRequestPollTimer);
+    openRequestPollTimer = null;
+  }
   const baseUrl = `/api/public/open-requests/${encodeURIComponent(requestId)}/stream`;
   const url = loggedInPassenger || !token ? baseUrl : `${baseUrl}?token=${encodeURIComponent(token)}`;
   openRequestEvt = new EventSource(url);
+  openRequestEvt.onopen = () => {
+    if (currentOpenRequest && currentOpenRequest.status === "OPEN") {
+      updateOpenRequestWaitingRadar(currentOpenRequest);
+    }
+  };
+  openRequestEvt.onerror = () => {
+    const pillEl = document.getElementById("openRequestStatusPill");
+    if (pillEl && currentOpenRequest?.status === "OPEN") {
+      pillEl.className = "pill demo";
+      pillEl.textContent = "Reconectando acompanhamento...";
+    }
+  };
   openRequestEvt.onmessage = async (e) => {
-    const ev = JSON.parse(e.data);
+    let ev = null;
+    try {
+      ev = JSON.parse(e.data);
+    } catch {
+      return;
+    }
     if (ev.type === "claimed" && ev.confirmedBooking?.response?.kind === "openride.booking_receipt") {
-      openRequestEvt?.close();
-      openRequestEvt = null;
-      clearOpenRequestFromStorage();
-      document.getElementById("openRequestCard").classList.add("hidden");
-      const pickup = ev.request?.pickup || selectedPickup;
-      const dropoff = ev.request?.dropoff || selectedDropoff;
-      saveActiveBookingToStorage({
-        receipt: ev.confirmedBooking.response,
-        cancelToken: ev.confirmedBooking.passengerCancelToken || null,
-        pickup,
-        dropoff,
-        pixQrSvgDataUri: ev.confirmedBooking.pixQrSvgDataUri || null,
-        whatsappShareText: ev.confirmedBooking.whatsappShareText || "",
-        driverVehicle: ev.confirmedBooking.driverVehicle || null,
-      });
-      await renderConfirmedReceipt(ev.confirmedBooking, pickup, dropoff);
-      document.getElementById("statusMsg").textContent = "Um motorista aceitou sua corrida!";
-      if (window.openrideToast) window.openrideToast("Corrida aceita! Escudo de viagem ativo.", "success");
+      await applyOpenRequestClaimed(ev);
+    } else if ((ev.type === "dispatch_update" || ev.type === "snapshot") && ev.request) {
+      renderOpenRequestCard(ev.request, ev.request.pickup || selectedPickup, ev.request.dropoff || selectedDropoff);
     } else if (ev.type === "declined" && ev.request) {
       renderOpenRequestCard(ev.request, ev.request.pickup || selectedPickup, ev.request.dropoff || selectedDropoff);
       if (window.openrideToast) window.openrideToast("Motorista recusou a proposta. Você pode abrir para a região.", "error");
@@ -1222,9 +1512,11 @@ function connectOpenRequestStream(requestId, token) {
       renderOpenRequestCard(ev.request, ev.request.pickup || selectedPickup, ev.request.dropoff || selectedDropoff);
       if (window.openrideToast) window.openrideToast("Viagem aberta para todos os motoristas verificados da região!", "success");
     } else if (ev.type === "cancelled" || (ev.request && (ev.request.status === "CANCELLED" || ev.request.status === "EXPIRED"))) {
+      stopOpenRequestTimers();
       openRequestEvt?.close();
       openRequestEvt = null;
       clearOpenRequestFromStorage();
+      if (ev.request) updateOpenRequestWaitingRadar(ev.request);
       document.getElementById("openRequestMsg").textContent =
         ev.request?.status === "EXPIRED"
           ? "Este pedido expirou sem aceite. Você pode publicar um novo pedido."
@@ -1232,6 +1524,15 @@ function connectOpenRequestStream(requestId, token) {
       document.getElementById("cancelOpenReqBtn").disabled = true;
     }
   };
+  // Lightweight mobile-resilience fallback poll every 8s while waiting
+  openRequestPollTimer = setInterval(() => {
+    if (currentOpenRequest && currentOpenRequest.status === "OPEN") {
+      void syncOpenRequestSnapshot(requestId, token);
+    } else {
+      clearInterval(openRequestPollTimer);
+      openRequestPollTimer = null;
+    }
+  }, 8000);
 }
 
 async function restoreActiveOpenRequestIfPresent() {
@@ -1319,6 +1620,7 @@ async function submitOpenRequest(overrideOpts) {
   const msg = document.getElementById("statusMsg");
   const btn = document.getElementById("quoteBtn");
   btn.disabled = true;
+  setBookingLoading(true, "Carregando... validando rota e buscando motoristas verificados na região");
   msg.textContent = "Resolvendo endereços e publicando solicitação...";
 
   try {
@@ -1426,6 +1728,7 @@ async function submitOpenRequest(overrideOpts) {
   } catch (err) {
     msg.innerHTML = `<span class="error">${escapeHtml(err instanceof Error ? err.message : "Erro ao publicar pedido.")}</span>`;
   } finally {
+    setBookingLoading(false);
     btn.disabled = false;
   }
 }
@@ -1444,7 +1747,7 @@ async function dispatchQuotedInvite(scope) {
 }
 
 async function promoteDirectProposalToOpen() {
-  if (!currentOpenRequest || !currentOpenRequestToken) return;
+  if (!currentOpenRequest || (!currentOpenRequestToken && !loggedInPassenger)) return;
   const btn = document.getElementById("promoteOpenReqBtn");
   const msgEl = document.getElementById("openRequestMsg");
   btn.disabled = true;
@@ -1452,8 +1755,9 @@ async function promoteDirectProposalToOpen() {
   try {
     const res = await fetch(`/api/public/open-requests/${encodeURIComponent(currentOpenRequest.requestId)}/promote-open`, {
       method: "POST",
+      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: currentOpenRequestToken }),
+      body: JSON.stringify({ token: currentOpenRequestToken || undefined }),
     });
     const data = await res.json();
     if (res.ok && data.ok && data.request) {
@@ -1471,7 +1775,7 @@ async function promoteDirectProposalToOpen() {
 }
 
 async function cancelOpenRequest() {
-  if (!currentOpenRequest || !currentOpenRequestToken) return;
+  if (!currentOpenRequest || (!currentOpenRequestToken && !loggedInPassenger)) return;
   const confirmed = window.openrideConfirmModal
     ? await window.openrideConfirmModal({
         title: "Confirmar cancelamento do pedido",
@@ -1491,14 +1795,20 @@ async function cancelOpenRequest() {
   try {
     const res = await fetch(`/api/public/open-requests/${encodeURIComponent(currentOpenRequest.requestId)}/cancel`, {
       method: "POST",
+      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: currentOpenRequestToken }),
+      body: JSON.stringify({ token: currentOpenRequestToken || undefined }),
     });
     const data = await res.json();
     if (res.ok && data.ok) {
+      stopOpenRequestTimers();
       openRequestEvt?.close();
       openRequestEvt = null;
       clearOpenRequestFromStorage();
+      if (currentOpenRequest) {
+        currentOpenRequest = { ...currentOpenRequest, status: "CANCELLED" };
+        updateOpenRequestWaitingRadar(currentOpenRequest);
+      }
       currentOpenRequest = null;
       currentOpenRequestToken = null;
       msgEl.textContent = "Pedido aberto cancelado com sucesso (nenhuma cobrança gerada).";
@@ -1887,7 +2197,7 @@ function paxUint8Equals(a, b) {
 async function enablePassengerBookingPush() {
   const msg = document.getElementById("paxPushMsg");
   const btn = document.getElementById("paxPushBtn");
-  if (!currentReceipt || !currentCancelToken) return;
+  if (!currentReceipt || (!currentCancelToken && !loggedInPassenger)) return;
   if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
     if (msg) msg.innerHTML = `<span class="error">Este navegador não suporta notificações Push em segundo plano.</span>`;
     return;
@@ -1924,9 +2234,13 @@ async function enablePassengerBookingPush() {
       `/api/public/bookings/${encodeURIComponent(currentReceipt.providerDriverId)}/${encodeURIComponent(currentReceipt.bookingId)}/push/subscribe`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          ...(currentCancelToken ? { "x-openride-booking-token": currentCancelToken } : {}),
+        },
         body: JSON.stringify({
-          cancelToken: currentCancelToken,
+          cancelToken: currentCancelToken || undefined,
           subscription: sub.toJSON(),
         }),
       },
@@ -1945,7 +2259,7 @@ async function enablePassengerBookingPush() {
 }
 
 async function sendPassengerBookingNudge() {
-  if (!currentReceipt || !currentCancelToken) return;
+  if (!currentReceipt || (!currentCancelToken && !loggedInPassenger)) return;
   const btn = document.getElementById("paxNudgeBtn");
   if (btn) btn.disabled = true;
   try {
@@ -1953,9 +2267,13 @@ async function sendPassengerBookingNudge() {
       `/api/public/bookings/${encodeURIComponent(currentReceipt.providerDriverId)}/${encodeURIComponent(currentReceipt.bookingId)}/nudge`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          ...(currentCancelToken ? { "x-openride-booking-token": currentCancelToken } : {}),
+        },
         body: JSON.stringify({
-          cancelToken: currentCancelToken,
+          cancelToken: currentCancelToken || undefined,
           senderLabel: loggedInPassenger?.displayName || document.getElementById("passengerName")?.value?.trim() || "Passageiro",
           message: "chamou sua atenção na corrida!",
         }),
@@ -2136,17 +2454,41 @@ async function refreshPassengerRides() {
     }
     const data = await res.json();
     const bookings = Array.isArray(data.bookings) ? data.bookings : [];
+    const openReqs = Array.isArray(data.openRequests) ? data.openRequests : [];
     passengerRidesCache = bookings;
+    passengerOpenRequestsCache = openReqs;
+    const activeOpenReqs = openReqs.filter((r) => r.status === "OPEN" || r.status === "DECLINED");
     const summaryEl = document.getElementById("paxMyRidesSummary");
-    const activeCount = bookings.filter((b) => b.rideStatus === "CONFIRMED").length;
+    const activeCount = bookings.filter((b) => b.rideStatus === "CONFIRMED").length + activeOpenReqs.length;
     if (summaryEl) {
-      summaryEl.textContent = `🗓️ Minhas viagens (${bookings.length} total${activeCount > 0 ? ` · ${activeCount} ativa(s)` : ""})`;
+      summaryEl.textContent = `🗓️ Minhas viagens (${bookings.length + activeOpenReqs.length} total${activeCount > 0 ? ` · ${activeCount} ativa(s)` : ""})`;
     }
-    if (bookings.length === 0) {
-      listEl.textContent = "Você ainda não possui corridas confirmadas nesta conta.";
+    if (bookings.length === 0 && activeOpenReqs.length === 0) {
+      listEl.textContent = "Você ainda não possui corridas confirmadas ou solicitações abertas nesta conta.";
       return;
     }
-    listEl.innerHTML = bookings
+    const openReqCards = activeOpenReqs
+      .slice(0, 5)
+      .map((r) => {
+        const awaiting = Number(r.dispatchSummary?.awaitingDriversCount ?? 0);
+        const waitLabel =
+          r.status === "DECLINED"
+            ? "Proposta recusada"
+            : awaiting > 0
+              ? `Aguardando ${awaiting} ${awaiting === 1 ? "motorista" : "motoristas"}`
+              : "Aguardando motorista";
+        const fareRange = `R$ ${formatBrl((r.minPriceCents || 0) / 100)} – R$ ${formatBrl((r.maxPriceCents || 0) / 100)}`;
+        const route = r.pickup && r.dropoff ? `${r.pickup.zoneLabel} → ${r.dropoff.zoneLabel}` : r.requestId;
+        return `<div style="padding:8px 10px;border:1px solid var(--border-accent);border-radius:8px;background:var(--green-soft);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div>
+            <strong>Solicitação Aberta</strong> · <span class="pill" style="font-size:0.7rem;">⏳ ${escapeHtml(waitLabel)}</span> · ${fareRange}
+            <div class="muted" style="font-size:0.78rem;">${escapeHtml(route)}</div>
+          </div>
+          <button type="button" class="green small" style="width:auto;margin:0;" data-action="openPassengerOpenRequestFromList" data-arg="${escapeHtml(r.requestId)}">Acompanhar solicitação →</button>
+        </div>`;
+      })
+      .join("");
+    const bookingCards = bookings
       .slice(0, 10)
       .map((b) => {
         const t = b.tracking;
@@ -2163,9 +2505,18 @@ async function refreshPassengerRides() {
         </div>`;
       })
       .join("");
+    listEl.innerHTML = openReqCards + bookingCards;
   } catch {
     listEl.textContent = "Erro de rede ao consultar viagens.";
   }
+}
+
+async function openPassengerOpenRequestFromList(requestId) {
+  const req = passengerOpenRequestsCache.find((r) => r.requestId === requestId);
+  if (!req) return;
+  renderOpenRequestCard(req, req.pickup || null, req.dropoff || null);
+  connectOpenRequestStream(req.requestId, currentOpenRequestToken);
+  document.getElementById("openRequestCard")?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 async function openPassengerRideFromList(bookingId) {
@@ -2417,6 +2768,7 @@ document.getElementById("paxResetForm")?.addEventListener("submit", async (e) =>
 
 // RT-P1-9 (LGPD): Wipe active booking/request tokens, SSE streams, and plaintext IndexedDB safety recordings on logout/delete
 async function clearAllPassengerLocalState() {
+  stopOpenRequestTimers();
   clearActiveBookingFromStorage();
   clearOpenRequestFromStorage();
   try {
@@ -2641,6 +2993,7 @@ async function startNewBooking() {
       : window.confirm("Você ainda possui uma corrida/pedido ativo. Deseja abrir um novo formulário?");
     if (!ok) return;
   }
+  stopOpenRequestTimers();
   clearActiveBookingFromStorage();
   clearOpenRequestFromStorage();
   if (liveBookingEvt) {
@@ -2934,6 +3287,7 @@ async function requestQuote() {
   }
 
   btn.disabled = true;
+  setBookingLoading(true, "Carregando... calculando rota e cotação fechada com o motorista");
   msg.textContent = "Calculando rota e preço fechado com o motorista...";
 
   try {
@@ -3040,6 +3394,7 @@ async function requestQuote() {
     quoteCard.classList.add("hidden");
     msg.innerHTML = `<span class="error">${escapeHtml(err instanceof Error ? err.message : "Erro de rede ao solicitar cotação.")}</span>`;
   } finally {
+    setBookingLoading(false);
     btn.disabled = false;
   }
 }
@@ -3049,6 +3404,7 @@ async function confirmQuote() {
   const msg = document.getElementById("statusMsg");
   const confirmBtn = document.getElementById("confirmQuoteBtn");
   if (confirmBtn) confirmBtn.disabled = true;
+  setQuoteLoading(true, "Carregando... confirmando sua viagem e ativando o Escudo de Viagem");
   msg.textContent = "Confirmando sua reserva e gerando o Escudo de Viagem...";
 
   try {
@@ -3091,12 +3447,13 @@ async function confirmQuote() {
   } catch (err) {
     msg.innerHTML = `<span class="error">${escapeHtml(err instanceof Error ? err.message : "Erro ao confirmar corrida.")}</span>`;
   } finally {
+    setQuoteLoading(false);
     if (confirmBtn) confirmBtn.disabled = false;
   }
 }
 
 async function cancelMyBooking() {
-  if (!currentReceipt || !currentCancelToken) return;
+  if (!currentReceipt || (!currentCancelToken && !loggedInPassenger)) return;
   const confirmed = window.openrideConfirmModal
     ? await window.openrideConfirmModal({
         title: "Confirmar cancelamento da corrida",
@@ -3280,7 +3637,18 @@ const BOOK_ACTIONS = {
   disconnectPassengerDrive: () => disconnectPassengerDrive(),
   refreshPassengerRides: () => refreshPassengerRides(),
   openPassengerRideFromList: (arg) => openPassengerRideFromList(arg),
+  openPassengerOpenRequestFromList: (arg) => openPassengerOpenRequestFromList(arg),
 };
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  if (currentOpenRequest && currentOpenRequest.status === "OPEN") {
+    void syncOpenRequestSnapshot(currentOpenRequest.requestId, currentOpenRequestToken);
+  }
+  if (currentReceipt && currentLiveStatus !== "COMPLETED" && currentLiveStatus !== "CANCELLED") {
+    void resyncActiveLiveBooking();
+  }
+});
 
 document.addEventListener("click", (ev) => {
   const el = ev.target instanceof Element ? ev.target.closest("[data-action]") : null;

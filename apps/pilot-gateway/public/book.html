@@ -760,6 +760,13 @@
         </div>
 
         <button type="button" id="quoteBtn" class="green" data-action="handlePrimaryBookingAction">Publicar Pedido Aberto (0% Taxa) →</button>
+        <div id="bookingLoadingBanner" class="or-loading-panel hidden" role="status" aria-live="polite">
+          <div class="or-loading-row">
+            <span class="or-spinner" aria-hidden="true"></span>
+            <span id="bookingLoadingText" style="font-weight:700;font-size:0.88rem;">Enviando sua solicitação de viagem...</span>
+          </div>
+          <div class="or-loading-bar" aria-hidden="true"></div>
+        </div>
         <div class="muted" style="margin-top:8px;font-size:0.78rem;">
           Ao publicar ou confirmar uma viagem, você concorda com os <a href="/termos" target="_blank" rel="noopener">Termos de Uso</a> e a <a href="/privacidade" target="_blank" rel="noopener">Política de Privacidade (LGPD)</a>. O transporte e o pagamento Pix acontecem diretamente entre passageiro e motorista autônomo (taxa plataforma R$ 0,00).
         </div>
@@ -770,6 +777,26 @@
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <h2 id="openRequestHeading" style="margin:0;">Pedido Aberto — Procurando Motorista</h2>
           <span id="openRequestStatusPill" class="pill"><span class="live-dot" aria-hidden="true"></span> Aguardando Aceite Ao Vivo</span>
+        </div>
+        <div id="openRequestWaitingRadar" class="or-waiting-radar" role="status" aria-live="polite">
+          <div class="or-waiting-radar-head">
+            <div class="or-radar-beacon" id="openRequestRadarBeacon" aria-hidden="true">
+              <span class="or-radar-ring"></span>
+              <span class="or-radar-core"></span>
+            </div>
+            <div style="min-width:0;flex:1;">
+              <div id="openRequestWaitHeadline" class="or-waiting-headline">Carregando... enviando solicitação aos motoristas verificados</div>
+              <div id="openRequestWaitSub" class="or-waiting-sub">Conectando ao acompanhamento em tempo real...</div>
+            </div>
+            <span id="openRequestElapsedBadge" class="pill" style="font-family:var(--font-mono);font-size:0.76rem;">⏱ 00:00</span>
+          </div>
+          <div id="openRequestWaitBar" class="or-loading-bar" aria-hidden="true"></div>
+          <div id="openRequestWaitMetrics" class="or-waiting-metrics"></div>
+          <div id="openRequestDispatchSteps" class="or-dispatch-steps" aria-label="Etapas da solicitação">
+            <div class="or-dispatch-step done" data-dstep="sent">1. Solicitação enviada</div>
+            <div class="or-dispatch-step active" data-dstep="notifying">2. Notificando motoristas</div>
+            <div class="or-dispatch-step" data-dstep="awaiting">3. Aguardando resposta</div>
+          </div>
         </div>
         <div id="openRequestDetails" style="margin-top:10px;"></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
@@ -793,6 +820,13 @@
           </select>
         </div>
         <button type="button" id="confirmQuoteBtn" class="green" data-action="confirmQuote">Confirmar Corrida Agora e Ativar Escudo de Viagem →</button>
+        <div id="quoteLoadingBanner" class="or-loading-panel hidden" role="status" aria-live="polite">
+          <div class="or-loading-row">
+            <span class="or-spinner" aria-hidden="true"></span>
+            <span id="quoteLoadingText" style="font-weight:700;font-size:0.88rem;">Confirmando sua corrida e ativando o Escudo de Viagem...</span>
+          </div>
+          <div class="or-loading-bar" aria-hidden="true"></div>
+        </div>
         <div id="referencedDispatchWrap" style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--border);">
           <div class="muted" style="font-size:0.8rem;font-weight:700;margin-bottom:8px;">
             Ou envie um convite usando exatamente este valor cotado como referência:
@@ -814,7 +848,7 @@
       <section class="card card--trust hidden" id="receiptCard">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <h2 style="margin:0;">Corrida Confirmada — Escudo Ativo</h2>
-          <span class="pill"><span class="live-dot" aria-hidden="true"></span> Acompanhamento Ao Vivo</span>
+          <span id="liveConnPill" class="pill"><span class="live-dot" aria-hidden="true"></span> Acompanhamento Ao Vivo</span>
         </div>
 
         <div class="or-boarding-box">

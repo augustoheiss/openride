@@ -22,6 +22,7 @@ import {
   type AgentTraceEvent,
   type DriverAgentRuntime,
   type DriverBookingConfirmedHook,
+  type DriverByokPreAuthReleaseHook,
   type DriverFinanceActionHandler,
   type DriverRideStatusHandler,
   type GatewayInternalA2aAuthResolver,
@@ -87,6 +88,7 @@ export interface DriverAgentMultiplexerOptions {
   requireAuthenticatedPassenger?: boolean;
   onBookingConfirmed?: DriverBookingConfirmedHook;
   rideStatusHandler?: DriverRideStatusHandler;
+  onReleaseByokPreAuth?: DriverByokPreAuthReleaseHook;
   onTrace: (event: AgentTraceEvent) => void;
   /** Maximum number of simultaneously warm A2A/MCP runtimes kept in RAM (LRU eviction above this cap). */
   maxWarmRuntimes?: number;
@@ -570,6 +572,7 @@ export class DriverAgentMultiplexer {
         requireAuthenticatedPassenger: this.opts.requireAuthenticatedPassenger,
         onBookingConfirmed: this.opts.onBookingConfirmed,
         rideStatusHandler: this.opts.rideStatusHandler,
+        onReleaseByokPreAuth: this.opts.onReleaseByokPreAuth,
         financeActionHandler: this.opts.buildFinanceActionHandler(
           driverId,
           () => handle.policy,
