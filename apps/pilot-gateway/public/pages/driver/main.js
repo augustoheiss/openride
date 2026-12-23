@@ -1,10 +1,81 @@
 import { deriveBoardingCode, escapeHtml, formatCents, formatLocalPtBr, formatPayStatus, initDefaultBlockInputs, isUserEditingInside, normalizeSlugPreview, normalizeWaDigits, state } from "./state.js";
 import { applyCpkToPolicyGuard, createFinanceApiKey, deleteFinanceEntry, downloadWalletCsv, importWalletCsv, issueFinanceA2aToken, loadWalletConfigAndKeys, loadWalletSummary, onFinanceTypeChange, renderWalletPrivacyBanner, revokeFinanceApiKey, saveVehicleAndGoals, setWalletPeriod, submitFinanceEntry, submitManualShift, toggleFinanceCloudOptIn } from "./wallet.js";
-import { addTrustedPeer, beginTotp2faSetup, cancelTwoFaLogin, changeDriverPassword, confirmTotp2faSetup, deleteDriverAvatar, deleteMyDriverAccount, disableDriver2fa, disconnectDriverGoogleDrive, enableEmail2fa, exportMyLgpdData, initAccountListeners, loadDashboard, loadDriverVehicleCatalogOnce, loadPeers, logout, removeTrustedPeer, renderAvatarAndPrivacy, renderDriverGoogleDriveStatus, renderGoogleLinkStatus, renderTwoFactorSection, renderWhatsAppAlertPrefs, revokeAllTrustedDevices, saveByokGateway, savePixKey, savePolicy, saveProfilePrivacy, saveVehicleInfo, saveWhatsAppAlertPrefs, sendEmailAlertTest, sendWhatsAppAlertTest, startDriverGoogleLink, unlinkDriverGoogle, uploadDriverAvatar } from "./account.js";
+import { acceptLatestTerms, addTrustedPeer, beginTotp2faSetup, cancelTwoFaLogin, changeDriverPassword, confirmTotp2faSetup, deleteDriverAvatar, deleteMyDriverAccount, disableDriver2fa, disconnectDriverGoogleDrive, enableEmail2fa, exportMyLgpdData, initAccountListeners, loadDashboard, loadDriverVehicleCatalogOnce, loadPeers, logout, removeTrustedPeer, renderAvatarAndPrivacy, renderDriverGoogleDriveStatus, renderGoogleLinkStatus, renderTwoFactorSection, renderWhatsAppAlertPrefs, revokeAllTrustedDevices, saveByokGateway, savePixKey, savePolicy, saveProfilePrivacy, saveVehicleInfo, saveWhatsAppAlertPrefs, sendEmailAlertTest, sendWhatsAppAlertTest, startDriverGoogleLink, unlinkDriverGoogle, uploadDriverAvatar } from "./account.js";
 import { connectLiveAlerts, disableDriverWebPush, enableBrowserNotifications, enableDriverWebPush, initDriverGpsMap, initGpsPushListeners, openLiveCentralWindow, renderDriverPushButtonState, restorePersistedOnlineState, sendBasePositionOnline, sendDriverBookingNudge, toggleDriverLiveGps } from "./gps-push.js";
 import { renderKycCard, uploadKycDocument } from "./kyc.js";
 import { acceptOpenRequest, advanceOnRoute, blockWindow, cancelDriverBooking, closeDriverChat, closeDriverSafetyModal, completeBooking, confirmPaymentReceived, declineDirectRequest, initRidesChatListeners, loadOpenRequests, openDriverChat, openDriverSafetyModal, retryRefund, sendRealGps, submitDriverPassengerRecommendation, triggerDriverSos, unblockWindow, updateRideStatus } from "./rides-chat.js";
 import { copyAgentCardUrl, copyAgentDid, initAgentIdentityListeners, publishCarpoolRoute, renderAgentIdentitySection, saveAgentIdentityProfile } from "./agent-identity.js";
+
+export function selectSettingsGroup(groupName) {
+  const shell = document.getElementById("driverSettingsShell");
+  if (!shell) return;
+  const valid = ["all", "identidade", "tarifas", "pagamentos", "veiculo", "perfil", "seguranca", "aparencia", "privacidade"];
+  const target = valid.includes(groupName) ? groupName : "all";
+  shell.setAttribute("data-active-group", target);
+
+  document.querySelectorAll("#settingsCategoryNav .or-settings-nav-btn").forEach((btn) => {
+    const active = btn.getAttribute("data-settings-target") === target;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-current", active ? "true" : "false");
+  });
+
+  const searchInput = document.getElementById("settingsSearchInput");
+  if (searchInput && searchInput.value) searchInput.value = "";
+
+  shell.querySelectorAll(".or-settings-pane").forEach((pane) => {
+    const g = pane.getAttribute("data-settings-group");
+    pane.classList.toggle("is-group-visible", target === "all" || g === target);
+  });
+}
+
+function updateSettingsStatusDots(data) {
+  const pixDot = document.getElementById("setDotPix");
+  if (pixDot) {
+    pixDot.classList.toggle("is-ok", Boolean(data?.hasPixKeyConfigured));
+    pixDot.classList.toggle("is-warn", !data?.hasPixKeyConfigured);
+  }
+  const vehDot = document.getElementById("setDotVehicle");
+  if (vehDot) {
+    const hasVeh = Boolean(data?.vehicle?.model && data?.vehicle?.plate);
+    vehDot.classList.toggle("is-ok", hasVeh);
+    vehDot.classList.toggle("is-warn", !hasVeh);
+  }
+  const secDot = document.getElementById("setDotSecurity");
+  if (secDot) {
+    const has2fa = Boolean(data?.twoFactor?.enabled);
+    secDot.classList.toggle("is-ok", has2fa);
+    secDot.classList.toggle("is-warn", !has2fa);
+  }
+}
+
+function initSettingsShellControls() {
+  const nav = document.getElementById("settingsCategoryNav");
+  nav?.addEventListener("click", (ev) => {
+    const btn = ev.target instanceof Element ? ev.target.closest("[data-settings-target]") : null;
+    if (!btn) return;
+    selectSettingsGroup(btn.getAttribute("data-settings-target") || "all");
+  });
+
+  const searchInput = document.getElementById("settingsSearchInput");
+  searchInput?.addEventListener("input", () => {
+    const shell = document.getElementById("driverSettingsShell");
+    if (!shell) return;
+    const q = searchInput.value.trim().toLowerCase();
+    if (!q) {
+      selectSettingsGroup("all");
+      return;
+    }
+    shell.setAttribute("data-active-group", "search");
+    document.querySelectorAll("#settingsCategoryNav .or-settings-nav-btn").forEach((btn) => {
+      btn.classList.remove("is-active");
+      btn.setAttribute("aria-current", "false");
+    });
+    shell.querySelectorAll(".or-settings-pane").forEach((pane) => {
+      const text = (pane.textContent || "").toLowerCase();
+      pane.classList.toggle("is-group-visible", text.includes(q));
+    });
+  });
+}
 
 export function switchCockpitTab(tabName) {
   const valid = ["operacao", "carteira", "rede", "conta"];
@@ -157,6 +228,13 @@ export function showLoggedIn(data) {
     renderDriverPushButtonState(data.pushSubscriptionsCount || 0);
     renderGoogleLinkStatus(Boolean(data.hasGoogleLinked));
     renderDriverGoogleDriveStatus(Boolean(data.googleDriveConnected));
+    updateSettingsStatusDots(data);
+    const termsBanner = document.getElementById("termsUpdateBanner");
+    if (termsBanner) {
+      termsBanner.classList.toggle("hidden", !data.needsTermsReacceptance);
+      const verSpan = document.getElementById("termsUpdateTargetVersion");
+      if (verSpan && data.currentTermsVersion) verSpan.textContent = data.currentTermsVersion;
+    }
     if (data.vehicle && !isUserEditingInside("vehicleCard")) {
       document.getElementById("meVehicleModel").value = data.vehicle.model || "";
       const yrEl = document.getElementById("meVehicleYear");
@@ -560,10 +638,15 @@ export async function bootstrap() {
 
   const rawHash = location.hash.replace("#", "");
   const tabParam = qs.get("tab") || rawHash;
+  const sectionParam = qs.get("section");
   if (rawHash === "privacyRightsCard") {
     state.activeTab = "conta";
+    selectSettingsGroup("privacidade");
   } else if (["operacao", "carteira", "rede", "conta"].includes(tabParam)) {
     state.activeTab = tabParam;
+    if (tabParam === "conta" && sectionParam) {
+      selectSettingsGroup(sectionParam);
+    }
   }
 
   try {
@@ -698,6 +781,7 @@ const DRIVER_CLICK_ACTIONS = {
   copyAgentCardUrl: () => copyAgentCardUrl(),
   saveAgentIdentityProfile: (_arg, el) => saveAgentIdentityProfile(el),
   publishCarpoolRoute: (_arg, el) => publishCarpoolRoute(el),
+  acceptLatestTerms: () => acceptLatestTerms(),
 };
 
 document.getElementById("publicSlugInput")?.addEventListener("input", () => updatePublicSlugPreview());
@@ -779,4 +863,5 @@ initGpsPushListeners();
 initRidesChatListeners();
 initAccountListeners();
 initAgentIdentityListeners();
+initSettingsShellControls();
 bootstrap();

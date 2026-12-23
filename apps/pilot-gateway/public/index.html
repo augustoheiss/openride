@@ -22,7 +22,7 @@
     <meta name="twitter:description" content="Corridas particulares, guincho, caronas, entregas e fretes com 0% de taxa e pagamento direto no Pix." />
     <meta name="twitter:image" content="https://openride.network/assets/og-image.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <meta name="theme-color" content="#070b14" />
+    <meta name="theme-color" content="#05080f" />
     <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/icon-180.png" />
     <script src="/assets/theme-init.js"></script>
@@ -30,7 +30,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=optional"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Space+Grotesk:wght@500;600;700&display=optional"
     />
     <link rel="stylesheet" href="/assets/openride-ui.css" />
     <script src="/assets/openride-ui.js"></script>
@@ -46,14 +46,14 @@
                 <stop offset="100%" stop-color="#38bdf8" />
               </linearGradient>
             </defs>
-            <rect width="64" height="64" rx="16" fill="#070b14" stroke="rgba(148,163,184,0.28)" stroke-width="2" />
+            <rect width="64" height="64" rx="16" fill="#05080f" stroke="rgba(226,232,240,0.22)" stroke-width="2" />
             <polygon points="32,9 52,20.5 52,43.5 32,55 12,43.5 12,20.5" fill="none" stroke="url(#orHexG)" stroke-width="3.6" stroke-linejoin="round" />
             <line x1="32" y1="22" x2="22" y2="40" stroke="url(#orHexG)" stroke-width="3.2" stroke-linecap="round" />
             <line x1="32" y1="22" x2="42" y2="40" stroke="url(#orHexG)" stroke-width="3.2" stroke-linecap="round" />
             <line x1="22" y1="40" x2="42" y2="40" stroke="url(#orHexG)" stroke-width="3.2" stroke-linecap="round" />
-            <circle cx="32" cy="22" r="4.8" fill="#070b14" stroke="#10b981" stroke-width="3" />
-            <circle cx="22" cy="40" r="4.8" fill="#070b14" stroke="#14b8a6" stroke-width="3" />
-            <circle cx="42" cy="40" r="4.8" fill="#070b14" stroke="#38bdf8" stroke-width="3" />
+            <circle cx="32" cy="22" r="4.8" fill="#05080f" stroke="#10b981" stroke-width="3" />
+            <circle cx="22" cy="40" r="4.8" fill="#05080f" stroke="#14b8a6" stroke-width="3" />
+            <circle cx="42" cy="40" r="4.8" fill="#05080f" stroke="#38bdf8" stroke-width="3" />
           </svg>
           <span class="or-brand-text">
             <span class="or-brand-name">OpenRide</span>
@@ -64,17 +64,24 @@
         <div class="or-header-right">
           <nav class="or-nav" id="orMainNav" aria-label="Navegação principal">
             <a href="/" class="active" id="navHomeLink">Início</a>
+            <a href="#vitrine">Vitrine</a>
             <a href="/book">Pedir Serviço</a>
             <a href="/map">Mapa Vivo</a>
             <a href="/cadastro" class="highlight">Sou Prestador</a>
             <a href="/meu-painel">Meu Painel</a>
             <a href="/protocolo">Para Devs</a>
-            <a href="/apoiar" id="navSupportLink" class="hidden support-nav">♥ Apoiar</a>
+            <a href="/apoiar" id="navSupportLink" class="hidden support-nav">Apoiar</a>
           </nav>
 
           <div class="theme-toggle" role="radiogroup" aria-label="Tema da interface">
-            <button type="button" class="theme-toggle-option" data-theme="light" role="radio" aria-checked="false" title="Tema claro">☀ <span class="theme-label">Claro</span></button>
-            <button type="button" class="theme-toggle-option active" data-theme="dark" role="radio" aria-checked="true" title="Tema escuro">🌙 <span class="theme-label">Escuro</span></button>
+            <button type="button" class="theme-toggle-option" data-theme="light" role="radio" aria-checked="false" title="Tema claro">
+              <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+              <span class="theme-label">Claro</span>
+            </button>
+            <button type="button" class="theme-toggle-option active" data-theme="dark" role="radio" aria-checked="true" title="Tema escuro">
+              <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+              <span class="theme-label">Escuro</span>
+            </button>
             <button type="button" class="theme-toggle-option" data-theme="system" role="radio" aria-checked="false" title="Seguir sistema">Auto</button>
           </div>
 
@@ -90,163 +97,376 @@
     </header>
 
     <main class="or-main">
-      <!-- HERO: Protocolo A2A Universal + Seletor Multi-Serviço Interativo + Passaporte A2A Ao Vivo -->
-      <section class="or-hero">
-        <div class="or-hero-grid">
-          <div>
+      <!-- ATO I: PALCO CINEMATOGRÁFICO AO VIVO + COMANDO MULTI-SERVIÇO -->
+      <section class="or-cinema-hero" aria-label="OpenRide — Rede direta de mobilidade sem comissão">
+        <div class="or-cinema-backdrop" aria-hidden="true">
+          <video
+            id="heroCinemaVideo"
+            class="or-cinema-video"
+            src="/assets/media/showcase/hero-reel.mp4"
+            poster="/assets/media/showcase/hero-reel.jpg"
+            autoplay
+            muted
+            loop
+            playsinline
+            preload="metadata"
+          ></video>
+        </div>
+
+        <div class="or-cinema-inner">
+          <div class="or-cinema-topstrip">
             <div class="pill" id="heroModePill">
               <span class="live-dot" aria-hidden="true"></span>
               <span id="heroModeText">Rede aberta · Carregando prestadores...</span>
             </div>
 
-            <h1 class="or-hero-title" id="heroMainTitle">
-              Chame direto quem presta o serviço.
-              <span class="em-green">Taxa zero.</span>
-              100% no Pix do profissional.
-            </h1>
-
-            <p class="or-hero-sub" id="heroMainSub">
-              Motoristas particulares, guinchos 24h, caronas solidárias, entregas e fretes
-              <strong>sem intermediário comendo 30% a 40%</strong>. Você combina o valor antes de confirmar e paga direto no <strong>Pix do profissional verificado</strong>.
-            </p>
-
-            <div class="or-hero-widget">
-              <div class="or-audience-switch" role="tablist" aria-label="Escolha como usar o OpenRide">
-                <button type="button" class="or-audience-btn active" id="audienceClientBtn" data-audience="client" role="tab" aria-selected="true">
-                  🚗 Pedir Serviço
-                </button>
-                <button type="button" class="or-audience-btn is-provider" id="heroTab_provider" data-audience="provider" data-hero-mode="provider" role="tab" aria-selected="false">
-                  🔑 Sou Motorista / Prestador <span class="or-audience-pill">0% Taxa</span>
-                </button>
-              </div>
-
-              <div class="or-service-bar" id="heroClientServiceBar" role="tablist" aria-label="Escolha o tipo de serviço">
-                <button type="button" class="or-service-chip active" id="heroTab_passenger" data-hero-mode="mobility.passenger.private" role="tab" aria-selected="true">
-                  🚗 Corrida
-                </button>
-                <button type="button" class="or-service-chip" id="heroTab_tow" data-hero-mode="roadside.tow_truck" role="tab" aria-selected="false">
-                  🚛 Guincho 24h
-                </button>
-                <button type="button" class="or-service-chip" id="heroTab_carpool" data-hero-mode="mobility.carpool.cost_share" role="tab" aria-selected="false">
-                  🛣️ Carona
-                </button>
-                <button type="button" class="or-service-chip" id="heroTab_delivery" data-hero-mode="logistics.delivery.moto" role="tab" aria-selected="false">
-                  📦 Entregas
-                </button>
-                <button type="button" class="or-service-chip" id="heroTab_freight" data-hero-mode="logistics.freight.light" role="tab" aria-selected="false">
-                  🚚 Frete
-                </button>
-              </div>
-
-              <!-- Aba Solicitar Serviço (dinâmica conforme o papel selecionado) -->
-              <form id="heroQuickForm">
-                <div class="muted" id="heroServiceHint" style="font-size:0.83rem;margin-bottom:10px;">
-                  Corrida particular direta com motoristas verificados (CNH + EAR e CRLV-e) — preço fechado antes de sair e Pix direto.
-                </div>
-                <div class="grid-2">
-                  <div>
-                    <label for="heroPickup" id="heroPickupLabel" style="margin-top:4px;">De onde você sai?</label>
-                    <input id="heroPickup" placeholder="Ex.: Av. Paulista, 1578, São Paulo" autocomplete="off" />
-                  </div>
-                  <div>
-                    <label for="heroDropoff" id="heroDropoffLabel" style="margin-top:4px;">Para onde você vai?</label>
-                    <input id="heroDropoff" placeholder="Ex.: Aeroporto de Congonhas" autocomplete="off" />
-                  </div>
-                </div>
-                <div class="or-hero-actions">
-                  <button type="submit" class="green" id="heroSubmitBtn">Solicitar Corrida (0% Taxa) →</button>
-                  <a href="/cadastro" class="btn secondary">Sou Motorista / Prestador</a>
-                </div>
-                <div class="muted" style="margin-top:10px;font-size:0.8rem;" id="heroTrustFootnote">
-                  ✓ Sem comissão (R$ 0,00) · ✓ Pague direto no Pix ao embarcar · ✓ Documentação conferida
-                </div>
-              </form>
-
-              <!-- Aba Prestador / Motorista (Calculadora real de economia vs 30%) -->
-              <div id="heroDriverPane" class="hidden">
-                <div class="or-calc-result" style="margin-top:0;margin-bottom:12px;">
-                  <div>
-                    <div class="muted" style="font-size:0.74rem;">Você economiza por mês (vs ~30% em apps)</div>
-                    <div class="or-calc-num" id="calcMonthlyExtra">+ R$ 2.184</div>
-                  </div>
-                  <div>
-                    <div class="muted" style="font-size:0.74rem;">A mais no seu bolso em 12 meses</div>
-                    <div class="or-calc-num" id="calcYearlyExtra">+ R$ 26.208</div>
-                  </div>
-                </div>
-                <div class="grid-2">
-                  <div>
-                    <label for="calcRidesPerDay" style="margin-top:2px;">Corridas / dia: <strong id="calcRidesOut" class="tabular">8</strong></label>
-                    <input id="calcRidesPerDay" type="range" min="2" max="25" step="1" value="8" />
-                  </div>
-                  <div>
-                    <label for="calcAvgFare" style="margin-top:2px;">Valor médio: <strong id="calcFareOut" class="tabular">R$ 35</strong></label>
-                    <input id="calcAvgFare" type="range" min="15" max="250" step="5" value="35" />
-                  </div>
-                </div>
-                <div class="or-hero-actions">
-                  <a href="/cadastro" class="btn green">Criar Minha Conta Grátis (30s) →</a>
-                  <a href="/meu-painel" class="btn secondary">Já tenho conta · Entrar</a>
-                </div>
-                <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-                  <span class="muted" style="font-size:0.78rem;">✓ Link próprio p/ WhatsApp · ✓ Pix direto · ✓ Carteira R$/h</span>
-                  <a id="heroShareDriversWaBtn" href="https://wa.me/?text=OpenRide%200%25%20taxa" target="_blank" rel="noopener" class="btn secondary small" style="margin:0;width:auto;">📲 Enviar p/ Grupo de Motoristas</a>
-                </div>
-              </div>
+            <div class="or-cinema-scene-bar">
+              <span class="or-cinema-scene-dot" aria-hidden="true"></span>
+              <span id="heroSceneLabel">Ponte Estaiada · Rede Aberta SP</span>
+              <button type="button" class="or-cinema-scene-btn" id="heroVideoToggleBtn" aria-pressed="false">Pausar</button>
+              <button type="button" class="or-cinema-scene-btn" id="heroOpenVitrineBtn">Vitrine 6 clipes</button>
             </div>
           </div>
 
-          <!-- Cartão Lateral: Resumo Vivo da Rede -->
-          <aside class="or-shield-card" aria-label="Resumo ao vivo da rede OpenRide">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span class="pill">✓ Rede Direta Verificada</span>
-              <span class="muted tabular" id="shieldTelemetryMeta" style="font-size:0.8rem;">Carregando rede ao vivo...</span>
-            </div>
+          <div class="or-hero-grid">
+            <div>
+              <h1 class="or-hero-title" id="heroMainTitle">
+                Chame direto quem presta o serviço.
+                <span class="em-green">Taxa zero.</span>
+                100% no Pix do profissional.
+              </h1>
 
-            <figure class="or-media-frame">
-              <img
-                src="/assets/media/a2a-agent-passport.jpg"
-                alt="Rede direta conectando passageiros e prestadores verificados sem intermediários"
-                width="1280"
-                height="720"
-                fetchpriority="high"
-                decoding="async"
-              />
-            </figure>
+              <p class="or-hero-sub" id="heroMainSub">
+                Motoristas particulares, guinchos 24h, caronas solidárias, entregas e fretes
+                <strong>sem intermediário comendo 30% a 40%</strong>. Você combina o valor antes de confirmar e paga direto no <strong>Pix do profissional verificado</strong>.
+              </p>
 
-            <div class="or-shield-route">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-                <div>
-                  <div style="font-size:0.72rem;color:var(--muted);font-weight:700;">REDE ABERTA &amp; VERIFICADA</div>
-                  <div class="mono" id="passportIssuerDid" style="font-size:0.88rem;font-weight:700;color:var(--green);word-break:break-all;">openride.network</div>
+              <div class="or-hero-widget">
+                <div class="or-audience-switch" role="tablist" aria-label="Escolha como usar o OpenRide">
+                  <button type="button" class="or-audience-btn active" id="audienceClientBtn" data-audience="client" role="tab" aria-selected="true">
+                    <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.5 2.8C1.4 11.3 1 12.1 1 13v3c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/></svg>
+                    Pedir Serviço
+                  </button>
+                  <button type="button" class="or-audience-btn is-provider" id="heroTab_provider" data-audience="provider" data-hero-mode="provider" role="tab" aria-selected="false">
+                    <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>
+                    Sou Motorista / Prestador <span class="or-audience-pill">0% Taxa</span>
+                  </button>
                 </div>
-                <span class="or-code-pill" id="passportProtocolVersion">Taxa R$ 0,00</span>
-              </div>
-              <div class="muted" style="font-size:0.8rem;line-height:1.45;">
-                Cada prestador tem seu link permanente para clientes particulares, confirmação de documentos obrigatórios (CNH/CRLV quando aplicável) e <strong>zero exposição de CPF, placa ou telefone</strong>.
+
+                <div class="or-service-bar" id="heroClientServiceBar" role="tablist" aria-label="Escolha o tipo de serviço">
+                  <button type="button" class="or-service-chip active" id="heroTab_passenger" data-hero-mode="mobility.passenger.private" role="tab" aria-selected="true">
+                    <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.5 2.8C1.4 11.3 1 12.1 1 13v3c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/></svg>
+                    Corrida
+                  </button>
+                  <button type="button" class="or-service-chip" id="heroTab_tow" data-hero-mode="roadside.tow_truck" role="tab" aria-selected="false">
+                    <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/><path d="M15 18H9"/><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14"/><circle cx="17" cy="18" r="2"/><circle cx="7" cy="18" r="2"/></svg>
+                    Guincho 24h
+                  </button>
+                  <button type="button" class="or-service-chip" id="heroTab_carpool" data-hero-mode="mobility.carpool.cost_share" role="tab" aria-selected="false">
+                    <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                    Carona
+                  </button>
+                  <button type="button" class="or-service-chip" id="heroTab_delivery" data-hero-mode="logistics.delivery.moto" role="tab" aria-selected="false">
+                    <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>
+                    Entregas
+                  </button>
+                  <button type="button" class="or-service-chip" id="heroTab_freight" data-hero-mode="logistics.freight.light" role="tab" aria-selected="false">
+                    <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="14" height="10" rx="2"/><path d="M16 11h4l2 3v3h-6"/><circle cx="6.5" cy="19" r="2"/><circle cx="18.5" cy="19" r="2"/></svg>
+                    Frete
+                  </button>
+                </div>
+
+                <!-- Aba Solicitar Serviço -->
+                <form id="heroQuickForm">
+                  <div class="muted" id="heroServiceHint" style="font-size:0.83rem;margin-bottom:10px;">
+                    Corrida particular direta com motoristas verificados (CNH + EAR e CRLV-e) — preço fechado antes de sair e Pix direto.
+                  </div>
+                  <div class="grid-2">
+                    <div>
+                      <label for="heroPickup" id="heroPickupLabel" style="margin-top:4px;">De onde você sai?</label>
+                      <input id="heroPickup" placeholder="Ex.: Av. Paulista, 1578, São Paulo" autocomplete="off" />
+                    </div>
+                    <div>
+                      <label for="heroDropoff" id="heroDropoffLabel" style="margin-top:4px;">Para onde você vai?</label>
+                      <input id="heroDropoff" placeholder="Ex.: Aeroporto de Congonhas" autocomplete="off" />
+                    </div>
+                  </div>
+                  <div class="or-hero-actions">
+                    <button type="submit" class="green" id="heroSubmitBtn">Solicitar Corrida (0% Taxa)</button>
+                    <a href="/cadastro" class="btn secondary">Sou Motorista / Prestador</a>
+                  </div>
+                  <div class="muted" style="margin-top:10px;font-size:0.8rem;" id="heroTrustFootnote">
+                    Sem comissão (R$ 0,00) · Pague direto no Pix ao embarcar · Documentação conferida
+                  </div>
+                </form>
+
+                <!-- Aba Prestador / Motorista (Calculadora real de economia vs 30%) -->
+                <div id="heroDriverPane" class="hidden">
+                  <div class="or-calc-result" style="margin-top:0;margin-bottom:12px;">
+                    <div>
+                      <div class="muted" style="font-size:0.74rem;">Economia estimada por mês (vs ~30% em apps)</div>
+                      <div class="or-calc-num" id="calcMonthlyExtra">+ R$ 2.184</div>
+                    </div>
+                    <div>
+                      <div class="muted" style="font-size:0.74rem;">A mais no seu bolso em 12 meses</div>
+                      <div class="or-calc-num" id="calcYearlyExtra">+ R$ 26.208</div>
+                    </div>
+                  </div>
+                  <div class="grid-2">
+                    <div>
+                      <label for="calcRidesPerDay" style="margin-top:2px;">Corridas / dia: <strong id="calcRidesOut" class="tabular">8</strong></label>
+                      <input id="calcRidesPerDay" type="range" min="2" max="25" step="1" value="8" />
+                    </div>
+                    <div>
+                      <label for="calcAvgFare" style="margin-top:2px;">Valor médio: <strong id="calcFareOut" class="tabular">R$ 35</strong></label>
+                      <input id="calcAvgFare" type="range" min="15" max="250" step="5" value="35" />
+                    </div>
+                  </div>
+                  <div class="or-hero-actions">
+                    <a href="/cadastro" class="btn green">Criar Minha Conta Grátis (30s)</a>
+                    <a href="/meu-painel" class="btn secondary">Já tenho conta · Entrar</a>
+                  </div>
+                  <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+                    <span class="muted" style="font-size:0.78rem;">Link próprio no WhatsApp · Pix direto · Carteira R$/h</span>
+                    <a id="heroShareDriversWaBtn" href="https://wa.me/?text=OpenRide%200%25%20taxa" target="_blank" rel="noopener" class="btn secondary small" style="margin:0;width:auto;">Enviar para Grupo de Motoristas</a>
+                  </div>
+                </div>
               </div>
             </div>
 
-            <div class="or-shield-meta">
-              <div class="or-shield-stat">
-                <strong id="passportActiveAgents">0</strong>
-                <span>Prestadores ativos</span>
+            <!-- Rail Lateral de Telemetria Viva + Preview da Vitrine -->
+            <aside class="or-shield-card" aria-label="Resumo ao vivo da rede OpenRide">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="pill">Rede Direta Verificada</span>
+                <span class="muted tabular" id="shieldTelemetryMeta" style="font-size:0.8rem;">Carregando rede ao vivo...</span>
               </div>
-              <div class="or-shield-stat">
-                <strong id="passportOpenCarpools">0</strong>
-                <span>Rotas de carona</span>
-              </div>
-              <div class="or-shield-stat">
-                <strong>R$ 0,00</strong>
-                <span>Taxa de plataforma</span>
-              </div>
-            </div>
 
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <a href="/book" class="btn green small" style="flex:1;margin:0;">Pedir um Serviço Agora →</a>
-              <a href="/cadastro" class="btn secondary small" style="margin:0;">Quero Trabalhar</a>
+              <div class="or-hero-preview-frame" id="heroPreviewTrigger" role="button" tabindex="0" aria-label="Abrir Vitrine em Movimento do OpenRide">
+                <img
+                  src="/assets/media/showcase/clip-a2a-handoff.jpg"
+                  alt="Dois carros particulares trocando indicação direta numa avenida de São Paulo à noite"
+                  width="854"
+                  height="480"
+                  fetchpriority="high"
+                  decoding="async"
+                />
+                <div class="or-hero-preview-overlay">
+                  <div>
+                    <div style="font-family:var(--font-display);font-weight:700;font-size:0.95rem;color:#fff;">Vitrine em Movimento</div>
+                    <div style="font-size:0.75rem;color:#cbd5e1;">6 cenas da frota, guincho e malha urbana</div>
+                  </div>
+                  <span class="or-hero-play-badge">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6,4 20,12 6,20"/></svg>
+                    Assistir
+                  </span>
+                </div>
+              </div>
+
+              <div class="or-shield-route">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                  <div>
+                    <div style="font-size:0.72rem;color:#94a3b8;font-weight:700;">DOMÍNIO VERIFICADO DA REDE</div>
+                    <div class="mono" id="passportIssuerDid" style="font-size:0.88rem;font-weight:700;color:#34d399;word-break:break-all;">openride.network</div>
+                  </div>
+                  <span class="or-code-pill" id="passportProtocolVersion">Taxa R$ 0,00</span>
+                </div>
+                <div class="muted" style="font-size:0.8rem;line-height:1.45;">
+                  Cada prestador opera com link próprio para clientes particulares, conferência de documentos obrigatórios e <strong>zero exposição de CPF, placa ou telefone</strong>.
+                </div>
+              </div>
+
+              <div class="or-shield-meta">
+                <div class="or-shield-stat">
+                  <strong id="passportActiveAgents">0</strong>
+                  <span>Prestadores ativos</span>
+                </div>
+                <div class="or-shield-stat">
+                  <strong id="passportOpenCarpools">0</strong>
+                  <span>Rotas de carona</span>
+                </div>
+                <div class="or-shield-stat">
+                  <strong>R$ 0,00</strong>
+                  <span>Taxa de plataforma</span>
+                </div>
+              </div>
+
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <a href="/book" class="btn green small" style="flex:1;margin:0;">Pedir um Serviço Agora</a>
+                <a href="/meu-painel" class="btn secondary small" style="margin:0;">Meu Painel</a>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </section>
+
+      <!-- ATO II: VITRINE EM MOVIMENTO (CLIPES REAIS DA FROTA, SERVIÇOS E REDE) -->
+      <section class="or-vitrine-section" id="vitrine" aria-label="Vitrine cinematográfica do OpenRide">
+        <div class="or-vitrine-head">
+          <div>
+            <h2>A rua sem intermediários, em movimento</h2>
+            <p class="or-vitrine-lead">
+              Passe o cursor sobre qualquer cena para ativar o clipe ou clique para abrir o modo cinema com troca rápida entre os 6 capítulos da rede OpenRide.
+            </p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="secondary small" id="openCinemaFirstBtn" style="margin:0;width:auto;">
+              <svg class="or-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6,4 20,12 6,20"/></svg>
+              Abrir Cinema Full-Screen
+            </button>
+            <a href="/book" class="btn green small" style="margin:0;width:auto;">Agendar agora</a>
+          </div>
+        </div>
+
+        <div class="or-vitrine-bento" id="vitrineReelGrid">
+          <!-- 1. Featured: Frota Particular Verificada -->
+          <article class="or-reel-card or-reel-card--featured" tabindex="0" role="button" data-reel-index="0" aria-label="Reproduzir cena: Frota Particular Verificada">
+            <img class="or-reel-poster" src="/assets/media/showcase/clip-sedan-fleet.jpg" alt="Sedan particular em avenida iluminada na chuva" loading="lazy" decoding="async" />
+            <video class="or-reel-video" data-src="/assets/media/showcase/clip-sedan-fleet.mp4" poster="/assets/media/showcase/clip-sedan-fleet.jpg" muted loop playsinline preload="none"></video>
+            <div class="or-reel-scrim"></div>
+            <div class="or-reel-chrome">
+              <div class="or-reel-top">
+                <span class="or-reel-tag">Motorista Particular · CNH + EAR</span>
+                <span class="or-reel-play-pill" aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
+                </span>
+              </div>
+              <div class="or-reel-copy">
+                <h3>Frota particular de verdade, sem leilão algorítmico</h3>
+                <p>Você escolhe o profissional pelo link permanente dele, combina o preço antes de sair e paga direto no embarque.</p>
+              </div>
             </div>
-          </aside>
+          </article>
+
+          <!-- 2. Tall: Repasse Direto Carro-a-Carro -->
+          <article class="or-reel-card or-reel-card--tall" tabindex="0" role="button" data-reel-index="1" aria-label="Reproduzir cena: Repasse Direto Entre Parceiros">
+            <img class="or-reel-poster" src="/assets/media/showcase/clip-a2a-handoff.jpg" alt="Dois carros realizando repasse direto de corrida em cruzamento urbano" loading="lazy" decoding="async" />
+            <video class="or-reel-video" data-src="/assets/media/showcase/clip-a2a-handoff.mp4" poster="/assets/media/showcase/clip-a2a-handoff.jpg" muted loop playsinline preload="none"></video>
+            <div class="or-reel-scrim"></div>
+            <div class="or-reel-chrome">
+              <div class="or-reel-top">
+                <span class="or-reel-tag">Repasse Entre Colegas</span>
+                <span class="or-reel-play-pill" aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
+                </span>
+              </div>
+              <div class="or-reel-copy">
+                <h3>Agenda cheia? O cliente vai para um parceiro de confiança</h3>
+                <p>Repasse automático entre motoristas da sua própria rede, sem perder o atendimento.</p>
+              </div>
+            </div>
+          </article>
+
+          <!-- 3. Wide: Multi-Serviço 24h -->
+          <article class="or-reel-card or-reel-card--wide" tabindex="0" role="button" data-reel-index="2" aria-label="Reproduzir cena: Guincho, Entregas e Corrida 24h">
+            <img class="or-reel-poster" src="/assets/media/showcase/clip-multiservice.jpg" alt="Carro particular, motoboy de entregas e guincho plataforma cruzando avenida iluminada" loading="lazy" decoding="async" />
+            <video class="or-reel-video" data-src="/assets/media/showcase/clip-multiservice.mp4" poster="/assets/media/showcase/clip-multiservice.jpg" muted loop playsinline preload="none"></video>
+            <div class="or-reel-scrim"></div>
+            <div class="or-reel-chrome">
+              <div class="or-reel-top">
+                <span class="or-reel-tag">Guincho · Moto · Carro · Frete</span>
+                <span class="or-reel-play-pill" aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
+                </span>
+              </div>
+              <div class="or-reel-copy">
+                <h3>Uma única conta para carro, moto, guincho e frete</h3>
+                <p>Do resgate com guincho plataforma 24h à entrega rápida e carona solidária — tudo sem comissão.</p>
+              </div>
+            </div>
+          </article>
+
+          <!-- 4. Wide: Malha Urbana Aberta -->
+          <article class="or-reel-card or-reel-card--wide" tabindex="0" role="button" data-reel-index="3" aria-label="Reproduzir cena: Malha Urbana Sem Intermediários">
+            <img class="or-reel-poster" src="/assets/media/showcase/clip-urban-mesh.jpg" alt="Vista aérea noturna de São Paulo conectada por malha luminosa esmeralda" loading="lazy" decoding="async" />
+            <video class="or-reel-video" data-src="/assets/media/showcase/clip-urban-mesh.mp4" poster="/assets/media/showcase/clip-urban-mesh.jpg" muted loop playsinline preload="none"></video>
+            <div class="or-reel-scrim"></div>
+            <div class="or-reel-chrome">
+              <div class="or-reel-top">
+                <span class="or-reel-tag">Mapa Vivo · Privacidade LGPD</span>
+                <span class="or-reel-play-pill" aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
+                </span>
+              </div>
+              <div class="or-reel-copy">
+                <h3>Cobertura por região aproximada, nunca endereço exposto</h3>
+                <p>Telemetria viva em hexágonos de privacidade para localizar quem está por perto sem expor dados pessoais.</p>
+              </div>
+            </div>
+          </article>
+
+          <!-- 5. Wide: 100% no Pix · Zero Comissão -->
+          <article class="or-reel-card or-reel-card--wide" tabindex="0" role="button" data-reel-index="4" aria-label="Reproduzir cena: 100% no Pix e Taxa Zero">
+            <img class="or-reel-poster" src="/assets/media/showcase/clip-pix-zero.jpg" alt="Embarque executivo em aeroporto e carro cruzando Ponte Estaiada ao pôr do sol" loading="lazy" decoding="async" />
+            <video class="or-reel-video" data-src="/assets/media/showcase/clip-pix-zero.mp4" poster="/assets/media/showcase/clip-pix-zero.jpg" muted loop playsinline preload="none"></video>
+            <div class="or-reel-scrim"></div>
+            <div class="or-reel-chrome">
+              <div class="or-reel-top">
+                <span class="or-reel-tag">100% no Pix · R$ 0,00 Taxa</span>
+                <span class="or-reel-play-pill" aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
+                </span>
+              </div>
+              <div class="or-reel-copy">
+                <h3>O valor inteiro fica na mão de quem dirigiu</h3>
+                <p>Sem repasse semanal retido, sem desconto surpresa e com carteira de lucro real por hora no seu aparelho.</p>
+              </div>
+            </div>
+          </article>
+
+          <!-- 6. Wide: Oficina Aberta & Código Apache-2.0 -->
+          <article class="or-reel-card or-reel-card--wide" tabindex="0" role="button" data-reel-index="5" aria-label="Reproduzir cena: Oficina Aberta e Código Livre">
+            <img class="or-reel-poster" src="/assets/media/showcase/clip-open-workshop.jpg" alt="Oficina iluminada de frente para a cidade conectada ao amanhecer" loading="lazy" decoding="async" />
+            <video class="or-reel-video" data-src="/assets/media/showcase/clip-open-workshop.mp4" poster="/assets/media/showcase/clip-open-workshop.jpg" muted loop playsinline preload="none"></video>
+            <div class="or-reel-scrim"></div>
+            <div class="or-reel-chrome">
+              <div class="or-reel-top">
+                <span class="or-reel-tag">Código Aberto · Apache-2.0</span>
+                <span class="or-reel-play-pill" aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
+                </span>
+              </div>
+              <div class="or-reel-copy">
+                <h3>Construído à luz do dia, auditável por qualquer pessoa</h3>
+                <p>Infraestrutura pública de mobilidade feita para pertencer à comunidade de motoristas e passageiros.</p>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <!-- Trilogia Oficial OpenRide Music (Filmes Completos 1080p no YouTube) -->
+        <div class="or-trilogy-grid" aria-label="Trilogia oficial de filmes musicais OpenRide">
+          <a class="or-trilogy-card" href="https://youtu.be/uO1A5xDq7WI" target="_blank" rel="noopener noreferrer">
+            <div class="or-trilogy-thumb">
+              <img src="/assets/media/showcase/hero-reel.jpg" alt="Filme 1: De Agente pra Agente" loading="lazy" decoding="async" />
+            </div>
+            <div class="or-trilogy-meta">
+              <div class="or-trilogy-genre">Filme I · Noir Urbano</div>
+              <div class="or-trilogy-title">De Agente pra Agente (Protocolo da Rua)</div>
+              <div class="or-trilogy-sub">Assistir filme oficial completo 1080p ↗</div>
+            </div>
+          </a>
+
+          <a class="or-trilogy-card" href="https://youtu.be/Vq5b_2LnHQc" target="_blank" rel="noopener noreferrer">
+            <div class="or-trilogy-thumb">
+              <img src="/assets/media/showcase/clip-pix-zero.jpg" alt="Filme 2: Cem Por Cento na Mão" loading="lazy" decoding="async" />
+            </div>
+            <div class="or-trilogy-meta">
+              <div class="or-trilogy-genre">Filme II · Samba-Rock</div>
+              <div class="or-trilogy-title">Cem Por Cento na Mão (Taxa Zero)</div>
+              <div class="or-trilogy-sub">Assistir filme oficial completo 1080p ↗</div>
+            </div>
+          </a>
+
+          <a class="or-trilogy-card" href="https://youtu.be/S6U6F1XeVMU" target="_blank" rel="noopener noreferrer">
+            <div class="or-trilogy-thumb">
+              <img src="/assets/media/showcase/clip-open-workshop.jpg" alt="Filme 3: Quem Faz por Prazer" loading="lazy" decoding="async" />
+            </div>
+            <div class="or-trilogy-meta">
+              <div class="or-trilogy-genre">Filme III · Indie Folk</div>
+              <div class="or-trilogy-title">Quem Faz por Prazer (Oficina Aberta)</div>
+              <div class="or-trilogy-sub">Assistir filme oficial completo 1080p ↗</div>
+            </div>
+          </a>
         </div>
       </section>
 
@@ -254,7 +474,6 @@
       <section class="card card--elevated">
         <div class="or-split-editorial">
           <div>
-            <div class="section-eyebrow">Simples, direto e sem taxas abusivas</div>
             <h2 class="section-title" style="margin-bottom:10px;">O cliente é seu, o preço é transparente e o dinheiro vai direto para você</h2>
             <p class="muted" style="margin:0 0 12px;line-height:1.6;">
               Nos aplicativos tradicionais, a plataforma fica no meio cobrando de 25% a 40% em cada corrida, entrega ou resgate — encarecendo para o cliente e espremendo quem trabalha.
@@ -263,7 +482,7 @@
               No <strong>OpenRide</strong>, você tem seu próprio link para mandar no WhatsApp dos seus clientes, agenda organizada (sem marcar dois clientes no mesmo horário) e <strong>100% do pagamento via Pix direto na sua conta</strong>.
             </p>
             <div style="display:flex;gap:10px;flex-wrap:wrap;">
-              <a href="/cadastro" class="btn green small" style="width:auto;margin:0;">Criar meu link grátis →</a>
+              <a href="/cadastro" class="btn green small" style="width:auto;margin:0;">Criar meu link grátis</a>
               <a href="/protocolo" class="btn secondary small" style="width:auto;margin:0;">Como funciona por dentro (Devs)</a>
             </div>
           </div>
@@ -309,17 +528,18 @@
       <section>
         <div class="section-head">
           <div>
-            <div class="section-eyebrow">Tudo em um só lugar · 0% de taxa</div>
             <h2 class="section-title">Serviços disponíveis no OpenRide</h2>
           </div>
-          <a href="/book" class="cta-link">Abrir Central de Pedidos →</a>
+          <a href="/book" class="cta-link">Abrir Central de Pedidos</a>
         </div>
 
         <div class="or-verticals-grid">
           <article class="or-vertical-card">
             <div>
               <div class="or-vertical-head">
-                <span class="or-vertical-icon" aria-hidden="true">🚗</span>
+                <span class="or-vertical-icon" aria-hidden="true">
+                  <svg class="or-ico or-ico--lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.5 2.8C1.4 11.3 1 12.1 1 13v3c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/></svg>
+                </span>
                 <span class="or-code-pill" data-role-count="mobility.passenger.private">Corrida Particular</span>
               </div>
               <h3 style="margin:10px 0 6px;">Motorista Particular</h3>
@@ -327,13 +547,15 @@
                 CNH com EAR e CRLV-e verificados, link permanente para seus clientes no WhatsApp, indicação entre colegas de confiança e controle de ganhos.
               </p>
             </div>
-            <a href="/book?service=mobility.passenger.private" class="btn secondary small" style="margin:0;">Pedir Corrida →</a>
+            <a href="/book?service=mobility.passenger.private" class="btn secondary small" style="margin:0;">Pedir Corrida</a>
           </article>
 
           <article class="or-vertical-card">
             <div>
               <div class="or-vertical-head">
-                <span class="or-vertical-icon" aria-hidden="true">🚛</span>
+                <span class="or-vertical-icon" aria-hidden="true">
+                  <svg class="or-ico or-ico--lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/><path d="M15 18H9"/><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14"/><circle cx="17" cy="18" r="2"/><circle cx="7" cy="18" r="2"/></svg>
+                </span>
                 <span class="or-code-pill" data-role-count="roadside.tow_truck">Guincho 24h</span>
               </div>
               <h3 style="margin:10px 0 6px;">Guincho Plataforma 24h</h3>
@@ -341,13 +563,15 @@
                 Informe peso do carro, altura da garagem, roda travada (patins) e cabo antes de confirmar — sem perda de tempo trocando dezenas de mensagens.
               </p>
             </div>
-            <a href="/book?service=roadside.tow_truck" class="btn secondary small" style="margin:0;">Acionar Guincho →</a>
+            <a href="/book?service=roadside.tow_truck" class="btn secondary small" style="margin:0;">Acionar Guincho</a>
           </article>
 
           <article class="or-vertical-card">
             <div>
               <div class="or-vertical-head">
-                <span class="or-vertical-icon" aria-hidden="true">🛣️</span>
+                <span class="or-vertical-icon" aria-hidden="true">
+                  <svg class="or-ico or-ico--lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                </span>
                 <span class="or-code-pill" data-role-count="mobility.carpool.cost_share">Carona Solidária</span>
               </div>
               <h3 style="margin:10px 0 6px;">Carona Solidária (Rateio)</h3>
@@ -355,13 +579,15 @@
                 Divisão justa de combustível e pedágio sem fins lucrativos: o motorista define pontos fixos de encontro e cada passageiro reserva seu assento com Pix direto.
               </p>
             </div>
-            <a href="/book?service=mobility.carpool.cost_share" class="btn secondary small" style="margin:0;">Buscar Caronas →</a>
+            <a href="/book?service=mobility.carpool.cost_share" class="btn secondary small" style="margin:0;">Buscar Caronas</a>
           </article>
 
           <article class="or-vertical-card">
             <div>
               <div class="or-vertical-head">
-                <span class="or-vertical-icon" aria-hidden="true">📦</span>
+                <span class="or-vertical-icon" aria-hidden="true">
+                  <svg class="or-ico or-ico--lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>
+                </span>
                 <span class="or-code-pill" data-role-count="logistics.delivery">Entregas Rápidas</span>
               </div>
               <h3 style="margin:10px 0 6px;">Entregas (Moto, Bike &amp; Carro)</h3>
@@ -369,13 +595,15 @@
                 Envie documentos, encomendas ou pedidos com entregadores autônomos (moto, bike ou carro), opção de bag térmica e 100% do valor direto ao entregador.
               </p>
             </div>
-            <a href="/book?service=logistics.delivery.moto" class="btn secondary small" style="margin:0;">Pedir Entrega →</a>
+            <a href="/book?service=logistics.delivery.moto" class="btn secondary small" style="margin:0;">Pedir Entrega</a>
           </article>
 
           <article class="or-vertical-card">
             <div>
               <div class="or-vertical-head">
-                <span class="or-vertical-icon" aria-hidden="true">🚚</span>
+                <span class="or-vertical-icon" aria-hidden="true">
+                  <svg class="or-ico or-ico--lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="14" height="10" rx="2"/><path d="M16 11h4l2 3v3h-6"/><circle cx="6.5" cy="19" r="2"/><circle cx="18.5" cy="19" r="2"/></svg>
+                </span>
                 <span class="or-code-pill" data-role-count="logistics.freight">Frete &amp; Mudanças</span>
               </div>
               <h3 style="margin:10px 0 6px;">Frete &amp; Mudanças</h3>
@@ -383,13 +611,15 @@
                 Carreto leve ou caminhão baú com opção de ajudante e escadas — combine direto com o freteiro e pague sem taxa de plataforma.
               </p>
             </div>
-            <a href="/book?service=logistics.freight.light" class="btn secondary small" style="margin:0;">Solicitar Frete →</a>
+            <a href="/book?service=logistics.freight.light" class="btn secondary small" style="margin:0;">Solicitar Frete</a>
           </article>
 
           <article class="or-vertical-card">
             <div>
               <div class="or-vertical-head">
-                <span class="or-vertical-icon" aria-hidden="true">🧩</span>
+                <span class="or-vertical-icon" aria-hidden="true">
+                  <svg class="or-ico or-ico--lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+                </span>
                 <span class="or-code-pill">Código Aberto</span>
               </div>
               <h3 style="margin:10px 0 6px;">Para Desenvolvedores &amp; IAs</h3>
@@ -397,7 +627,7 @@
                 Por baixo da tela simples, o OpenRide roda em padrão aberto para assistentes de IA e outros aplicativos conversarem direto com cada prestador.
               </p>
             </div>
-            <a href="/protocolo" class="btn secondary small" style="margin:0;">Ver Documentação Técnica →</a>
+            <a href="/protocolo" class="btn secondary small" style="margin:0;">Ver Documentação Técnica</a>
           </article>
         </div>
       </section>
@@ -406,10 +636,9 @@
       <section id="diretorio">
         <div class="section-head">
           <div>
-            <div class="section-eyebrow">Prestadores disponíveis agora</div>
             <h2 class="section-title">Profissionais verificados na rede</h2>
           </div>
-          <a href="/map" class="cta-link" style="background:var(--accent-strong);border-color:var(--accent);">Abrir Mapa Vivo →</a>
+          <a href="/map" class="cta-link" style="background:var(--accent-strong);border-color:var(--accent);">Abrir Mapa Vivo</a>
         </div>
 
         <div class="or-service-bar" id="directoryFilterBar" role="tablist" aria-label="Filtrar profissionais por categoria de serviço">
@@ -417,22 +646,22 @@
             Todos <span class="chip-count" id="countRoleAll">0</span>
           </button>
           <button type="button" class="or-service-chip" data-role-filter="mobility.passenger.private" role="tab" aria-selected="false">
-            🚗 Motoristas <span class="chip-count" id="countRolePassenger">0</span>
+            Motoristas <span class="chip-count" id="countRolePassenger">0</span>
           </button>
           <button type="button" class="or-service-chip" data-role-filter="roadside.tow_truck" role="tab" aria-selected="false">
-            🚛 Guinchos <span class="chip-count" id="countRoleTow">0</span>
+            Guinchos <span class="chip-count" id="countRoleTow">0</span>
           </button>
           <button type="button" class="or-service-chip" data-role-filter="mobility.carpool.cost_share" role="tab" aria-selected="false">
-            🛣️ Caronas <span class="chip-count" id="countRoleCarpool">0</span>
+            Caronas <span class="chip-count" id="countRoleCarpool">0</span>
           </button>
           <button type="button" class="or-service-chip" data-role-filter="logistics.delivery" role="tab" aria-selected="false">
-            📦 Entregas <span class="chip-count" id="countRoleDelivery">0</span>
+            Entregas <span class="chip-count" id="countRoleDelivery">0</span>
           </button>
           <button type="button" class="or-service-chip" data-role-filter="logistics.freight" role="tab" aria-selected="false">
-            🚚 Fretes <span class="chip-count" id="countRoleFreight">0</span>
+            Fretes <span class="chip-count" id="countRoleFreight">0</span>
           </button>
           <button type="button" class="or-service-chip" data-role-filter="commerce.merchant" role="tab" aria-selected="false">
-            🍽️ Comércio <span class="chip-count" id="countRoleMerchant">0</span>
+            Comércio <span class="chip-count" id="countRoleMerchant">0</span>
           </button>
         </div>
 
@@ -441,36 +670,57 @@
         </div>
       </section>
 
-      <!-- BANNER TECNOLOGIA ABERTA (DISCRETO PARA DEVS/CURIOSOS) -->
+      <!-- BANNER TECNOLOGIA ABERTA -->
       <section class="card card--trust" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:16px;">
         <div style="max-width:660px;">
-          <span class="pill" style="margin-bottom:8px;">🎓 Para Desenvolvedores &amp; Curiosos</span>
-          <h2 style="margin:4px 0 6px;">Quer ver como o OpenRide funciona por dentro?</h2>
+          <h2 style="margin:0 0 6px;">Quer ver como o OpenRide funciona por dentro?</h2>
           <p class="muted" style="margin:0;">
             Se você é desenvolvedor ou tem curiosidade sobre nossa arquitetura aberta (A2A v1.0, assinatura digital e API pública), preparamos uma página interativa separada com fluxogramas e testes ao vivo.
           </p>
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;">
-          <a href="/protocolo" class="btn secondary" style="width:auto;margin-top:0;">Ver Página Técnica →</a>
+          <a href="/protocolo" class="btn secondary" style="width:auto;margin-top:0;">Ver Página Técnica</a>
           <a href="/cadastro" class="btn green" style="width:auto;margin-top:0;">Cadastrar como Prestador</a>
         </div>
       </section>
     </main>
 
+    <!-- MODAL NATIVO: CINEMA SHOWCASE LIGHTBOX -->
+    <dialog id="cinemaShowcaseDialog" class="or-dialog or-cinema-dialog" aria-labelledby="cinemaModalTitle">
+      <div class="or-cinema-stage-wrap">
+        <button type="button" class="or-cinema-dialog-close" id="closeCinemaDialogBtn" aria-label="Fechar cinema">✕</button>
+        <video id="cinemaModalVideo" class="or-cinema-stage-video" controls playsinline loop muted></video>
+      </div>
+      <div class="or-cinema-dialog-body">
+        <div class="or-cinema-dialog-top">
+          <div>
+            <span class="pill" id="cinemaModalTag" style="margin-bottom:6px;">Vitrine OpenRide</span>
+            <h2 id="cinemaModalTitle">Frota particular verificada</h2>
+            <p id="cinemaModalDesc"></p>
+          </div>
+          <div class="or-cinema-dialog-actions">
+            <a id="cinemaModalPrimaryCta" href="/book" class="btn green small" style="width:auto;margin:0;">Pedir este serviço</a>
+            <a id="cinemaModalFilmLink" href="https://youtu.be/uO1A5xDq7WI" target="_blank" rel="noopener noreferrer" class="btn secondary small" style="width:auto;margin:0;">Filme completo no YouTube ↗</a>
+          </div>
+        </div>
+        <div class="or-cinema-chapters" id="cinemaChaptersBar" role="tablist" aria-label="Capítulos da vitrine"></div>
+      </div>
+    </dialog>
+
     <!-- MODAL NATIVO: FICHA PÚBLICA VERIFICADA -->
     <dialog id="agentCardInspectorDialog" class="or-dialog" aria-labelledby="inspectorTitle">
       <div class="or-dialog-head">
         <div>
-          <span class="pill" style="margin-bottom:4px;">🪪 Ficha Pública Verificada (JSON)</span>
+          <span class="pill" style="margin-bottom:4px;">Ficha Pública Verificada (JSON)</span>
           <h2 id="inspectorTitle" style="margin:0;font-size:1.05rem;">Carregando ficha...</h2>
         </div>
         <button type="button" class="or-dialog-close" id="closeInspectorBtn" aria-label="Fechar">✕</button>
       </div>
       <div class="muted" id="inspectorMeta" style="font-size:0.82rem;margin-bottom:10px;"></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-        <button type="button" class="green small" id="copyInspectorDidBtn" style="width:auto;margin:0;">📋 Copiar ID Público</button>
-        <button type="button" class="secondary small" id="copyInspectorUrlBtn" style="width:auto;margin:0;">🔗 Copiar Link da Ficha</button>
-        <button type="button" class="secondary small" id="copyInspectorCurlBtn" style="width:auto;margin:0;">⌨️ Copiar curl</button>
+        <button type="button" class="green small" id="copyInspectorDidBtn" style="width:auto;margin:0;">Copiar ID Público</button>
+        <button type="button" class="secondary small" id="copyInspectorUrlBtn" style="width:auto;margin:0;">Copiar Link da Ficha</button>
+        <button type="button" class="secondary small" id="copyInspectorCurlBtn" style="width:auto;margin:0;">Copiar curl</button>
         <a id="openInspectorRawLink" href="#" target="_blank" rel="noopener" class="btn secondary small" style="width:auto;margin:0;">Abrir JSON ↗</a>
       </div>
       <div id="inspectorCopyMsg" class="muted" style="font-size:0.8rem;min-height:18px;margin-bottom:6px;"></div>
@@ -486,6 +736,7 @@
           </p>
         </div>
         <div class="or-footer-links">
+          <a href="#vitrine">Vitrine</a>
           <a href="/book">Pedir Serviço</a>
           <a href="/map">Mapa Vivo</a>
           <a href="/cadastro">Sou Prestador</a>
@@ -494,7 +745,7 @@
           <a href="/protocolo">Para Devs (Protocolo A2A)</a>
           <a href="/termos">Termos de Uso</a>
           <a href="/privacidade">Privacidade &amp; LGPD</a>
-          <a href="/apoiar" id="footerSupportLink" class="hidden">♥ Apoiar Projeto</a>
+          <a href="/apoiar" id="footerSupportLink" class="hidden">Apoiar Projeto</a>
         </div>
       </div>
     </footer>

@@ -1,7 +1,9 @@
 (function () {
   const THEME_STORAGE_KEY = "openride_theme";
-  const DARK_META = "#070b14";
-  const LIGHT_META = "#f8fafc";
+  const DENSITY_STORAGE_KEY = "openride_density";
+  const MOTION_STORAGE_KEY = "openride_motion";
+  const DARK_META = "#05080f";
+  const LIGHT_META = "#f5f6f3";
 
   function getStoredTheme() {
     try {
@@ -10,6 +12,29 @@
     } catch {
       return "dark";
     }
+  }
+
+  function getStoredDensity() {
+    try {
+      const v = localStorage.getItem(DENSITY_STORAGE_KEY);
+      return v === "compact" || v === "comfortable" ? v : "comfortable";
+    } catch {
+      return "comfortable";
+    }
+  }
+
+  function getStoredMotion() {
+    try {
+      const v = localStorage.getItem(MOTION_STORAGE_KEY);
+      return v === "reduced" || v === "auto" ? v : "auto";
+    } catch {
+      return "auto";
+    }
+  }
+
+  function isMotionReduced() {
+    if (getStoredMotion() === "reduced") return true;
+    return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   }
 
   function resolveTheme(mode) {
@@ -27,11 +52,46 @@
   }
 
   function updateToggleUI(mode) {
-    document.querySelectorAll(".theme-toggle-option[data-theme]").forEach((btn) => {
-      const active = btn.getAttribute("data-theme") === mode;
+    document.querySelectorAll(".theme-toggle-option[data-theme], [data-pref-theme]").forEach((btn) => {
+      const val = btn.getAttribute("data-theme") || btn.getAttribute("data-pref-theme");
+      const active = val === mode;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-checked", active ? "true" : "false");
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
     });
+  }
+
+  function updatePrefUI() {
+    const density = getStoredDensity();
+    const motion = getStoredMotion();
+    document.querySelectorAll("[data-pref-density]").forEach((btn) => {
+      const active = btn.getAttribute("data-pref-density") === density;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    document.querySelectorAll("[data-pref-motion]").forEach((btn) => {
+      const active = btn.getAttribute("data-pref-motion") === motion;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+  }
+
+  function emitPrefsChanged() {
+    try {
+      window.dispatchEvent(
+        new CustomEvent("openride:prefs", {
+          detail: {
+            theme: getStoredTheme(),
+            resolvedTheme: resolveTheme(getStoredTheme()),
+            density: getStoredDensity(),
+            motion: getStoredMotion(),
+            reducedMotion: isMotionReduced(),
+          },
+        }),
+      );
+    } catch {
+      // ignore
+    }
   }
 
   function applyTheme(mode) {
@@ -46,7 +106,42 @@
     }
     updateThemeColorMeta(resolved);
     updateToggleUI(normalized);
+    emitPrefsChanged();
   }
+
+  function applyDensity(density) {
+    const normalized = density === "compact" ? "compact" : "comfortable";
+    document.documentElement.setAttribute("data-density", normalized);
+    try {
+      localStorage.setItem(DENSITY_STORAGE_KEY, normalized);
+    } catch {
+      // Ignore storage errors
+    }
+    updatePrefUI();
+    emitPrefsChanged();
+  }
+
+  function applyMotion(motion) {
+    const normalized = motion === "reduced" ? "reduced" : "auto";
+    document.documentElement.setAttribute("data-motion", normalized);
+    try {
+      localStorage.setItem(MOTION_STORAGE_KEY, normalized);
+    } catch {
+      // Ignore storage errors
+    }
+    updatePrefUI();
+    emitPrefsChanged();
+  }
+
+  window.openridePrefs = {
+    getTheme: getStoredTheme,
+    setTheme: applyTheme,
+    getDensity: getStoredDensity,
+    setDensity: applyDensity,
+    getMotion: getStoredMotion,
+    setMotion: applyMotion,
+    isMotionReduced,
+  };
 
   function ensureToastStack() {
     let stack = document.getElementById("orToastStack");
@@ -388,6 +483,195 @@
 
   // Apply immediately
   applyTheme(getStoredTheme());
+  applyDensity(getStoredDensity());
+  applyMotion(getStoredMotion());
+
+  function buildCommandItems() {
+    const curTheme = getStoredTheme();
+    const nextTheme = curTheme === "dark" ? "light" : "dark";
+    const curDensity = getStoredDensity();
+    const nextDensity = curDensity === "compact" ? "comfortable" : "compact";
+    const curMotion = getStoredMotion();
+    const nextMotion = curMotion === "reduced" ? "auto" : "reduced";
+
+    return [
+      { group: "Navegação Rápida", title: "Início & Vitrine em Movimento", hint: "/", keywords: "home vitrine videos filmes carros", action: () => (location.href = "/") },
+      { group: "Navegação Rápida", title: "Pedir Corrida Particular (0% Taxa)", hint: "/book", keywords: "corrida carro motorista agendar", action: () => (location.href = "/book?service=mobility.passenger.private") },
+      { group: "Navegação Rápida", title: "Acionar Guincho Plataforma 24h", hint: "/book", keywords: "guincho reboque socorro", action: () => (location.href = "/book?service=roadside.tow_truck") },
+      { group: "Navegação Rápida", title: "Carona Solidária (Rateio)", hint: "/book", keywords: "carona viagem rateio", action: () => (location.href = "/book?service=mobility.carpool.cost_share") },
+      { group: "Navegação Rápida", title: "Entregas Rápidas & Frete", hint: "/book", keywords: "entrega motoboy frete mudanca", action: () => (location.href = "/book?service=logistics.delivery.moto") },
+      { group: "Navegação Rápida", title: "Mapa Vivo da Rede", hint: "/map", keywords: "mapa gps regiao motoristas", action: () => (location.href = "/map") },
+      { group: "Navegação Rápida", title: "Cadastrar como Prestador (30s)", hint: "/cadastro", keywords: "motorista prestador cadastro gratis", action: () => (location.href = "/cadastro") },
+      { group: "Navegação Rápida", title: "Para Devs & Protocolo Aberto", hint: "/protocolo", keywords: "devs protocolo a2a api codigo aberto", action: () => (location.href = "/protocolo") },
+      { group: "Painel & Configurações", title: "Meu Painel — Operação & Agenda", hint: "/meu-painel", keywords: "painel cockpit agenda gps mural", action: () => (location.href = "/meu-painel?tab=operacao") },
+      { group: "Painel & Configurações", title: "Carteira de Lucro Real (R$/h)", hint: "/meu-painel", keywords: "carteira dinheiro lucro custo km", action: () => (location.href = "/meu-painel?tab=carteira") },
+      { group: "Painel & Configurações", title: "Configurações: Tarifas & Regras", hint: "Configurações", keywords: "tarifa preco km minimo cancelamento", action: () => (location.href = "/meu-painel?tab=conta&section=tarifas") },
+      { group: "Painel & Configurações", title: "Configurações: Pix & Pagamentos", hint: "Configurações", keywords: "pix cartao stripe mercadopago pagamento", action: () => (location.href = "/meu-painel?tab=conta&section=pagamentos") },
+      { group: "Painel & Configurações", title: "Configurações: Veículo & Diferenciais", hint: "Configurações", keywords: "veiculo carro placa modelo cor", action: () => (location.href = "/meu-painel?tab=conta&section=veiculo") },
+      { group: "Painel & Configurações", title: "Configurações: Segurança, 2FA & Senha", hint: "Configurações", keywords: "seguranca 2fa totp senha google drive", action: () => (location.href = "/meu-painel?tab=conta&section=seguranca") },
+      { group: "Painel & Configurações", title: "Configurações: Aparência & Conforto", hint: "Configurações", keywords: "tema escuro claro densidade movimento", action: () => (location.href = "/meu-painel?tab=conta&section=aparencia") },
+      { group: "Painel & Configurações", title: "Privacidade, LGPD & Termos", hint: "/termos", keywords: "lgpd privacidade termos dados", action: () => (location.href = "/termos") },
+      {
+        group: "Preferências do App",
+        title: nextTheme === "light" ? "Alternar para Tema Claro" : "Alternar para Tema Escuro",
+        hint: curTheme === "dark" ? "Atual: Escuro" : curTheme === "light" ? "Atual: Claro" : "Atual: Auto",
+        keywords: "tema dark light claro escuro",
+        action: () => {
+          applyTheme(nextTheme);
+          window.openrideToast(nextTheme === "light" ? "Tema claro ativado." : "Tema escuro ativado.", "success");
+        },
+      },
+      {
+        group: "Preferências do App",
+        title: nextDensity === "compact" ? "Ativar Modo Compacto (Alta Densidade)" : "Ativar Modo Confortável",
+        hint: curDensity === "compact" ? "Atual: Compacto" : "Atual: Confortável",
+        keywords: "densidade compacto confortavel espacamento",
+        action: () => {
+          applyDensity(nextDensity);
+          window.openrideToast(nextDensity === "compact" ? "Densidade compacta ativada." : "Densidade confortável ativada.", "success");
+        },
+      },
+      {
+        group: "Preferências do App",
+        title: nextMotion === "reduced" ? "Reduzir Movimento & Pausar Vídeos" : "Restaurar Movimento Automático",
+        hint: curMotion === "reduced" ? "Atual: Reduzido" : "Atual: Automático",
+        keywords: "movimento animacao video pausar acessibilidade",
+        action: () => {
+          applyMotion(nextMotion);
+          window.openrideToast(nextMotion === "reduced" ? "Movimento reduzido ativado." : "Movimento automático restaurado.", "success");
+        },
+      },
+    ];
+  }
+
+  function openCommandPalette() {
+    let dialog = document.getElementById("orCommandDialog");
+    if (!dialog) {
+      dialog = document.createElement("dialog");
+      dialog.id = "orCommandDialog";
+      dialog.className = "or-dialog or-cmd-dialog";
+      dialog.setAttribute("aria-label", "Navegação rápida OpenRide");
+      dialog.innerHTML = `
+        <div class="or-cmd-head">
+          <svg class="or-cmd-search-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="orCmdInput" class="or-cmd-input" type="search" autocomplete="off" placeholder="Ir para serviço, mapa, configurações ou tema..." aria-label="Buscar comando ou tela" />
+          <kbd class="or-kbd">ESC</kbd>
+        </div>
+        <div id="orCmdList" class="or-cmd-list" role="listbox"></div>
+        <div class="or-cmd-foot">
+          <span><kbd class="or-kbd">↑↓</kbd> navegar</span>
+          <span><kbd class="or-kbd">Enter</kbd> abrir</span>
+          <span><kbd class="or-kbd">Ctrl K</kbd> atalho global</span>
+        </div>
+      `;
+      document.body.appendChild(dialog);
+      dialog.addEventListener("click", (ev) => {
+        if (ev.target === dialog && dialog.open) dialog.close();
+      });
+    }
+
+    const input = dialog.querySelector("#orCmdInput");
+    const list = dialog.querySelector("#orCmdList");
+    const items = buildCommandItems();
+    let filtered = items.slice();
+    let activeIdx = 0;
+
+    function renderList() {
+      if (filtered.length === 0) {
+        list.innerHTML = `<div class="or-cmd-empty">Nenhum comando encontrado para esta busca.</div>`;
+        return;
+      }
+      let lastGroup = "";
+      let html = "";
+      filtered.forEach((item, idx) => {
+        if (item.group !== lastGroup) {
+          lastGroup = item.group;
+          html += `<div class="or-cmd-group">${window.openrideEscapeHtml(item.group)}</div>`;
+        }
+        html += `<button type="button" class="or-cmd-item${idx === activeIdx ? " is-active" : ""}" role="option" aria-selected="${idx === activeIdx ? "true" : "false"}" data-cmd-idx="${idx}">
+          <span class="or-cmd-item-title">${window.openrideEscapeHtml(item.title)}</span>
+          <span class="or-cmd-item-hint">${window.openrideEscapeHtml(item.hint)}</span>
+        </button>`;
+      });
+      list.innerHTML = html;
+    }
+
+    function runIndex(idx) {
+      const target = filtered[idx];
+      if (!target) return;
+      if (dialog.open) dialog.close();
+      target.action();
+    }
+
+    input.value = "";
+    renderList();
+
+    input.oninput = () => {
+      const q = input.value.trim().toLowerCase();
+      filtered = !q
+        ? items.slice()
+        : items.filter((it) => `${it.title} ${it.group} ${it.hint} ${it.keywords}`.toLowerCase().includes(q));
+      activeIdx = 0;
+      renderList();
+    };
+
+    input.onkeydown = (ev) => {
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        if (filtered.length > 0) {
+          activeIdx = (activeIdx + 1) % filtered.length;
+          renderList();
+          list.querySelector(`[data-cmd-idx="${activeIdx}"]`)?.scrollIntoView({ block: "nearest" });
+        }
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        if (filtered.length > 0) {
+          activeIdx = (activeIdx - 1 + filtered.length) % filtered.length;
+          renderList();
+          list.querySelector(`[data-cmd-idx="${activeIdx}"]`)?.scrollIntoView({ block: "nearest" });
+        }
+      } else if (ev.key === "Enter") {
+        ev.preventDefault();
+        runIndex(activeIdx);
+      }
+    };
+
+    list.onclick = (ev) => {
+      const btn = ev.target instanceof Element ? ev.target.closest("[data-cmd-idx]") : null;
+      if (!btn) return;
+      runIndex(Number(btn.getAttribute("data-cmd-idx")));
+    };
+
+    if (typeof dialog.showModal === "function") {
+      if (!dialog.open) dialog.showModal();
+      input.focus();
+    }
+  }
+
+  window.openrideOpenCommandPalette = openCommandPalette;
+
+  function mountHeaderCommandTrigger() {
+    const headerRight = document.querySelector(".or-header-right");
+    if (!headerRight || document.getElementById("orCmdTriggerBtn")) return;
+    const btn = document.createElement("button");
+    btn.id = "orCmdTriggerBtn";
+    btn.type = "button";
+    btn.className = "or-cmd-trigger";
+    btn.setAttribute("aria-label", "Abrir busca rápida e atalhos (Ctrl+K)");
+    btn.title = "Navegação rápida e preferências (Ctrl+K)";
+    btn.innerHTML = `
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <span class="or-cmd-trigger-label">Ir para</span>
+      <kbd class="or-kbd">⌘K</kbd>
+    `;
+    btn.addEventListener("click", openCommandPalette);
+    const themeToggle = headerRight.querySelector(".theme-toggle");
+    if (themeToggle) {
+      headerRight.insertBefore(btn, themeToggle);
+    } else {
+      headerRight.appendChild(btn);
+    }
+  }
 
   if (window.matchMedia) {
     const mq = window.matchMedia("(prefers-color-scheme: light)");
@@ -399,15 +683,35 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     updateToggleUI(getStoredTheme());
+    updatePrefUI();
+    mountHeaderCommandTrigger();
     maybeMountWebViewBanner();
 
     document.addEventListener("click", (e) => {
       const target = e.target instanceof Element ? e.target : null;
       if (!target) return;
 
-      const themeBtn = target.closest(".theme-toggle-option[data-theme]");
+      const themeBtn = target.closest(".theme-toggle-option[data-theme], [data-pref-theme]");
       if (themeBtn) {
-        applyTheme(themeBtn.getAttribute("data-theme"));
+        applyTheme(themeBtn.getAttribute("data-theme") || themeBtn.getAttribute("data-pref-theme"));
+        return;
+      }
+
+      const densityBtn = target.closest("[data-pref-density]");
+      if (densityBtn) {
+        applyDensity(densityBtn.getAttribute("data-pref-density"));
+        return;
+      }
+
+      const motionBtn = target.closest("[data-pref-motion]");
+      if (motionBtn) {
+        applyMotion(motionBtn.getAttribute("data-pref-motion"));
+        return;
+      }
+
+      const cmdOpenBtn = target.closest("[data-open-command-palette]");
+      if (cmdOpenBtn) {
+        openCommandPalette();
         return;
       }
 
@@ -430,6 +734,11 @@
     });
 
     document.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K")) {
+        e.preventDefault();
+        openCommandPalette();
+        return;
+      }
       if (e.key === "Escape") {
         const nav = document.getElementById("orMainNav");
         if (nav && nav.classList.contains("or-nav--open")) {

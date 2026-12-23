@@ -27,7 +27,7 @@
     />
     <meta name="twitter:image" content="https://openride.network/assets/og-image.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <meta name="theme-color" content="#070b14" />
+    <meta name="theme-color" content="#05080f" />
     <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/icon-180.png" />
     <link
@@ -40,7 +40,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=optional"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Space+Grotesk:wght@500;600;700&display=optional"
     />
     <link rel="stylesheet" href="/assets/openride-ui.css" />
     <script src="/assets/openride-ui.js"></script>
@@ -299,7 +299,7 @@
         <div style="margin-top:14px;">
           <label class="check-row" id="hasEarRow">
             <input id="hasEar" type="checkbox" required />
-            <span>Declaro possuir CNH com observação EAR (Exerce Atividade Remunerada)</span>
+            <span>Declaro possuir CNH válida em dia com observação EAR (Exerce Atividade Remunerada)</span>
           </label>
           <div id="towComplianceHint" class="hidden muted" style="font-size:0.82rem;margin-bottom:8px;">
             🚚 <strong>Guincho / Socorro Automotivo:</strong> não exige EAR de passageiros — após o cadastro, basta enviar CNH válida e CRLV-e do caminhão no painel para receber seu selo criptográfico verificado.
@@ -308,8 +308,12 @@
             🤝 <strong>Carona Solidária (Rateio de Custos):</strong> não exige EAR, mas exige CNH válida + CRLV-e e aplica teto legal automático de ajuda de custo (combustível + pedágios divididos por ocupantes, sem lucro) com pontos de encontro definidos pelo condutor.
           </div>
           <label class="check-row">
+            <input id="hasAppInsurance" type="checkbox" />
+            <span>Declaro manter seguros ativos e com pagamentos em dia (Seguro APP para passageiros e seguro contra terceiros/proteção do veículo), ciente de que o OpenRide não fornece apólice de seguro.</span>
+          </label>
+          <label class="check-row">
             <input id="acceptTerms" type="checkbox" required />
-            <span>Li e concordo com os <a href="/termos" target="_blank" rel="noopener">Termos de Uso</a> e a <a href="/privacidade" target="_blank" rel="noopener">Política de Privacidade (LGPD)</a> do OpenRide.</span>
+            <span>Li e concordo com os <a href="/termos" target="_blank" rel="noopener">Termos de Uso</a> e a <a href="/privacidade" target="_blank" rel="noopener">Política de Privacidade (LGPD)</a>, assumindo integralmente o dever contínuo de manter CNH, licenciamento (CRLV-e), seguros, pagamentos e manutenção/uso do veículo em dia (sem responsabilidade do aplicativo após o cadastro).</span>
           </label>
         </div>
 
@@ -389,10 +393,6 @@
           </div>
 
           <div style="margin-top:10px;">
-            <label class="check-row">
-              <input id="hasAppInsurance" type="checkbox" />
-              <span>Declaro possuir Seguro APP ativo para passageiros</span>
-            </label>
             <label class="check-row">
               <input id="emailAlertsEnabled" type="checkbox" checked />
               <span>Receber alertas de pedidos de corrida e confirmações no meu e-mail (grátis)</span>

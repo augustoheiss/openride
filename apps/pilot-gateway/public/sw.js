@@ -198,8 +198,11 @@ self.addEventListener("fetch", (event) => {
     fetch(event.request)
       .then((res) => {
         const isOfflineCockpit = url.pathname === "/meu-painel" || url.pathname === "/central";
+        const isStreamedVideo = /\.mp4$/i.test(url.pathname);
         if (
           res.ok &&
+          res.status === 200 &&
+          !isStreamedVideo &&
           (isOfflineCockpit ||
             url.pathname.startsWith("/vendor/") ||
             url.pathname.startsWith("/assets/"))
