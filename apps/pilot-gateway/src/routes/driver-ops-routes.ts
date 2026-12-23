@@ -394,6 +394,39 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         whatsappProvider: whatsappAlertNotifier.providerName,
         emailProvider: emailAlertNotifier.providerName,
         recentTraces: traces.filter((t) => t.agentId === session.driverId).slice(-25),
+        ...(() => {
+          const privRec = auth.getAccountPrivacyRecord(session.driverId);
+          return {
+            termsVersion: privRec?.termsVersion,
+            termsAcceptedAtIso: privRec?.termsAcceptedAtIso,
+            currentTermsVersion: CURRENT_TERMS_VERSION,
+            needsTermsReacceptance: privRec?.termsVersion !== CURRENT_TERMS_VERSION,
+          };
+        })(),
+      });
+    });
+
+  router.post("/api/me/terms/accept", paymentConfigRateLimit, requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      if (req.body?.accepted !== true) {
+        return res.status(400).json({
+          error: "Confirme o aceite explícito dos Termos de Uso atuais (accepted: true).",
+        });
+      }
+      const recorded = auth.recordDriverTermsAcceptance(
+        session.driverId,
+        CURRENT_TERMS_VERSION,
+        nowFn().toISOString(),
+      );
+      if (!recorded.ok) {
+        return res.status(404).json({ error: "Conta não encontrada." });
+      }
+      return res.json({
+        ok: true,
+        termsVersion: recorded.termsVersion,
+        termsAcceptedAtIso: recorded.termsAcceptedAtIso,
+        currentTermsVersion: CURRENT_TERMS_VERSION,
+        needsTermsReacceptance: false,
       });
     });
 

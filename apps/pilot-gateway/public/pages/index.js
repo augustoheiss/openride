@@ -556,3 +556,304 @@ async function loadHomeLive() {
 updateEarningsCalc();
 void loadHomeLive();
 void loadDirectoryAgents("");
+
+// ============================================================================
+// CINEMA VITRINE & HERO REEL CONTROLLER (Self-Hosted MP4, Strict CSP Safe)
+// ============================================================================
+
+const SHOWCASE_REELS = [
+  {
+    id: "sedan-fleet",
+    shortTitle: "Frota Particular",
+    tag: "Motorista Particular · CNH + EAR",
+    title: "Frota particular de verdade, sem leilão algorítmico",
+    desc: "Você escolhe o profissional pelo link permanente dele, combina o preço antes de sair e paga 100% direto no Pix ao embarcar.",
+    video: "/assets/media/showcase/clip-sedan-fleet.mp4",
+    poster: "/assets/media/showcase/clip-sedan-fleet.jpg",
+    ctaLabel: "Pedir Corrida (0% Taxa)",
+    ctaHref: "/book?service=mobility.passenger.private",
+    filmLabel: "Filme I: De Agente pra Agente ↗",
+    filmUrl: "https://youtu.be/uO1A5xDq7WI",
+  },
+  {
+    id: "a2a-handoff",
+    shortTitle: "Repasse Direto",
+    tag: "Rede de Parceiros de Confiança",
+    title: "Agenda cheia? O cliente vai para um parceiro verificado",
+    desc: "Quando um motorista está ocupado, o pedido pode seguir automaticamente para colegas confiáveis da mesma rede — mantendo a qualidade e a taxa zero.",
+    video: "/assets/media/showcase/clip-a2a-handoff.mp4",
+    poster: "/assets/media/showcase/clip-a2a-handoff.jpg",
+    ctaLabel: "Cadastrar Minha Rede",
+    ctaHref: "/cadastro",
+    filmLabel: "Filme I: De Agente pra Agente ↗",
+    filmUrl: "https://youtu.be/uO1A5xDq7WI",
+  },
+  {
+    id: "multiservice",
+    shortTitle: "Multi-Serviço",
+    tag: "Guincho · Moto · Carro · Frete",
+    title: "Uma única conta para corrida, guincho 24h, entrega e frete",
+    desc: "Carros particulares, motoboys de entrega, guinchos plataforma 24h e caronas solidárias operando juntos com transparência total.",
+    video: "/assets/media/showcase/clip-multiservice.mp4",
+    poster: "/assets/media/showcase/clip-multiservice.jpg",
+    ctaLabel: "Explorar Todos os Serviços",
+    ctaHref: "/book?service=roadside.tow_truck",
+    filmLabel: "Filme II: Cem Por Cento na Mão ↗",
+    filmUrl: "https://youtu.be/Vq5b_2LnHQc",
+  },
+  {
+    id: "urban-mesh",
+    shortTitle: "Malha Urbana",
+    tag: "Mapa Vivo · Privacidade LGPD",
+    title: "Cobertura viva por região, sem expor dados pessoais",
+    desc: "Acompanhe prestadores disponíveis no Mapa Vivo por região aproximada, protegendo CPF, placa e telefone em listas públicas.",
+    video: "/assets/media/showcase/clip-urban-mesh.mp4",
+    poster: "/assets/media/showcase/clip-urban-mesh.jpg",
+    ctaLabel: "Abrir Mapa Vivo",
+    ctaHref: "/map",
+    filmLabel: "Filme I: De Agente pra Agente ↗",
+    filmUrl: "https://youtu.be/uO1A5xDq7WI",
+  },
+  {
+    id: "pix-zero",
+    shortTitle: "100% no Pix",
+    tag: "Taxa Zero · Carteira Real R$/h",
+    title: "100% do valor fica na mão de quem trabalhou",
+    desc: "Sem 30% a 40% retidos por intermediários. Controle seu lucro real por hora e por quilômetro diretamente no painel privado do prestador.",
+    video: "/assets/media/showcase/clip-pix-zero.mp4",
+    poster: "/assets/media/showcase/clip-pix-zero.jpg",
+    ctaLabel: "Criar Minha Conta Grátis",
+    ctaHref: "/cadastro",
+    filmLabel: "Filme II: Cem Por Cento na Mão ↗",
+    filmUrl: "https://youtu.be/Vq5b_2LnHQc",
+  },
+  {
+    id: "open-workshop",
+    shortTitle: "Oficina Aberta",
+    tag: "Software Aberto · Apache-2.0",
+    title: "Construído à luz do dia, aberto para toda a comunidade",
+    desc: "Código auditável, protocolo aberto para assistentes e apps parceiros, sem banco de dados trancado nem taxas ocultas.",
+    video: "/assets/media/showcase/clip-open-workshop.mp4",
+    poster: "/assets/media/showcase/clip-open-workshop.jpg",
+    ctaLabel: "Ver Arquitetura Aberta",
+    ctaHref: "/protocolo",
+    filmLabel: "Filme III: Quem Faz por Prazer ↗",
+    filmUrl: "https://youtu.be/S6U6F1XeVMU",
+  },
+];
+
+const HERO_SCENE_CHAPTERS = [
+  { at: 0, label: "Ponte Estaiada · Rede Aberta SP" },
+  { at: 3.0, label: "Frota Particular · Noite em São Paulo" },
+  { at: 6.0, label: "Repasse Direto Carro-a-Carro" },
+  { at: 9.0, label: "Guincho, Moto & Sedan · 24h" },
+  { at: 12.0, label: "100% no Pix · Taxa Zero" },
+];
+
+(function initCinemaShowcase() {
+  const heroVideo = document.getElementById("heroCinemaVideo");
+  const heroSceneLabel = document.getElementById("heroSceneLabel");
+  const heroToggleBtn = document.getElementById("heroVideoToggleBtn");
+  const cinemaDialog = document.getElementById("cinemaShowcaseDialog");
+  const cinemaModalVideo = document.getElementById("cinemaModalVideo");
+  const cinemaModalTag = document.getElementById("cinemaModalTag");
+  const cinemaModalTitle = document.getElementById("cinemaModalTitle");
+  const cinemaModalDesc = document.getElementById("cinemaModalDesc");
+  const cinemaModalCta = document.getElementById("cinemaModalPrimaryCta");
+  const cinemaModalFilmLink = document.getElementById("cinemaModalFilmLink");
+  const chaptersBar = document.getElementById("cinemaChaptersBar");
+
+  let heroUserPaused = false;
+  let activeReelIdx = 0;
+
+  function reducedMotionActive() {
+    return Boolean(window.openridePrefs && window.openridePrefs.isMotionReduced());
+  }
+
+  function syncHeroPlayback() {
+    if (!heroVideo) return;
+    const shouldPause = heroUserPaused || reducedMotionActive() || document.hidden;
+    if (shouldPause) {
+      heroVideo.pause();
+    } else {
+      heroVideo.play().catch(() => {});
+    }
+    if (heroToggleBtn) {
+      const paused = heroVideo.paused;
+      heroToggleBtn.textContent = paused ? "Reproduzir" : "Pausar";
+      heroToggleBtn.setAttribute("aria-pressed", paused ? "true" : "false");
+    }
+  }
+
+  if (heroVideo) {
+    heroVideo.addEventListener("timeupdate", () => {
+      if (!heroSceneLabel) return;
+      const t = heroVideo.currentTime || 0;
+      let current = HERO_SCENE_CHAPTERS[0];
+      for (const ch of HERO_SCENE_CHAPTERS) {
+        if (t >= ch.at) current = ch;
+      }
+      if (heroSceneLabel.textContent !== current.label) {
+        heroSceneLabel.textContent = current.label;
+      }
+    });
+
+    if ("IntersectionObserver" in window) {
+      const heroObs = new IntersectionObserver(
+        (entries) => {
+          const visible = entries[0]?.isIntersecting;
+          if (!visible) {
+            heroVideo.pause();
+          } else {
+            syncHeroPlayback();
+          }
+        },
+        { threshold: 0.12 },
+      );
+      heroObs.observe(heroVideo);
+    }
+
+    syncHeroPlayback();
+  }
+
+  heroToggleBtn?.addEventListener("click", () => {
+    heroUserPaused = !heroUserPaused;
+    syncHeroPlayback();
+  });
+
+  document.addEventListener("visibilitychange", syncHeroPlayback);
+  window.addEventListener("openride:prefs", syncHeroPlayback);
+
+  // Hover & focus preview playback for the 6 Bento showcase cards (lazy src hydration)
+  function hydrateAndPlayCard(card) {
+    if (reducedMotionActive()) return;
+    const video = card.querySelector("video.or-reel-video");
+    if (!video) return;
+    if (!video.getAttribute("src") && video.dataset.src) {
+      video.setAttribute("src", video.dataset.src);
+    }
+    card.classList.add("is-playing");
+    video.play().catch(() => {});
+  }
+
+  function pauseCard(card) {
+    const video = card.querySelector("video.or-reel-video");
+    card.classList.remove("is-playing");
+    if (video) video.pause();
+  }
+
+  const reelCards = Array.from(document.querySelectorAll("#vitrineReelGrid .or-reel-card"));
+  reelCards.forEach((card) => {
+    card.addEventListener("mouseenter", () => hydrateAndPlayCard(card));
+    card.addEventListener("mouseleave", () => pauseCard(card));
+    card.addEventListener("focusin", () => hydrateAndPlayCard(card));
+    card.addEventListener("focusout", () => pauseCard(card));
+    card.addEventListener("click", () => {
+      const idx = Number(card.getAttribute("data-reel-index") || 0);
+      openCinemaReel(idx);
+    });
+    card.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        const idx = Number(card.getAttribute("data-reel-index") || 0);
+        openCinemaReel(idx);
+      }
+    });
+  });
+
+  // Gentle auto-preview of the featured first reel when scrolled into view (desktop/mobile)
+  if ("IntersectionObserver" in window && reelCards[0]) {
+    const featObs = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting && !reducedMotionActive()) {
+          hydrateAndPlayCard(reelCards[0]);
+        } else {
+          pauseCard(reelCards[0]);
+        }
+      },
+      { threshold: 0.45 },
+    );
+    featObs.observe(reelCards[0]);
+  }
+
+  function renderChapters() {
+    if (!chaptersBar) return;
+    chaptersBar.innerHTML = SHOWCASE_REELS.map(
+      (reel, idx) => `
+        <button type="button" class="or-cinema-chapter-btn${idx === activeReelIdx ? " is-active" : ""}" role="tab" aria-selected="${idx === activeReelIdx ? "true" : "false"}" data-chapter-idx="${idx}">
+          <img src="${escapeHtml(reel.poster)}" alt="" loading="lazy" />
+          <span>${escapeHtml(reel.shortTitle)}</span>
+        </button>
+      `,
+    ).join("");
+  }
+
+  function selectCinemaReel(idx) {
+    const safeIdx = ((idx % SHOWCASE_REELS.length) + SHOWCASE_REELS.length) % SHOWCASE_REELS.length;
+    activeReelIdx = safeIdx;
+    const reel = SHOWCASE_REELS[safeIdx];
+    if (!reel) return;
+    if (cinemaModalTag) cinemaModalTag.textContent = reel.tag;
+    if (cinemaModalTitle) cinemaModalTitle.textContent = reel.title;
+    if (cinemaModalDesc) cinemaModalDesc.textContent = reel.desc;
+    if (cinemaModalCta) {
+      cinemaModalCta.textContent = reel.ctaLabel;
+      cinemaModalCta.href = reel.ctaHref;
+    }
+    if (cinemaModalFilmLink) {
+      cinemaModalFilmLink.textContent = reel.filmLabel;
+      cinemaModalFilmLink.href = reel.filmUrl;
+    }
+    if (cinemaModalVideo) {
+      cinemaModalVideo.poster = reel.poster;
+      if (cinemaModalVideo.getAttribute("src") !== reel.video) {
+        cinemaModalVideo.setAttribute("src", reel.video);
+      }
+      cinemaModalVideo.currentTime = 0;
+      cinemaModalVideo.play().catch(() => {});
+    }
+    renderChapters();
+  }
+
+  function openCinemaReel(idx) {
+    if (!cinemaDialog) return;
+    selectCinemaReel(idx);
+    if (typeof cinemaDialog.showModal === "function") {
+      if (!cinemaDialog.open) cinemaDialog.showModal();
+    } else {
+      cinemaDialog.setAttribute("open", "");
+    }
+  }
+
+  function closeCinemaDialog() {
+    if (cinemaModalVideo) cinemaModalVideo.pause();
+    if (cinemaDialog && cinemaDialog.open && typeof cinemaDialog.close === "function") {
+      cinemaDialog.close();
+    }
+  }
+
+  chaptersBar?.addEventListener("click", (ev) => {
+    const btn = ev.target instanceof Element ? ev.target.closest("[data-chapter-idx]") : null;
+    if (!btn) return;
+    selectCinemaReel(Number(btn.getAttribute("data-chapter-idx") || 0));
+  });
+
+  document.getElementById("closeCinemaDialogBtn")?.addEventListener("click", closeCinemaDialog);
+  cinemaDialog?.addEventListener("close", () => {
+    if (cinemaModalVideo) cinemaModalVideo.pause();
+  });
+  cinemaDialog?.addEventListener("click", (ev) => {
+    if (ev.target === cinemaDialog) closeCinemaDialog();
+  });
+
+  document.getElementById("heroOpenVitrineBtn")?.addEventListener("click", () => openCinemaReel(0));
+  document.getElementById("openCinemaFirstBtn")?.addEventListener("click", () => openCinemaReel(0));
+  const previewTrigger = document.getElementById("heroPreviewTrigger");
+  previewTrigger?.addEventListener("click", () => openCinemaReel(1));
+  previewTrigger?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      openCinemaReel(1);
+    }
+  });
+})();

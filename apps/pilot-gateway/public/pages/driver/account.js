@@ -591,6 +591,34 @@ export async function revokeAllTrustedDevices() {
   }
 }
 
+export async function acceptLatestTerms() {
+  const msg = document.getElementById("termsUpdateMsg");
+  const btn = document.getElementById("acceptLatestTermsBtn");
+  if (btn) btn.disabled = true;
+  if (msg) msg.textContent = "Registrando aceite...";
+  try {
+    const res = await fetch("/api/me/terms/accept", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accepted: true }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (msg) msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível registrar o aceite.")}</span>`;
+      if (btn) btn.disabled = false;
+      return;
+    }
+    const banner = document.getElementById("termsUpdateBanner");
+    if (banner) banner.classList.add("hidden");
+    if (window.openrideToast) window.openrideToast("Aceite dos Termos atualizado!", "success");
+    await loadDashboard();
+  } catch {
+    if (msg) msg.innerHTML = `<span class="err">Erro de rede ao registrar aceite.</span>`;
+    if (btn) btn.disabled = false;
+  }
+}
+
 export async function saveVehicleInfo() {
   const msg = document.getElementById("vehicleMsg");
   msg.textContent = "Salvando dados do veículo...";

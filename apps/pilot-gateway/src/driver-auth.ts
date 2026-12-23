@@ -38,7 +38,7 @@ export const PASSENGER_SESSION_COOKIE_NAME = "openride_pax_session" as const;
 export const OAUTH_STATE_COOKIE_NAME = "openride_oauth_state" as const;
 export const GOOGLE_SIGNUP_COOKIE_NAME = "openride_google_signup" as const;
 export const GOOGLE_SIGNUP_TTL_SECONDS = 900 as const;
-export const CURRENT_TERMS_VERSION = "2026-12-20-v4" as const;
+export const CURRENT_TERMS_VERSION = "2026-12-23-v5" as const;
 
 export const DriverRegisterInputSchema = z.object({
   email: z.string().email().max(120),
@@ -1426,6 +1426,27 @@ export class DriverAuthService {
       createdAtIso: row.created_at_iso,
       termsVersion: row.terms_version ?? undefined,
       termsAcceptedAtIso: row.terms_accepted_at_iso ?? undefined,
+    };
+  }
+
+  recordDriverTermsAcceptance(
+    driverId: string,
+    termsVersion: string = CURRENT_TERMS_VERSION,
+    acceptedAtIso: string = new Date().toISOString(),
+  ): { ok: boolean; termsVersion: string; termsAcceptedAtIso: string } {
+    const cleanVersion = termsVersion.trim().slice(0, 40) || CURRENT_TERMS_VERSION;
+    const cleanIso = new Date(acceptedAtIso).toISOString();
+    const res = this.db
+      .prepare(
+        `UPDATE driver_accounts
+         SET terms_version = ?, terms_accepted_at_iso = ?
+         WHERE driver_id = ?`,
+      )
+      .run(cleanVersion, cleanIso, driverId);
+    return {
+      ok: Number(res.changes) > 0,
+      termsVersion: cleanVersion,
+      termsAcceptedAtIso: cleanIso,
     };
   }
 

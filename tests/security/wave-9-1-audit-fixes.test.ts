@@ -334,7 +334,7 @@ describe("Onda 9.1 — Correções da Auditoria (LGPD Carteira, CSV Formula Inje
     expect(termosHtml).toContain("Carteira Financeira");
     expect(termosHtml).toContain("IndexedDB");
     expect(termosHtml).toContain("Cofre Remoto");
-    expect(termosHtml).toContain("20 de dezembro de 2026");
+    expect(termosHtml).toContain("23 de dezembro de 2026");
     expect(termosHtml).not.toContain("OPENRIDE_LEGAL_CONTACT_EMAIL");
 
     // 6. /sw.js caches /meu-painel offline and skips /admin/

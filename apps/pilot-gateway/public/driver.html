@@ -10,20 +10,20 @@
       content="Painel privado do motorista OpenRide — gerencie corridas, carteira de lucro real (R$/h), tarifas e verificação CNH + EAR."
     />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <meta name="theme-color" content="#070b14" />
+    <meta name="theme-color" content="#05080f" />
     <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/favicon-32.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/icon-180.png" />
     <link
       rel="icon"
       type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%2310b981'/%3E%3Cstop offset='100%25' stop-color='%2338bdf8'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%23070b14'/%3E%3Cpolygon points='32,8 53,20 53,44 32,56 11,44 11,20' fill='none' stroke='url(%23g)' stroke-width='4' stroke-linejoin='round'/%3E%3Cline x1='32' y1='22' x2='21.5' y2='40' stroke='url(%23g)' stroke-width='3.5' stroke-linecap='round'/%3E%3Cline x1='32' y1='22' x2='42.5' y2='40' stroke='url(%23g)' stroke-width='3.5' stroke-linecap='round'/%3E%3Cline x1='21.5' y1='40' x2='42.5' y2='40' stroke='url(%23g)' stroke-width='3.5' stroke-linecap='round'/%3E%3Ccircle cx='32' cy='22' r='5' fill='%23070b14' stroke='%2310b981' stroke-width='3.2'/%3E%3Ccircle cx='21.5' cy='40' r='5' fill='%23070b14' stroke='%2314b8a6' stroke-width='3.2'/%3E%3Ccircle cx='42.5' cy='40' r='5' fill='%23070b14' stroke='%2338bdf8' stroke-width='3.2'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%2310b981'/%3E%3Cstop offset='100%25' stop-color='%2338bdf8'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%2305080f'/%3E%3Cpolygon points='32,8 53,20 53,44 32,56 11,44 11,20' fill='none' stroke='url(%23g)' stroke-width='4' stroke-linejoin='round'/%3E%3Cline x1='32' y1='22' x2='21.5' y2='40' stroke='url(%23g)' stroke-width='3.5' stroke-linecap='round'/%3E%3Cline x1='32' y1='22' x2='42.5' y2='40' stroke='url(%23g)' stroke-width='3.5' stroke-linecap='round'/%3E%3Cline x1='21.5' y1='40' x2='42.5' y2='40' stroke='url(%23g)' stroke-width='3.5' stroke-linecap='round'/%3E%3Ccircle cx='32' cy='22' r='5' fill='%2305080f' stroke='%2310b981' stroke-width='3.2'/%3E%3Ccircle cx='21.5' cy='40' r='5' fill='%2305080f' stroke='%2314b8a6' stroke-width='3.2'/%3E%3Ccircle cx='42.5' cy='40' r='5' fill='%2305080f' stroke='%2338bdf8' stroke-width='3.2'/%3E%3C/svg%3E"
     />
     <script src="/assets/theme-init.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=optional"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Space+Grotesk:wght@500;600;700&display=optional"
     />
     <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" />
     <link rel="stylesheet" href="/assets/openride-ui.css" />
@@ -215,6 +215,17 @@
             <button type="button" class="secondary small" style="margin:0;width:auto;" data-action="switchCockpitTab" data-arg="carteira">🪙 Abrir Carteira de Lucro Real</button>
           </div>
         </div>
+        <div id="termsUpdateBanner" class="or-direct-banner hidden" style="margin-top:10px;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.08);">
+          <div>
+            📜 <strong>Atualização dos Termos de Uso (<span id="termsUpdateTargetVersion">2026-12-23-v5</span>):</strong>
+            reforçamos que manter <strong>CNH, licenciamento (CRLV-e), manutenção do veículo, pagamentos e seguros (APP e contra terceiros) em dia</strong> é dever contínuo e exclusivo do próprio motorista — o OpenRide não fornece seguro nem fiscaliza a manutenção após o cadastro.
+          </div>
+          <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <a href="/termos" target="_blank" rel="noopener" class="button-link secondary small">Ler Termos Atualizados ↗</a>
+            <button type="button" id="acceptLatestTermsBtn" class="green small" style="margin:0;width:auto;" data-action="acceptLatestTerms">✓ Li e aceito os novos Termos</button>
+            <span id="termsUpdateMsg" class="muted" style="font-size:0.82rem;"></span>
+          </div>
+        </div>
         <details id="publicSlugEditorBox" style="margin-top:8px;">
           <summary style="cursor:pointer;font-size:0.82rem;font-weight:700;color:var(--accent);">✏️ Personalizar meu link público (ex.: /book/seu-nome)</summary>
           <div style="margin-top:10px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--bg-subtle);">
@@ -236,16 +247,20 @@
       <!-- Sticky 4-Tab Cockpit Bar (Mobile-First Single-Row Ergonomics) -->
       <nav class="or-cockpit-tabs hidden" id="cockpitTabs" role="tablist" aria-label="Abas do Painel do Motorista">
         <button type="button" class="or-tab-btn active" data-tab="operacao" role="tab" aria-selected="true" data-action="switchCockpitTab" data-arg="operacao">
-          <span class="or-tab-icon" aria-hidden="true">🚗</span><span>Operação</span> <span class="or-tab-badge hidden" id="tabBadgeOperacao">0</span>
+          <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.5 2.8C1.4 11.3 1 12.1 1 13v3c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/></svg>
+          <span>Operação</span> <span class="or-tab-badge hidden" id="tabBadgeOperacao">0</span>
         </button>
         <button type="button" class="or-tab-btn" data-tab="carteira" role="tab" aria-selected="false" data-action="switchCockpitTab" data-arg="carteira">
-          <span class="or-tab-icon" aria-hidden="true">🪙</span><span>Carteira</span>
+          <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></svg>
+          <span>Carteira</span>
         </button>
         <button type="button" class="or-tab-btn" data-tab="rede" role="tab" aria-selected="false" data-action="switchCockpitTab" data-arg="rede">
-          <span class="or-tab-icon" aria-hidden="true">🔔</span><span>Alertas</span>
+          <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+          <span>Alertas</span>
         </button>
         <button type="button" class="or-tab-btn" data-tab="conta" role="tab" aria-selected="false" data-action="switchCockpitTab" data-arg="conta">
-          <span class="or-tab-icon" aria-hidden="true">⚙️</span><span>Conta</span>
+          <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>Configurações</span>
         </button>
       </nav>
 
@@ -900,10 +915,81 @@
       </div>
 
       <!-- =================================================================== -->
-      <!-- TAB 4: CONTA & TARIFAS                                              -->
+      <!-- TAB 4: CONFIGURAÇÕES DO APLICATIVO (ELITE TWO-COLUMN SETTINGS APP)  -->
       <!-- =================================================================== -->
       <div class="or-tab-panel hidden" id="tab-conta" role="tabpanel">
-        <section class="card card--trust hidden" id="agentIdentityCard">
+        <div class="or-settings-shell" id="driverSettingsShell" data-active-group="all">
+          <aside class="or-settings-sidebar" aria-label="Seções de Configurações">
+            <div class="or-settings-search-wrap">
+              <svg class="or-ico or-settings-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input id="settingsSearchInput" class="or-settings-search" type="search" placeholder="Filtrar configurações..." autocomplete="off" aria-label="Filtrar configurações" />
+            </div>
+
+            <nav class="or-settings-nav" id="settingsCategoryNav" aria-label="Categorias de configurações">
+              <button type="button" class="or-settings-nav-btn is-active" data-settings-target="all">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                  Visão Geral (Todas)
+                </span>
+              </button>
+              <button type="button" class="or-settings-nav-btn" data-settings-target="identidade">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="8" cy="12" r="2"/><path d="M14 10h4M14 14h4"/></svg>
+                  Identidade &amp; Papéis
+                </span>
+                <span class="or-settings-status-dot is-ok" id="setDotIdentity" title="Passaporte ativo"></span>
+              </button>
+              <button type="button" class="or-settings-nav-btn" data-settings-target="tarifas">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="2" x2="12" y2="22"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+                  Tarifas &amp; Regras
+                </span>
+                <span class="or-settings-status-dot is-ok" id="setDotPolicy" title="Tarifas configuradas"></span>
+              </button>
+              <button type="button" class="or-settings-nav-btn" data-settings-target="pagamentos">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+                  Pix &amp; Pagamentos
+                </span>
+                <span class="or-settings-status-dot" id="setDotPix" title="Status do Pix"></span>
+              </button>
+              <button type="button" class="or-settings-nav-btn" data-settings-target="veiculo">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.5 2.8C1.4 11.3 1 12.1 1 13v3c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/></svg>
+                  Veículo &amp; Diferenciais
+                </span>
+                <span class="or-settings-status-dot" id="setDotVehicle" title="Status do veículo"></span>
+              </button>
+              <button type="button" class="or-settings-nav-btn" data-settings-target="perfil">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M20 21a8 8 0 1 0-16 0"/></svg>
+                  Foto &amp; Visibilidade
+                </span>
+              </button>
+              <button type="button" class="or-settings-nav-btn" data-settings-target="seguranca">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  Segurança, 2FA &amp; Senha
+                </span>
+                <span class="or-settings-status-dot" id="setDotSecurity" title="Status 2FA"></span>
+              </button>
+              <button type="button" class="or-settings-nav-btn" data-settings-target="aparencia">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+                  Aparência &amp; Conforto
+                </span>
+              </button>
+              <button type="button" class="or-settings-nav-btn" data-settings-target="privacidade">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                  Privacidade &amp; LGPD
+                </span>
+              </button>
+            </nav>
+          </aside>
+
+          <div class="or-settings-content" id="settingsContentColumn">
+        <section class="card card--trust hidden or-settings-pane is-group-visible" id="agentIdentityCard" data-settings-group="identidade">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
             <h2 style="margin:0;">🪪 Meu Passaporte Público A2A &amp; Papéis de Serviço (jobTitle)</h2>
             <span class="pill" id="meAgentAttestationsPill">Ed25519 · RFC-0002</span>
@@ -975,7 +1061,7 @@
           <div id="agentProfileMsg" class="muted" style="margin-top:8px;"></div>
         </section>
 
-        <section class="card hidden" id="policyCard">
+        <section class="card hidden or-settings-pane is-group-visible" id="policyCard" data-settings-group="tarifas">
           <h2>⚖️ Suas Tarifas, Pagamento &amp; Cancelamento</h2>
           <div class="grid-2">
             <div>
@@ -1021,7 +1107,7 @@
           <div id="policyMsg" class="muted" style="margin-top:8px;"></div>
         </section>
 
-        <section class="card hidden" id="pixCard">
+        <section class="card hidden or-settings-pane is-group-visible" id="pixCard" data-settings-group="pagamentos">
           <h2>💳 Formas de Pagamento Direto (0% Taxa Plataforma)</h2>
           <div id="pixStatus" class="muted" style="margin-bottom:8px;">Status: verificando...</div>
           <div class="notice-box" style="margin-bottom:10px;font-size:0.83rem;">
@@ -1116,7 +1202,7 @@
           </details>
         </section>
 
-        <section class="card hidden" id="avatarPrivacyCard">
+        <section class="card hidden or-settings-pane is-group-visible" id="avatarPrivacyCard" data-settings-group="perfil">
           <h2>🖼️ Foto de Perfil &amp; Perfil Público Discreto</h2>
           <p class="muted" style="margin-top:0;font-size:0.84rem;">
             Sua foto passa por remoção automática de metadados EXIF/GPS (LGPD). Por padrão, seu perfil público permanece discreto (sem placa, modelo ou foto aberta) — sua foto e veículo aparecem ao passageiro assim que você aceita a corrida.
@@ -1142,7 +1228,7 @@
           <div id="avatarPrivacyMsg" class="muted" style="margin-top:6px;font-size:0.82rem;"></div>
         </section>
 
-        <section class="card hidden" id="vehicleCard">
+        <section class="card hidden or-settings-pane is-group-visible" id="vehicleCard" data-settings-group="veiculo">
           <h2>🚘 Identificação &amp; Diferenciais do Veículo (Privada · Exibida Só Após Aceite)</h2>
           <p class="muted" style="margin-top:0;font-size:0.84rem;">
             A placa fica protegida no servidor e <strong>nunca</strong> aparece na página pública — só é revelada ao passageiro depois que você aceita a corrida (antes do pagamento no embarque). Informe modelo e diferenciais para receber alertas quando clientes pedirem seu tipo de carro!
@@ -1176,7 +1262,7 @@
           <div id="vehicleMsg" class="muted" style="margin-top:8px;"></div>
         </section>
 
-        <section class="card hidden" id="twoFactorCard">
+        <section class="card hidden or-settings-pane is-group-visible" id="twoFactorCard" data-settings-group="seguranca">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
             <h2 style="margin:0;">🛡️ Autenticação em Dois Fatores (2FA Opcional)</h2>
             <span class="pill demo" id="twofaStatusPill">Desativado</span>
@@ -1236,7 +1322,7 @@
           </div>
         </section>
 
-        <section class="card hidden" id="passwordCard">
+        <section class="card hidden or-settings-pane is-group-visible" id="passwordCard" data-settings-group="seguranca">
           <h2>🔑 Alterar Senha de Acesso</h2>
           <div class="grid-3">
             <div>
@@ -1256,7 +1342,72 @@
           <div id="passwordMsg" class="muted" style="margin-top:8px;"></div>
         </section>
 
-        <section class="card hidden" id="privacyRightsCard">
+        <section class="card or-settings-pane is-group-visible" id="appearanceSettingsCard" data-settings-group="aparencia">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
+            <h2 style="margin:0;">Aparência, Densidade &amp; Conforto Visual</h2>
+            <button type="button" class="secondary small" style="margin:0;width:auto;" data-open-command-palette="true">Abrir Atalhos (Ctrl+K)</button>
+          </div>
+          <p class="muted" style="margin:0 0 14px;font-size:0.85rem;">
+            Personalize o OpenRide neste dispositivo. Todas as preferências são salvas localmente e aplicadas instantaneamente em todas as telas.
+          </p>
+
+          <div>
+            <strong style="font-size:0.84rem;">Tema de Cores</strong>
+            <div class="or-pref-cards" role="group" aria-label="Tema visual do aplicativo">
+              <button type="button" class="or-pref-card" data-pref-theme="dark">
+                <div class="or-pref-swatch or-pref-swatch--dark"></div>
+                <div>
+                  <strong>Obsidiana Noturno</strong>
+                  <span>Conforto visual para dirigir à noite</span>
+                </div>
+              </button>
+              <button type="button" class="or-pref-card" data-pref-theme="light">
+                <div class="or-pref-swatch or-pref-swatch--light"></div>
+                <div>
+                  <strong>Claro Solar</strong>
+                  <span>Alta nitidez sob luz direta do sol</span>
+                </div>
+              </button>
+              <button type="button" class="or-pref-card" data-pref-theme="system">
+                <div class="or-pref-swatch or-pref-swatch--system"></div>
+                <div>
+                  <strong>Automático do Sistema</strong>
+                  <span>Alterna dia e noite com o celular</span>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <div style="margin-top:16px;">
+            <strong style="font-size:0.84rem;">Densidade do Painel</strong>
+            <div class="or-pref-seg-row" role="group" aria-label="Densidade da interface">
+              <button type="button" class="or-pref-seg-btn" data-pref-density="comfortable">
+                Confortável (Padrão)
+                <span>Alvos de toque maiores para uso no suporte veicular</span>
+              </button>
+              <button type="button" class="or-pref-seg-btn" data-pref-density="compact">
+                Compacto (Alta Densidade)
+                <span>Mais dados por tela para planejamento no desktop</span>
+              </button>
+            </div>
+          </div>
+
+          <div style="margin-top:16px;">
+            <strong style="font-size:0.84rem;">Movimento &amp; Vídeos de Fundo</strong>
+            <div class="or-pref-seg-row" role="group" aria-label="Preferência de movimento">
+              <button type="button" class="or-pref-seg-btn" data-pref-motion="auto">
+                Automático
+                <span>Respeita a preferência do sistema e reproduz vitrine</span>
+              </button>
+              <button type="button" class="or-pref-seg-btn" data-pref-motion="reduced">
+                Movimento Reduzido
+                <span>Pausa vídeos automáticos e economiza bateria e dados</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card hidden or-settings-pane is-group-visible" id="privacyRightsCard" data-settings-group="privacidade">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
             <h2 style="margin:0;">🔐 Privacidade &amp; Direitos LGPD (Art. 18)</h2>
             <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:0.82rem;">
@@ -1285,6 +1436,8 @@
           </details>
           <div id="privacyRightsMsg" class="muted" style="margin-top:8px;"></div>
         </section>
+          </div>
+        </div>
       </div>
     </main>
 

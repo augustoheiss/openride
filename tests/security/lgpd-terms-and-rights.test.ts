@@ -96,7 +96,24 @@ describe("Onda 8.2 — Termos de Uso, Política LGPD (/termos & /privacidade) & 
       expect(html).toContain("id=\"privacidade\"");
       expect(html).toContain("id=\"mapa-dados\"");
       expect(html).toContain("id=\"direitos-lgpd\"");
+      // Wave 31 (v5): consistent version/date & driver ongoing duties (CNH, CRLV, insurance, vehicle, payments)
+      expect(html).toContain("2026-12-23-v5");
+      expect(html).toContain("23 de dezembro de 2026");
+      expect(html).not.toContain("2026-12-19-v3");
+      expect(html).toContain("RCF-V");
+      expect(html).toContain("Seguro APP");
+      expect(html).toContain("NÃO se responsabiliza pela manutenção contínua das licenças");
+      expect(html).toContain("Art. 934 do Código Civil");
     }
+
+    // Cadastro exposes visible insurance & ongoing compliance declaration outside optional details
+    const cadHtml = await (await fetch(`${gw.url}/cadastro`)).text();
+    const detailsIdx = cadHtml.indexOf('id="optionalSetupDetails"');
+    const appInsIdx = cadHtml.indexOf('id="hasAppInsurance"');
+    expect(detailsIdx).toBeGreaterThan(0);
+    expect(appInsIdx).toBeGreaterThan(0);
+    expect(appInsIdx).toBeLessThan(detailsIdx);
+    expect(cadHtml).toContain("seguro contra terceiros");
 
     const cfgRes = await fetch(`${gw.url}/api/public/config`);
     expect(cfgRes.status).toBe(200);
@@ -330,5 +347,101 @@ describe("Onda 8.2 — Termos de Uso, Política LGPD (/termos & /privacidade) & 
           v.bookableDriverId === driverId,
       ),
     ).toBe(false);
+  });
+
+  it("flags legacy terms accounts for v5 re-acceptance on /api/me/dashboard and persists POST /api/me/terms/accept", async () => {
+    const dataDir = createTempDir();
+    const gw = await startPilotGateway({
+      mode: "real",
+      requireKyc: false,
+      port: 0,
+      dataDir,
+      supportPix: null,
+      networkSecret: `terms-v5-net-${"a".repeat(24)}`,
+      pixWebhookSecret: `terms-v5-pix-${"b".repeat(24)}`,
+      reviewerPassword: "StrongReviewerV5!2026",
+      kycVaultKey: `terms-v5-kyc-${"c".repeat(24)}`,
+    });
+    gateways.push(gw);
+
+    // Unauthenticated re-acceptance must fail 401
+    expect(
+      (
+        await fetch(`${gw.url}/api/me/terms/accept`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ accepted: true }),
+        })
+      ).status,
+    ).toBe(401);
+
+    // Register a driver that accepted an older terms version (v4)
+    const reg = await fetch(`${gw.url}/api/auth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: "legacy-v4-driver@example.com",
+        password: "PasswordSegura123!",
+        displayName: "Driver Legacy V4",
+        city: "Curitiba",
+        state: "PR",
+        vehicleClass: "sedan",
+        baseLocation: { lat: -25.4284, lng: -49.2733 },
+        termsAccepted: true,
+        termsVersion: "2026-12-20-v4",
+      }),
+    });
+    expect(reg.status).toBe(201);
+    const cookie = extractCookie(reg.headers.get("set-cookie"));
+
+    // Dashboard flags needsTermsReacceptance === true
+    const dashBefore = (await (
+      await fetch(`${gw.url}/api/me/dashboard`, { headers: { Cookie: cookie } })
+    ).json()) as {
+      termsVersion?: string;
+      currentTermsVersion: string;
+      needsTermsReacceptance: boolean;
+    };
+    expect(dashBefore.termsVersion).toBe("2026-12-20-v4");
+    expect(dashBefore.currentTermsVersion).toBe(CURRENT_TERMS_VERSION);
+    expect(dashBefore.needsTermsReacceptance).toBe(true);
+
+    // Reject missing/false explicit acceptance (400)
+    const badAccept = await fetch(`${gw.url}/api/me/terms/accept`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({ accepted: false }),
+    });
+    expect(badAccept.status).toBe(400);
+
+    // Accept v5 -> updates DB to CURRENT_TERMS_VERSION & clears flag
+    const okAccept = await fetch(`${gw.url}/api/me/terms/accept`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({ accepted: true }),
+    });
+    expect(okAccept.status).toBe(200);
+    const okJson = (await okAccept.json()) as {
+      ok: boolean;
+      termsVersion: string;
+      termsAcceptedAtIso: string;
+      needsTermsReacceptance: boolean;
+    };
+    expect(okJson.ok).toBe(true);
+    expect(okJson.termsVersion).toBe(CURRENT_TERMS_VERSION);
+    expect(okJson.termsAcceptedAtIso).toBeTruthy();
+    expect(okJson.needsTermsReacceptance).toBe(false);
+
+    const dashAfter = (await (
+      await fetch(`${gw.url}/api/me/dashboard`, { headers: { Cookie: cookie } })
+    ).json()) as { termsVersion?: string; needsTermsReacceptance: boolean };
+    expect(dashAfter.termsVersion).toBe(CURRENT_TERMS_VERSION);
+    expect(dashAfter.needsTermsReacceptance).toBe(false);
+
+    const expAfter = (await (
+      await fetch(`${gw.url}/api/me/privacy/export`, { headers: { Cookie: cookie } })
+    ).json()) as { account: { termsVersion: string; termsAcceptedAtIso: string } };
+    expect(expAfter.account.termsVersion).toBe(CURRENT_TERMS_VERSION);
+    expect(expAfter.account.termsAcceptedAtIso).toBe(okJson.termsAcceptedAtIso);
   });
 });
