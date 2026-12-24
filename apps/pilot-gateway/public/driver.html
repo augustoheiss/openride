@@ -346,10 +346,62 @@
       </section>
 
       <!-- =================================================================== -->
-      <!-- TAB 1: OPERAÇÃO (KYC Gate + GPS + Mural + Agenda Ativa)             -->
+      <!-- TAB 1: OPERAÇÃO (ELITE TWO-COLUMN COCKPIT SHELL)                    -->
       <!-- =================================================================== -->
       <div class="or-tab-panel hidden" id="tab-operacao" role="tabpanel">
-        <section class="card card--elevated hidden" id="kycCard">
+        <div class="or-settings-shell" id="driverOperacaoShell" data-shell-tab="operacao" data-active-group="all">
+          <aside class="or-settings-sidebar" aria-label="Seções de Operação">
+            <div class="or-settings-search-wrap">
+              <svg class="or-ico or-settings-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input id="operacaoSearchInput" class="or-settings-search" type="search" placeholder="Filtrar operação..." autocomplete="off" aria-label="Filtrar seções de operação" />
+            </div>
+
+            <nav class="or-settings-nav" id="operacaoCategoryNav" aria-label="Categorias de operação">
+              <button type="button" class="or-settings-nav-btn is-active" data-settings-target="all">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                  Visão Geral (Tudo)
+                </span>
+              </button>
+              <button type="button" class="or-settings-nav-btn" data-settings-target="verificacao">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+                  Verificação CNH &amp; CRLV
+                </span>
+                <span class="or-settings-status-dot" id="opsDotKyc" title="Status da verificação"></span>
+              </button>
+              <button type="button" class="or-settings-nav-btn" data-settings-target="gps">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+                  GPS &amp; Turno Ao Vivo
+                </span>
+                <span class="or-settings-status-dot" id="opsDotGps" title="Status do GPS"></span>
+              </button>
+              <button type="button" class="or-settings-nav-btn" data-settings-target="mural">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h6"/></svg>
+                  Mural &amp; Propostas
+                </span>
+                <span class="or-settings-status-dot" id="opsDotMural" title="Pedidos no mural"></span>
+              </button>
+              <button type="button" class="or-settings-nav-btn" data-settings-target="agenda">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+                  Agenda &amp; Corridas
+                </span>
+                <span class="or-settings-status-dot" id="opsDotAgenda" title="Status da agenda"></span>
+              </button>
+              <button type="button" class="or-settings-nav-btn" data-settings-target="caronas">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                  Rotas de Carona
+                </span>
+              </button>
+            </nav>
+          </aside>
+
+          <div class="or-settings-content" id="operacaoContentColumn">
+        <section class="card card--elevated hidden or-settings-pane is-group-visible" id="kycCard" data-settings-group="verificacao">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
             <h2 style="margin:0;">🛡️ Verificação Obrigatória de Motorista (CNH + EAR e CRLV-e)</h2>
             <span class="pill" id="kycStatusPill">Verificando...</span>
@@ -415,7 +467,7 @@
           </div>
         </section>
 
-        <section class="card hidden" id="liveGpsCard">
+        <section class="card hidden or-settings-pane is-group-visible" id="liveGpsCard" data-settings-group="gps">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
             <h2 style="margin:0;">📍 GPS Ao Vivo &amp; Turno Automático (R$/h)</h2>
             <span class="pill demo" id="driverGpsStatusPill">Offline</span>
@@ -440,7 +492,7 @@
           <div id="driverGpsMap"></div>
         </section>
 
-        <section class="card hidden" id="carpoolRoutesCard">
+        <section class="card hidden or-settings-pane is-group-visible" id="carpoolRoutesCard" data-settings-group="caronas">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
             <h2 style="margin:0;">🛣️ Minhas Rotas de Carona Solidária (Rateio Sem Lucro)</h2>
             <a href="/book?service=mobility.carpool.cost_share" target="_blank" rel="noopener" class="btn secondary small" style="width:auto;margin:0;">Ver Busca Pública ↗</a>
@@ -507,7 +559,7 @@
           <div id="myCarpoolRoutesList" class="muted">Carregando rotas...</div>
         </section>
 
-        <section class="card hidden" id="openRequestsCard">
+        <section class="card hidden or-settings-pane is-group-visible" id="openRequestsCard" data-settings-group="mural">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
             <h2 style="margin:0;">📋 Mural de Pedidos Abertos &amp; ⭐ Propostas Diretas</h2>
             <button type="button" class="secondary small" data-action="loadOpenRequests">Atualizar Mural</button>
@@ -519,7 +571,7 @@
           <div id="openRequestsMsg" class="muted" style="margin-top:8px;"></div>
         </section>
 
-        <section class="card hidden" id="scheduleCard">
+        <section class="card hidden or-settings-pane is-group-visible" id="scheduleCard" data-settings-group="agenda">
           <h2>🗓️ Agenda Ativa &amp; Controle de Corridas</h2>
           <div id="slotsList" class="muted"></div>
           <div id="bookingActionMsg" class="muted" style="margin-top:8px;"></div>
@@ -543,13 +595,58 @@
             <div id="blockMsg" class="muted" style="margin-top:8px;"></div>
           </details>
         </section>
+          </div>
+        </div>
       </div>
 
       <!-- =================================================================== -->
-      <!-- TAB 2: CARTEIRA FINANCEIRA & LUCRO REAL (R$/h)                    -->
+      <!-- TAB 2: CARTEIRA FINANCEIRA & LUCRO REAL (ELITE TWO-COLUMN SHELL)    -->
       <!-- =================================================================== -->
       <div class="or-tab-panel hidden" id="tab-carteira" role="tabpanel">
-        <section class="card card--trust" id="walletOverviewCard">
+        <div class="or-settings-shell" id="driverCarteiraShell" data-shell-tab="carteira" data-active-group="all">
+          <aside class="or-settings-sidebar" aria-label="Seções da Carteira">
+            <div class="or-settings-search-wrap">
+              <svg class="or-ico or-settings-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input id="carteiraSearchInput" class="or-settings-search" type="search" placeholder="Filtrar carteira..." autocomplete="off" aria-label="Filtrar seções da carteira" />
+            </div>
+
+            <nav class="or-settings-nav" id="carteiraCategoryNav" aria-label="Categorias da carteira">
+              <button type="button" class="or-settings-nav-btn is-active" data-settings-target="all">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                  Visão Geral (Tudo)
+                </span>
+              </button>
+              <button type="button" class="or-settings-nav-btn" data-settings-target="resumo">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></svg>
+                  Resumo &amp; Lucro R$/h
+                </span>
+                <span class="or-settings-status-dot is-ok" id="walDotStorage" title="Carteira pronta"></span>
+              </button>
+              <button type="button" class="or-settings-nav-btn" data-settings-target="cpk">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+                  Custo por Km &amp; Metas
+                </span>
+              </button>
+              <button type="button" class="or-settings-nav-btn" data-settings-target="lancar">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+                  Lançar Custo / Receita
+                </span>
+              </button>
+              <button type="button" class="or-settings-nav-btn" data-settings-target="historico">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+                  Histórico, CSV &amp; API
+                </span>
+              </button>
+            </nav>
+          </aside>
+
+          <div class="or-settings-content" id="carteiraContentColumn">
+        <section class="card card--trust or-settings-pane is-group-visible" id="walletOverviewCard" data-settings-group="resumo">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
             <div>
               <span class="pill">Carteira Financeira · Cálculo Exato em Centavos</span>
@@ -639,7 +736,7 @@
         </section>
 
         <!-- Dynamic CPK & Tariff Sync -->
-        <section class="card" id="walletCpkCard">
+        <section class="card or-settings-pane is-group-visible" id="walletCpkCard" data-settings-group="cpk">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
             <h2 style="margin:0;">⛽ Custo Real por Km vs Sua Tabela de Tarifas</h2>
             <button type="button" id="applyCpkPolicyBtn" class="green small" data-action="applyCpkToPolicyGuard">Aplicar Custo Real nas Tarifas</button>
@@ -690,7 +787,7 @@
         </section>
 
         <!-- Quick Entry: Expenses, Prorated Annual Costs, External Rides, Deposits & Shifts -->
-        <section class="card" id="walletQuickAddCard">
+        <section class="card or-settings-pane is-group-visible" id="walletQuickAddCard" data-settings-group="lancar">
           <h2>➕ Lançar Custo, Rateio Anual, Receita Externa ou Turno</h2>
           <div class="grid-2">
             <div>
@@ -761,7 +858,7 @@
         </section>
 
         <!-- Historical Comparisons (By Year / Month / Weekday / Recent Entries) -->
-        <section class="card" id="walletTablesCard">
+        <section class="card or-settings-pane is-group-visible" id="walletTablesCard" data-settings-group="historico">
           <h2>📊 Histórico Consolidado, Comparativo por Ano &amp; Melhores Horários</h2>
           <div id="walletSeriesWrap" style="margin-bottom:14px;"></div>
 
@@ -813,13 +910,54 @@
             <div id="finKeysList" class="muted" style="margin-top:8px;"></div>
           </details>
         </section>
+          </div>
+        </div>
       </div>
 
       <!-- =================================================================== -->
-      <!-- TAB 3: REDE & ALERTAS (E-mail/WhatsApp + Handoff Peers + SSE)       -->
+      <!-- TAB 3: REDE & ALERTAS (ELITE TWO-COLUMN SHELL)                      -->
       <!-- =================================================================== -->
       <div class="or-tab-panel hidden" id="tab-rede" role="tabpanel">
-        <section class="card hidden" id="whatsappAlertsCard">
+        <div class="or-settings-shell" id="driverRedeShell" data-shell-tab="rede" data-active-group="all">
+          <aside class="or-settings-sidebar" aria-label="Seções de Alertas e Rede">
+            <div class="or-settings-search-wrap">
+              <svg class="or-ico or-settings-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input id="redeSearchInput" class="or-settings-search" type="search" placeholder="Filtrar alertas e rede..." autocomplete="off" aria-label="Filtrar seções de alertas e rede" />
+            </div>
+
+            <nav class="or-settings-nav" id="redeCategoryNav" aria-label="Categorias de alertas e rede">
+              <button type="button" class="or-settings-nav-btn is-active" data-settings-target="all">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                  Visão Geral (Tudo)
+                </span>
+              </button>
+              <button type="button" class="or-settings-nav-btn" data-settings-target="canais">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+                  E-mail &amp; WhatsApp
+                </span>
+                <span class="or-settings-status-dot" id="netDotChannels" title="Status dos alertas"></span>
+              </button>
+              <button type="button" class="or-settings-nav-btn" data-settings-target="parceiros">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                  Parceiros de Confiança
+                </span>
+                <span class="or-settings-status-dot" id="netDotPeers" title="Parceiros conectados"></span>
+              </button>
+              <button type="button" class="or-settings-nav-btn" data-settings-target="eventos">
+                <span class="or-settings-nav-left">
+                  <svg class="or-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>
+                  Eventos Ao Vivo
+                </span>
+                <span class="or-settings-status-dot is-ok" id="netDotLive" title="Monitoramento SSE ativo"></span>
+              </button>
+            </nav>
+          </aside>
+
+          <div class="or-settings-content" id="redeContentColumn">
+        <section class="card hidden or-settings-pane is-group-visible" id="whatsappAlertsCard" data-settings-group="canais">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
             <h2 style="margin:0;">🔔 Alertas Automáticos (E-mail &amp; WhatsApp)</h2>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -880,7 +1018,7 @@
           <div id="waAlertMsg" class="muted" style="margin-top:8px;"></div>
         </section>
 
-        <section class="card hidden" id="peersCard">
+        <section class="card hidden or-settings-pane is-group-visible" id="peersCard" data-settings-group="parceiros">
           <h2>🤝 Motoristas Parceiros de Confiança</h2>
           <p class="muted" style="margin-top:0;">
             Quando sua agenda estiver ocupada, o sistema pode repassar automaticamente o pedido do seu cliente para os motoristas parceiros abaixo.
@@ -905,20 +1043,22 @@
           <div id="peerMsg" class="muted" style="margin-top:8px;"></div>
         </section>
 
-        <section class="card hidden" id="alertsCard">
+        <section class="card hidden or-settings-pane is-group-visible" id="alertsCard" data-settings-group="eventos">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
             <h2 style="margin:0;">📡 Central de Eventos Ao Vivo</h2>
             <button type="button" class="small" style="width:auto;margin:0;" data-action="enableBrowserNotifications">Ativar Notificações no Navegador</button>
           </div>
           <div id="liveAlertsList" class="muted" style="margin-top:10px;max-height:220px;overflow:auto;">Aguardando eventos...</div>
         </section>
+          </div>
+        </div>
       </div>
 
       <!-- =================================================================== -->
       <!-- TAB 4: CONFIGURAÇÕES DO APLICATIVO (ELITE TWO-COLUMN SETTINGS APP)  -->
       <!-- =================================================================== -->
       <div class="or-tab-panel hidden" id="tab-conta" role="tabpanel">
-        <div class="or-settings-shell" id="driverSettingsShell" data-active-group="all">
+        <div class="or-settings-shell" id="driverSettingsShell" data-shell-tab="conta" data-active-group="all">
           <aside class="or-settings-sidebar" aria-label="Seções de Configurações">
             <div class="or-settings-search-wrap">
               <svg class="or-ico or-settings-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
