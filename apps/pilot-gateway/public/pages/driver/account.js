@@ -11,6 +11,12 @@ export async function loadPeers() {
   const data = await res.json();
 
   const peersEl = document.getElementById("peersList");
+  const peersDot = document.getElementById("netDotPeers");
+  if (peersDot) {
+    const hasPeers = Boolean(data.trustedPeers && data.trustedPeers.length > 0);
+    peersDot.classList.toggle("is-ok", hasPeers);
+    peersDot.classList.remove("is-warn");
+  }
   if (!data.trustedPeers || data.trustedPeers.length === 0) {
     peersEl.textContent = "Nenhum colega de handoff cadastrado ainda.";
   } else {

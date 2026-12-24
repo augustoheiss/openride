@@ -6,75 +6,171 @@ import { renderKycCard, uploadKycDocument } from "./kyc.js";
 import { acceptOpenRequest, advanceOnRoute, blockWindow, cancelDriverBooking, closeDriverChat, closeDriverSafetyModal, completeBooking, confirmPaymentReceived, declineDirectRequest, initRidesChatListeners, loadOpenRequests, openDriverChat, openDriverSafetyModal, retryRefund, sendRealGps, submitDriverPassengerRecommendation, triggerDriverSos, unblockWindow, updateRideStatus } from "./rides-chat.js";
 import { copyAgentCardUrl, copyAgentDid, initAgentIdentityListeners, publishCarpoolRoute, renderAgentIdentitySection, saveAgentIdentityProfile } from "./agent-identity.js";
 
-export function selectSettingsGroup(groupName) {
-  const shell = document.getElementById("driverSettingsShell");
+const COCKPIT_SHELL_BY_TAB = {
+  operacao: "driverOperacaoShell",
+  carteira: "driverCarteiraShell",
+  rede: "driverRedeShell",
+  conta: "driverSettingsShell",
+};
+
+function selectShellGroup(shell, groupName) {
   if (!shell) return;
-  const valid = ["all", "identidade", "tarifas", "pagamentos", "veiculo", "perfil", "seguranca", "aparencia", "privacidade"];
-  const target = valid.includes(groupName) ? groupName : "all";
+  const btns = Array.from(shell.querySelectorAll(".or-settings-nav-btn[data-settings-target]"));
+  const validTargets = btns
+    .filter((b) => !b.classList.contains("hidden"))
+    .map((b) => b.getAttribute("data-settings-target") || "");
+  const target = validTargets.includes(groupName) ? groupName : "all";
   shell.setAttribute("data-active-group", target);
 
-  document.querySelectorAll("#settingsCategoryNav .or-settings-nav-btn").forEach((btn) => {
+  btns.forEach((btn) => {
     const active = btn.getAttribute("data-settings-target") === target;
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-current", active ? "true" : "false");
   });
 
-  const searchInput = document.getElementById("settingsSearchInput");
+  const searchInput = shell.querySelector(".or-settings-search");
   if (searchInput && searchInput.value) searchInput.value = "";
 
   shell.querySelectorAll(".or-settings-pane").forEach((pane) => {
     const g = pane.getAttribute("data-settings-group");
     pane.classList.toggle("is-group-visible", target === "all" || g === target);
   });
+
+  if (shell.id === "driverOperacaoShell" && (target === "all" || target === "gps") && state.driverGpsMap) {
+    setTimeout(() => state.driverGpsMap && state.driverGpsMap.invalidateSize(), 60);
+  }
+}
+
+export function selectSettingsGroup(groupName, tabName = "conta") {
+  const shellId = COCKPIT_SHELL_BY_TAB[tabName] || "driverSettingsShell";
+  const shell = document.getElementById(shellId);
+  if (shell) selectShellGroup(shell, groupName);
+}
+
+function syncShellNavVisibility(shell) {
+  if (!shell) return;
+  const panes = Array.from(shell.querySelectorAll(".or-settings-pane"));
+  const navBtns = Array.from(shell.querySelectorAll(".or-settings-nav-btn[data-settings-target]"));
+  const activeGroup = shell.getAttribute("data-active-group") || "all";
+
+  navBtns.forEach((btn) => {
+    const target = btn.getAttribute("data-settings-target") || "";
+    if (target === "all") return;
+    const matching = panes.filter((p) => p.getAttribute("data-settings-group") === target);
+    const hasVisiblePane = matching.some((p) => !p.classList.contains("hidden"));
+    btn.classList.toggle("hidden", !hasVisiblePane);
+  });
+
+  if (activeGroup !== "all" && activeGroup !== "search") {
+    const activeBtn = navBtns.find((b) => b.getAttribute("data-settings-target") === activeGroup);
+    if (activeBtn && activeBtn.classList.contains("hidden")) {
+      selectShellGroup(shell, "all");
+    }
+  }
+}
+
+function syncAllCockpitShellsVisibility() {
+  Object.values(COCKPIT_SHELL_BY_TAB).forEach((id) => {
+    const shell = document.getElementById(id);
+    if (shell) syncShellNavVisibility(shell);
+  });
+}
+
+function setStatusDot(id, mode) {
+  const dot = document.getElementById(id);
+  if (!dot) return;
+  dot.classList.toggle("is-ok", mode === "ok");
+  dot.classList.toggle("is-warn", mode === "warn");
 }
 
 function updateSettingsStatusDots(data) {
-  const pixDot = document.getElementById("setDotPix");
-  if (pixDot) {
-    pixDot.classList.toggle("is-ok", Boolean(data?.hasPixKeyConfigured));
-    pixDot.classList.toggle("is-warn", !data?.hasPixKeyConfigured);
-  }
-  const vehDot = document.getElementById("setDotVehicle");
-  if (vehDot) {
-    const hasVeh = Boolean(data?.vehicle?.model && data?.vehicle?.plate);
-    vehDot.classList.toggle("is-ok", hasVeh);
-    vehDot.classList.toggle("is-warn", !hasVeh);
-  }
-  const secDot = document.getElementById("setDotSecurity");
-  if (secDot) {
-    const has2fa = Boolean(data?.twoFactor?.enabled);
-    secDot.classList.toggle("is-ok", has2fa);
-    secDot.classList.toggle("is-warn", !has2fa);
-  }
+  // Configurações
+  setStatusDot("setDotPix", data?.hasPixKeyConfigured ? "ok" : "warn");
+  const hasVeh = Boolean(data?.vehicle?.model && data?.vehicle?.plate);
+  setStatusDot("setDotVehicle", hasVeh ? "ok" : "warn");
+  setStatusDot("setDotSecurity", data?.twoFactor?.enabled ? "ok" : "warn");
+
+  // Operação
+  const gpsOnline = Boolean(data?.onlineState?.online);
+  setStatusDot("opsDotGps", gpsOnline ? "ok" : "idle");
+  const kycStatus = data?.verification?.status;
+  setStatusDot("opsDotKyc", kycStatus === "APPROVED" ? "ok" : kycStatus ? "warn" : "idle");
+  const activeSlots = Array.isArray(data?.slots)
+    ? data.slots.filter((s) => s.status === "CONFIRMED" || s.status === "HELD").length
+    : 0;
+  setStatusDot("opsDotAgenda", activeSlots > 0 ? "ok" : "idle");
+
+  // Alertas & Rede
+  const prefs = data?.alertPrefs || {};
+  const hasAlertsOn = Boolean(prefs.emailAlertsEnabled || prefs.whatsappAlertsEnabled);
+  setStatusDot("netDotChannels", hasAlertsOn ? "ok" : "warn");
+  const peersCount = Array.isArray(data?.trustedPeers) ? data.trustedPeers.length : 0;
+  setStatusDot("netDotPeers", peersCount > 0 ? "ok" : "idle");
+  setStatusDot("netDotLive", "ok");
+
+  // Sync sidebar visibility after dashboard cards are toggled
+  syncAllCockpitShellsVisibility();
 }
 
-function initSettingsShellControls() {
-  const nav = document.getElementById("settingsCategoryNav");
-  nav?.addEventListener("click", (ev) => {
-    const btn = ev.target instanceof Element ? ev.target.closest("[data-settings-target]") : null;
-    if (!btn) return;
-    selectSettingsGroup(btn.getAttribute("data-settings-target") || "all");
+function initCockpitShells() {
+  Object.values(COCKPIT_SHELL_BY_TAB).forEach((shellId) => {
+    const shell = document.getElementById(shellId);
+    if (!shell) return;
+
+    const nav = shell.querySelector(".or-settings-nav");
+    nav?.addEventListener("click", (ev) => {
+      const btn = ev.target instanceof Element ? ev.target.closest("[data-settings-target]") : null;
+      if (!btn) return;
+      selectShellGroup(shell, btn.getAttribute("data-settings-target") || "all");
+    });
+
+    const searchInput = shell.querySelector(".or-settings-search");
+    searchInput?.addEventListener("input", () => {
+      const q = searchInput.value.trim().toLowerCase();
+      if (!q) {
+        selectShellGroup(shell, "all");
+        return;
+      }
+      shell.setAttribute("data-active-group", "search");
+      shell.querySelectorAll(".or-settings-nav-btn").forEach((btn) => {
+        btn.classList.remove("is-active");
+        btn.setAttribute("aria-current", "false");
+      });
+      shell.querySelectorAll(".or-settings-pane").forEach((pane) => {
+        const text = (pane.textContent || "").toLowerCase();
+        pane.classList.toggle("is-group-visible", text.includes(q));
+      });
+    });
+
+    // React automatically whenever cards inside a tab toggle `.hidden` (e.g. KYC, Carpool role, Demo mode)
+    if (typeof MutationObserver === "function") {
+      const obs = new MutationObserver(() => syncShellNavVisibility(shell));
+      shell.querySelectorAll(".or-settings-pane").forEach((pane) => {
+        obs.observe(pane, { attributes: true, attributeFilter: ["class"] });
+      });
+    }
+    syncShellNavVisibility(shell);
   });
 
-  const searchInput = document.getElementById("settingsSearchInput");
-  searchInput?.addEventListener("input", () => {
-    const shell = document.getElementById("driverSettingsShell");
-    if (!shell) return;
-    const q = searchInput.value.trim().toLowerCase();
-    if (!q) {
-      selectSettingsGroup("all");
-      return;
-    }
-    shell.setAttribute("data-active-group", "search");
-    document.querySelectorAll("#settingsCategoryNav .or-settings-nav-btn").forEach((btn) => {
-      btn.classList.remove("is-active");
-      btn.setAttribute("aria-current", "false");
+  // Keep GPS status dot synced with live pill changes (e.g. toggling Online/Offline)
+  const gpsPill = document.getElementById("driverGpsStatusPill");
+  if (gpsPill && typeof MutationObserver === "function") {
+    const gpsObs = new MutationObserver(() => {
+      const txt = (gpsPill.textContent || "").toLowerCase();
+      setStatusDot("opsDotGps", txt.includes("online") ? "ok" : "idle");
     });
-    shell.querySelectorAll(".or-settings-pane").forEach((pane) => {
-      const text = (pane.textContent || "").toLowerCase();
-      pane.classList.toggle("is-group-visible", text.includes(q));
+    gpsObs.observe(gpsPill, { childList: true, characterData: true, subtree: true });
+  }
+
+  // Keep Mural status dot synced with open-requests count badge
+  const muralBadge = document.getElementById("tabBadgeOperacao");
+  if (muralBadge && typeof MutationObserver === "function") {
+    const muralObs = new MutationObserver(() => {
+      const count = Number(muralBadge.textContent || 0);
+      setStatusDot("opsDotMural", count > 0 ? "warn" : "idle");
     });
-  });
+    muralObs.observe(muralBadge, { childList: true, characterData: true, subtree: true, attributes: true });
+  }
 }
 
 export function switchCockpitTab(tabName) {
@@ -591,6 +687,7 @@ export function showLoggedIn(data) {
       .join("");
   }
 
+  syncAllCockpitShellsVisibility();
   switchCockpitTab(state.activeTab);
 
   if (!state.driverEvtSource) {
@@ -639,13 +736,14 @@ export async function bootstrap() {
   const rawHash = location.hash.replace("#", "");
   const tabParam = qs.get("tab") || rawHash;
   const sectionParam = qs.get("section");
+  let pendingDeepLinkSection = null;
   if (rawHash === "privacyRightsCard") {
     state.activeTab = "conta";
-    selectSettingsGroup("privacidade");
+    pendingDeepLinkSection = "privacidade";
   } else if (["operacao", "carteira", "rede", "conta"].includes(tabParam)) {
     state.activeTab = tabParam;
-    if (tabParam === "conta" && sectionParam) {
-      selectSettingsGroup(sectionParam);
+    if (sectionParam) {
+      pendingDeepLinkSection = sectionParam;
     }
   }
 
@@ -655,6 +753,9 @@ export async function bootstrap() {
     if (meRes.ok && me.authenticated) {
       state.authMode = "cookie";
       await loadDashboard();
+      if (pendingDeepLinkSection) {
+        selectSettingsGroup(pendingDeepLinkSection, state.activeTab);
+      }
       if (googleLinked === "1") {
         if (window.openrideToast) window.openrideToast("Conta Google vinculada com sucesso!", "success");
         history.replaceState({}, "", location.pathname + location.hash);
@@ -863,5 +964,5 @@ initGpsPushListeners();
 initRidesChatListeners();
 initAccountListeners();
 initAgentIdentityListeners();
-initSettingsShellControls();
+initCockpitShells();
 bootstrap();
