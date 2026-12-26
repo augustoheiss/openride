@@ -165,40 +165,40 @@ describe("Onda 9.3 — @openride/finance-engine (Motor Assistente Moeda / Sekund
     try {
       store.updateGoals(driverId, {
         timezone: "America/Sao_Paulo",
-        weeklyTargetCents: 60_000, // R$ 600/sem global
-        dailyTargetCents: 8_571,
+        weeklyTargetCents: 100_000, // R$ 1.000/sem global
+        dailyTargetCents: 14_286,
         weeklyGoalOverrides: {
-          "2026-08": 72_000, // R$ 720/sem em agosto de 2026
-          "2026-W38": 65_000, // R$ 650/sem na semana 38
+          "2026-04": 125_000, // R$ 1.250/sem em abril de 2026
+          "2026-W20": 115_000, // R$ 1.150/sem na semana 20
         },
       });
       store.recordEntry(driverId, {
         entryType: "revenue",
         category: "Corrida Particular",
-        amountCents: 72_000,
-        date: "2026-08-09",
-        description: "Semana agosto",
+        amountCents: 125_000,
+        date: "2026-04-12",
+        description: "Semana abril",
       });
       store.recordEntry(driverId, {
         entryType: "revenue",
         category: "Corrida Particular",
-        amountCents: 60_000,
-        date: "2026-12-20",
-        description: "Semana dezembro",
+        amountCents: 100_000,
+        date: "2026-10-18",
+        description: "Semana outubro",
       });
 
-      // Week summary resolves monthly override in August vs global in December
-      const augWeek = store.computeWalletSummary(driverId, {
+      // Week summary resolves monthly override in April vs global in October
+      const aprWeek = store.computeWalletSummary(driverId, {
         period: "week",
-        anchorDate: "2026-08-09",
+        anchorDate: "2026-04-12",
       });
-      expect(augWeek.survival.periodRevenueTargetCents).toBe(72_000);
+      expect(aprWeek.survival.periodRevenueTargetCents).toBe(125_000);
 
-      const decWeek = store.computeWalletSummary(driverId, {
+      const octWeek = store.computeWalletSummary(driverId, {
         period: "week",
-        anchorDate: "2026-12-20",
+        anchorDate: "2026-10-18",
       });
-      expect(decWeek.survival.periodRevenueTargetCents).toBe(60_000);
+      expect(octWeek.survival.periodRevenueTargetCents).toBe(100_000);
 
       const originalEntries = store.listEntries(driverId);
       const goals = store.getGoals(driverId);
@@ -212,37 +212,37 @@ describe("Onda 9.3 — @openride/finance-engine (Motor Assistente Moeda / Sekund
           entries: originalEntries,
           goals,
           vehicle,
-          exportedAtIso: "2026-12-26T12:00:00.000Z",
+          exportedAtIso: "2026-10-20T12:00:00.000Z",
         });
         const reimported = parseFinanceCsvImport(exported.content);
         expect(reimported.detectedFormat).toBe(format);
         expect(reimported.entries).toHaveLength(2);
-        expect(reimported.goals?.weeklyTargetCents).toBe(60_000);
-        expect(reimported.goals?.weeklyGoalOverrides?.["2026-08"]).toBe(72_000);
-        expect(reimported.goals?.weeklyGoalOverrides?.["2026-W38"]).toBe(65_000);
+        expect(reimported.goals?.weeklyTargetCents).toBe(100_000);
+        expect(reimported.goals?.weeklyGoalOverrides?.["2026-04"]).toBe(125_000);
+        expect(reimported.goals?.weeklyGoalOverrides?.["2026-W20"]).toBe(115_000);
       }
 
-      // 2. Import real Coin Engine Backup v3 file format (with table_id, goal_*, ## INVESTOR_PROFILE ##, ## ROWS ##)
+      // 2. Import synthetic Coin Engine Backup v3 file format (with table_id, goal_*, ## INVESTOR_PROFILE ##, ## ROWS ##)
       const coinEngineCsv = [
         "## COIN ASSISTANT BACKUP v3 ##",
-        "table_id,tbl-demo-driver",
+        "table_id,tbl-synthetic-alpha",
         "api_key,am_sheet_live_local",
         "last_event_seq,0",
-        "name,Motorista-Teste",
-        "goal_global_daily,85.71",
-        "goal_global_weekly,600",
-        "goal_global_annual,31200",
-        "goal_monthly_daily_2026-08,102.86",
-        "goal_monthly_weekly_2026-08,720",
-        "goal_monthly_annual_2026-08,37440",
+        "name,Planilha-Sintetica-Alpha",
+        "goal_global_daily,142.86",
+        "goal_global_weekly,1000",
+        "goal_global_annual,52000",
+        "goal_monthly_daily_2026-04,178.57",
+        "goal_monthly_weekly_2026-04,1250",
+        "goal_monthly_annual_2026-04,65000",
         "## INVESTOR_PROFILE ##",
         "profile_type,safety",
         "emergency_fund_goal_months,12",
         "## ROWS ##",
         "id,date,value,description,entryType,monthlyValue,monthCount,period_start,period_end,category,tags,metadata_json",
-        'row-1,2026-01-01,3600.00,"IPVA",expense,300.00,12,2026-01-01,2026-12-31,"Geral","PIX","{}"',
-        'row-2,2026-08-09,720,"RECEITA SEMANA",revenue,,,,,"Geral","PIX","{}"',
-        'row-3,2026-12-24,250.50,"RECEITA DEZ",revenue,,,,,"Geral","PIX","{}"',
+        'row-1,2026-01-01,3600.00,"SEGURO FROTA",expense,300.00,12,2026-01-01,2026-12-31,"Geral","PIX","{}"',
+        'row-2,2026-04-12,1250,"RECEITA SEMANA",revenue,,,,,"Geral","PIX","{}"',
+        'row-3,2026-10-18,250.50,"RECEITA OUT",revenue,,,,,"Geral","PIX","{}"',
       ].join("\n");
 
       const parsedCoin = parseFinanceCsvImport(coinEngineCsv);
@@ -252,17 +252,17 @@ describe("Onda 9.3 — @openride/finance-engine (Motor Assistente Moeda / Sekund
       expect(parsedCoin.entries[0]?.amountCents).toBe(360_000);
       expect(parsedCoin.entries[0]?.periodStart).toBe("2026-01-01");
       expect(parsedCoin.entries[2]?.amountCents).toBe(25_050);
-      expect(parsedCoin.goals?.weeklyTargetCents).toBe(60_000);
-      expect(parsedCoin.goals?.dailyTargetCents).toBe(8_571);
-      expect(parsedCoin.goals?.weeklyGoalOverrides?.["2026-08"]).toBe(72_000);
+      expect(parsedCoin.goals?.weeklyTargetCents).toBe(100_000);
+      expect(parsedCoin.goals?.dailyTargetCents).toBe(14_286);
+      expect(parsedCoin.goals?.weeklyGoalOverrides?.["2026-04"]).toBe(125_000);
 
       // Persist imported goals into a fresh driver and verify roundtrip
       const drv2 = "drv_imported_from_coin";
       store.recordEntriesBatch(drv2, parsedCoin.entries);
       if (parsedCoin.goals) store.updateGoals(drv2, parsedCoin.goals);
       const savedGoals = store.getGoals(drv2);
-      expect(savedGoals.weeklyTargetCents).toBe(60_000);
-      expect(savedGoals.weeklyGoalOverrides?.["2026-08"]).toBe(72_000);
+      expect(savedGoals.weeklyTargetCents).toBe(100_000);
+      expect(savedGoals.weeklyGoalOverrides?.["2026-04"]).toBe(125_000);
     } finally {
       store.close();
     }
