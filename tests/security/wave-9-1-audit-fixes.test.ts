@@ -295,7 +295,7 @@ describe("Onda 9.1 — Correções da Auditoria (LGPD Carteira, CSV Formula Inje
     expect(fav.headers.get("content-type")).toContain("image/svg+xml");
     expect(await fav.text()).toContain("<svg");
 
-    // 2. /admin/verificacao has X-Robots-Tag noindex and hides internal cookie/env names
+    // 2. /admin/verificacao has X-Robots-Tag noindex, hides internal cookie/env names, and exposes tabbed master-detail filters
     const adminRes = await fetch(`${gw.url}/admin/verificacao`);
     expect(adminRes.status).toBe(200);
     expect(adminRes.headers.get("x-robots-tag")).toBe("noindex, nofollow, noarchive");
@@ -303,6 +303,26 @@ describe("Onda 9.1 — Correções da Auditoria (LGPD Carteira, CSV Formula Inje
     expect(adminHtml).toContain('<meta name="robots" content="noindex, nofollow" />');
     expect(adminHtml).not.toContain("OPENRIDE_REVIEWER_PASSWORD");
     expect(adminHtml).not.toContain("openride_reviewer_session");
+    expect(adminHtml).toContain('id="adminSectionTabs"');
+    expect(adminHtml).toContain('data-admin-tab="drivers"');
+    expect(adminHtml).toContain('data-admin-tab="recommendations"');
+    expect(adminHtml).toContain('data-admin-tab="maps"');
+    expect(adminHtml).toContain('id="driverStatusFilters"');
+    expect(adminHtml).toContain('data-status-filter="UNDER_REVIEW"');
+    expect(adminHtml).toContain('data-status-filter="PENDING_DOCUMENTS"');
+    expect(adminHtml).toContain('data-status-filter="APPROVED"');
+    expect(adminHtml).toContain('data-status-filter="REJECTED"');
+    expect(adminHtml).toContain('data-status-filter="SUSPENDED"');
+    expect(adminHtml).toContain('data-status-filter="ALL"');
+    expect(adminHtml).toContain('id="driverSearchInput"');
+    expect(adminHtml).toContain('id="driverNamesList"');
+    expect(adminHtml).toContain('<details class="admin-protocol-details"');
+    const adminJsRes = await fetch(`${gw.url}/assets/pages/admin-kyc.js`);
+    expect(adminJsRes.status).toBe(200);
+    const adminJs = await adminJsRes.text();
+    expect(adminJs).toContain("renderSelectedDriverDetail");
+    expect(adminJs).toContain("data-select-driver");
+    expect(adminJs).not.toContain("onclick=");
 
     // 3. /.well-known/agent-card.json respects reverse-proxy X-Forwarded-Proto & X-Forwarded-Host
     const cardRes = await fetch(`${gw.url}/.well-known/agent-card.json`, {

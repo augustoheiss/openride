@@ -24,11 +24,273 @@
     <link rel="stylesheet" href="/assets/openride-ui.css" />
     <script src="/assets/openride-ui.js"></script>
     <style>
+      .admin-workspace {
+        display: grid;
+        gap: 14px;
+      }
+
+      .admin-protocol-details {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 10px 14px;
+      }
+      .admin-protocol-details summary {
+        cursor: pointer;
+        font-size: 0.86rem;
+        font-weight: 600;
+        color: var(--text);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        list-style: none;
+      }
+      .admin-protocol-details summary::-webkit-details-marker {
+        display: none;
+      }
+      .admin-protocol-body {
+        margin-top: 10px;
+        padding-top: 10px;
+        border-top: 1px solid var(--border);
+        font-size: 0.84rem;
+        line-height: 1.55;
+        color: var(--muted);
+      }
+
+      .admin-master-detail {
+        display: grid;
+        grid-template-columns: 320px minmax(0, 1fr);
+        gap: 16px;
+        align-items: start;
+      }
+      @media (max-width: 960px) {
+        .admin-master-detail {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .admin-sidebar {
+        position: sticky;
+        top: 126px;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        padding: 14px;
+        display: grid;
+        gap: 12px;
+      }
+      @media (max-width: 960px) {
+        .admin-sidebar {
+          position: static;
+        }
+      }
+
+      .admin-sidebar-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .admin-sidebar-head h2 {
+        margin: 0;
+        font-size: 1rem;
+      }
+
+      .admin-search-input {
+        width: 100%;
+        margin: 0 !important;
+        padding: 9px 12px !important;
+        border-radius: 10px !important;
+        font-size: 0.85rem !important;
+      }
+
+      .admin-filter-group {
+        display: grid;
+        gap: 4px;
+      }
+      .admin-filter-btn {
+        width: 100%;
+        margin: 0;
+        min-height: 36px;
+        padding: 7px 10px;
+        border-radius: 10px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--text-soft, var(--muted));
+        font-size: 0.83rem;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        text-align: left;
+        cursor: pointer;
+        transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+      }
+      .admin-filter-btn:hover {
+        background: var(--bg-subtle);
+        color: var(--text);
+        transform: none;
+        box-shadow: none;
+      }
+      .admin-filter-btn.is-active {
+        background: var(--green-soft);
+        border-color: var(--border-accent, rgba(16, 185, 129, 0.45));
+        color: var(--text);
+      }
+      .admin-filter-left {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+      .admin-status-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        flex-shrink: 0;
+        background: var(--border-strong);
+      }
+      .admin-status-dot.st-under-review {
+        background: var(--amber, #f59e0b);
+      }
+      .admin-status-dot.st-pending-docs {
+        background: var(--accent, #38bdf8);
+      }
+      .admin-status-dot.st-approved {
+        background: var(--green, #10b981);
+      }
+      .admin-status-dot.st-rejected,
+      .admin-status-dot.st-suspended {
+        background: var(--danger, #ef4444);
+      }
+
+      .admin-count-badge {
+        min-width: 24px;
+        padding: 2px 7px;
+        border-radius: 999px;
+        font-size: 0.74rem;
+        font-weight: 700;
+        text-align: center;
+        background: var(--bg-subtle);
+        border: 1px solid var(--border);
+        color: var(--text);
+      }
+      .admin-filter-btn.is-active .admin-count-badge {
+        background: var(--bg);
+        border-color: var(--border-accent, rgba(16, 185, 129, 0.45));
+      }
+
+      .admin-divider {
+        height: 1px;
+        background: var(--border);
+        margin: 2px 0;
+      }
+
+      .admin-driver-list-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 0.78rem;
+        font-weight: 600;
+        color: var(--muted);
+      }
+
+      .admin-driver-list {
+        display: grid;
+        gap: 6px;
+        max-height: 440px;
+        overflow-y: auto;
+        padding-right: 2px;
+      }
+      .admin-driver-row {
+        width: 100%;
+        margin: 0;
+        padding: 10px 12px;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: var(--bg-subtle);
+        color: var(--text);
+        text-align: left;
+        cursor: pointer;
+        display: grid;
+        gap: 4px;
+        transition: border-color 140ms ease, background-color 140ms ease;
+      }
+      .admin-driver-row:hover {
+        border-color: var(--border-strong);
+        background: var(--bg);
+        transform: none;
+        box-shadow: none;
+      }
+      .admin-driver-row.is-selected {
+        border-color: var(--green, #10b981);
+        background: var(--green-soft);
+      }
+      .admin-driver-row-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .admin-driver-row-name {
+        font-weight: 700;
+        font-size: 0.89rem;
+        color: var(--text);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .admin-driver-row-meta {
+        font-size: 0.77rem;
+        color: var(--muted);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .admin-detail-pane {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        padding: 18px;
+        min-height: 360px;
+      }
+
+      .admin-empty-state {
+        display: grid;
+        gap: 14px;
+        padding: 18px 8px;
+      }
+      .admin-summary-strip {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+        gap: 10px;
+      }
+      .admin-stat-tile {
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 12px;
+        background: var(--bg-subtle);
+      }
+      .admin-stat-tile strong {
+        display: block;
+        font-size: 1.35rem;
+        line-height: 1.15;
+        color: var(--text);
+      }
+      .admin-stat-tile span {
+        font-size: 0.78rem;
+        color: var(--muted);
+      }
+
       .driver-box {
         border: 1px solid var(--border);
         border-radius: 14px;
         padding: 16px;
-        margin-bottom: 14px;
+        margin-bottom: 12px;
         background: var(--bg-subtle);
       }
       .doc-link {
@@ -54,6 +316,47 @@
       .action-row button {
         width: auto;
         margin-top: 0;
+      }
+
+      .admin-filter-inline {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+      .admin-filter-inline .admin-filter-btn {
+        width: auto;
+        border-color: var(--border);
+        background: var(--bg-subtle);
+      }
+      .admin-filter-inline .admin-filter-btn.is-active {
+        background: var(--green-soft);
+        border-color: var(--border-accent, rgba(16, 185, 129, 0.45));
+      }
+
+      .admin-map-provider-details {
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        background: var(--bg-subtle);
+        margin-bottom: 10px;
+        overflow: hidden;
+      }
+      .admin-map-provider-details summary {
+        cursor: pointer;
+        padding: 13px 16px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 10px;
+        list-style: none;
+      }
+      .admin-map-provider-details summary::-webkit-details-marker {
+        display: none;
+      }
+      .admin-map-provider-body {
+        padding: 0 16px 16px;
+        border-top: 1px solid var(--border);
       }
     </style>
   </head>
@@ -120,62 +423,163 @@
         <form id="reviewerLoginForm">
           <label for="revPassword">Senha de Revisor</label>
           <input id="revPassword" type="password" required autocomplete="current-password" placeholder="Digite a senha do revisor" />
-          <button type="submit" class="green">Entrar no Painel de Verificação →</button>
+          <button type="submit" class="green">Entrar no Painel de Verificação</button>
         </form>
         <div id="loginMsg" class="muted" style="margin-top:8px;"></div>
       </section>
 
-      <section class="card card--trust hidden" id="guideCard">
-        <h2>🛡️ Protocolo Gratuito &amp; Oficial de Validação (CDT + App Vio / SERPRO)</h2>
-        <p class="muted" style="margin:0;">
-          1. Confira os <strong>2 documentos obrigatórios</strong> enviados no cofre cifrado: <strong>CNH Digital (CDT) com EAR</strong> e <strong>CRLV-e (Licenciamento do Veículo)</strong> (descriptografados em memória apenas nesta sessão).<br />
-          2. Escaneie o <strong>QR Code oficial</strong> de ambos com o aplicativo gratuito <strong>Vio (SERPRO)</strong> no seu celular para confirmar autenticidade, categoria, data de validade, observação <strong>EAR</strong> e licenciamento do veículo em dia.<br />
-          3. Ao clicar em <strong>Aprovar</strong> ou <strong>Rejeitar</strong>, todos os arquivos enviados são <strong>sobrescritos com zeros e apagados do disco automaticamente (LGPD)</strong>, mantendo apenas o atestado mínimo de conformidade.
-        </p>
-      </section>
+      <div class="admin-workspace hidden" id="adminWorkspace">
+        <!-- Navegação principal por módulo (1 área visível por vez) -->
+        <nav class="or-cockpit-tabs" id="adminSectionTabs" role="tablist" aria-label="Seções do painel de verificação">
+          <button type="button" class="or-tab-btn active" data-admin-tab="drivers" role="tab" aria-selected="true">
+            <span class="or-tab-icon" aria-hidden="true">🚗</span>
+            <span>Motoristas</span>
+            <span class="or-tab-badge" id="tabBadgeDrivers">0</span>
+          </button>
+          <button type="button" class="or-tab-btn" data-admin-tab="recommendations" role="tab" aria-selected="false">
+            <span class="or-tab-icon" aria-hidden="true">💬</span>
+            <span>Recomendações</span>
+            <span class="or-tab-badge" id="tabBadgeRecs">0</span>
+          </button>
+          <button type="button" class="or-tab-btn" data-admin-tab="maps" role="tab" aria-selected="false">
+            <span class="or-tab-icon" aria-hidden="true">🗺️</span>
+            <span>Mapas (Custo Zero)</span>
+            <span class="or-tab-badge" id="tabBadgeMaps">OK</span>
+          </button>
+        </nav>
 
-      <section class="card hidden" id="queueCard">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
-          <h2 style="margin:0;">Fila de Motoristas &amp; Status CNH+EAR + CRLV-e</h2>
-          <button type="button" id="refreshQueueBtn" class="secondary small">Atualizar Fila</button>
-        </div>
-        <div id="queueMsg" class="muted" style="margin-bottom:10px;"></div>
-        <div id="queueList" class="muted">Carregando...</div>
-      </section>
+        <!-- ABA 1: MOTORISTAS (Mestre-Detalhe com filtro vertical de status + lista compacta de nomes) -->
+        <section id="panel-drivers" role="tabpanel" class="admin-workspace">
+          <details class="admin-protocol-details" id="guideCard">
+            <summary>
+              <span>🛡️ Protocolo de conferência CDT + App Vio (SERPRO) e expurgo LGPD</span>
+              <span class="muted" style="font-size:0.78rem;">Ver passos</span>
+            </summary>
+            <div class="admin-protocol-body">
+              1. Confira os <strong>2 documentos obrigatórios</strong> enviados no cofre cifrado: <strong>CNH Digital (CDT) com EAR</strong> e <strong>CRLV-e (Licenciamento do Veículo)</strong> (descriptografados em memória apenas nesta sessão).<br />
+              2. Escaneie o <strong>QR Code oficial</strong> de ambos com o aplicativo gratuito <strong>Vio (SERPRO)</strong> no seu celular para confirmar autenticidade, categoria, validade, observação <strong>EAR</strong> e licenciamento em dia.<br />
+              3. Ao clicar em <strong>Aprovar</strong> ou <strong>Rejeitar</strong>, os arquivos enviados são <strong>sobrescritos com zeros e apagados do disco automaticamente (LGPD)</strong>, mantendo apenas o atestado mínimo de conformidade.
+            </div>
+          </details>
 
-      <section class="card hidden" id="recommendationsCard">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
-          <div>
-            <h2 style="margin:0;">💬 Moderação de Recomendações Anônimas</h2>
-            <div class="muted" style="font-size:0.82rem;">Nenhuma recomendação (passageiro ↔ motorista) é publicada sem aprovação prévia aqui.</div>
-          </div>
-          <button type="button" id="refreshRecommendationsBtn" class="secondary small">Atualizar Recomendações</button>
-        </div>
-        <div id="recQueueMsg" class="muted" style="margin-bottom:10px;"></div>
-        <div id="recQueueList" class="muted">Carregando...</div>
-      </section>
+          <div id="queueMsg" class="muted" aria-live="polite"></div>
 
-      <section class="card hidden" id="mapsGuardrailCard">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-          <div>
-            <h2 style="margin:0;">🗺️ Guardrail de Mapas (Custo Zero · Sem Cartão)</h2>
-            <div class="muted" style="font-size:0.82rem;">
-              Cascata em ordem de prioridade: <strong>1º TomTom → 2º Geoapify → 3º LocationIQ → 4º OSM/ViaCEP/Photon/OSRM (sempre grátis)</strong>. Google Maps Platform &amp; HERE propositalmente fora (exigem cartão).
+          <div class="admin-master-detail" id="queueCard">
+            <!-- Coluna Esquerda: Filtro vertical + Busca + Lista enxuta de nomes -->
+            <aside class="admin-sidebar" aria-label="Filtros e lista de motoristas">
+              <div class="admin-sidebar-head">
+                <h2>Motoristas</h2>
+                <button type="button" id="refreshQueueBtn" class="secondary small" style="margin:0;width:auto;">Atualizar</button>
+              </div>
+
+              <input
+                id="driverSearchInput"
+                class="admin-search-input"
+                type="search"
+                autocomplete="off"
+                placeholder="Buscar nome, cidade, e-mail ou placa..."
+                aria-label="Buscar motorista"
+              />
+
+              <div class="admin-filter-group" id="driverStatusFilters" role="group" aria-label="Filtrar motoristas por status">
+                <button type="button" class="admin-filter-btn" data-status-filter="UNDER_REVIEW">
+                  <span class="admin-filter-left"><span class="admin-status-dot st-under-review" aria-hidden="true"></span><span>Em revisão (docs enviados)</span></span>
+                  <span class="admin-count-badge" id="cnt-UNDER_REVIEW">0</span>
+                </button>
+                <button type="button" class="admin-filter-btn" data-status-filter="PENDING_DOCUMENTS">
+                  <span class="admin-filter-left"><span class="admin-status-dot st-pending-docs" aria-hidden="true"></span><span>Falta enviar docs</span></span>
+                  <span class="admin-count-badge" id="cnt-PENDING_DOCUMENTS">0</span>
+                </button>
+                <button type="button" class="admin-filter-btn" data-status-filter="APPROVED">
+                  <span class="admin-filter-left"><span class="admin-status-dot st-approved" aria-hidden="true"></span><span>Aprovados</span></span>
+                  <span class="admin-count-badge" id="cnt-APPROVED">0</span>
+                </button>
+                <button type="button" class="admin-filter-btn" data-status-filter="REJECTED">
+                  <span class="admin-filter-left"><span class="admin-status-dot st-rejected" aria-hidden="true"></span><span>Rejeitados</span></span>
+                  <span class="admin-count-badge" id="cnt-REJECTED">0</span>
+                </button>
+                <button type="button" class="admin-filter-btn" data-status-filter="SUSPENDED">
+                  <span class="admin-filter-left"><span class="admin-status-dot st-suspended" aria-hidden="true"></span><span>Suspensos</span></span>
+                  <span class="admin-count-badge" id="cnt-SUSPENDED">0</span>
+                </button>
+                <button type="button" class="admin-filter-btn" data-status-filter="ALL">
+                  <span class="admin-filter-left"><span class="admin-status-dot" aria-hidden="true"></span><span>Todos os cadastros</span></span>
+                  <span class="admin-count-badge" id="cnt-ALL">0</span>
+                </button>
+              </div>
+
+              <div class="admin-divider"></div>
+
+              <div class="admin-driver-list-head">
+                <span id="driverListCaption">Registros encontrados</span>
+                <span id="driverVisibleCount">0</span>
+              </div>
+              <div id="driverNamesList" class="admin-driver-list" role="listbox" aria-label="Lista de motoristas filtrados">
+                <div class="muted" style="font-size:0.84rem;padding:8px 4px;">Carregando...</div>
+              </div>
+            </aside>
+
+            <!-- Coluna Direita: Somente o motorista selecionado (limpo até clicar em um nome) -->
+            <div class="admin-detail-pane" id="queueList" aria-live="polite">
+              <div class="muted">Carregando fila de verificação...</div>
             </div>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" id="refreshMapsGuardrailBtn" class="secondary small">Atualizar Guardrail</button>
-            <button type="button" id="clearMapsCacheBtn" class="secondary small">🧹 Limpar Cache</button>
+        </section>
+
+        <!-- ABA 2: RECOMENDAÇÕES -->
+        <section class="card hidden" id="panel-recommendations" role="tabpanel">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+            <div>
+              <h2 style="margin:0;">Moderação de Recomendações Anônimas</h2>
+              <div class="muted" style="font-size:0.82rem;">Nenhuma recomendação (passageiro ↔ motorista) é publicada sem aprovação prévia aqui.</div>
+            </div>
+            <button type="button" id="refreshRecommendationsBtn" class="secondary small" style="margin:0;width:auto;">Atualizar</button>
           </div>
-        </div>
-        <div id="mapsGuardrailBanner" class="muted" style="margin-bottom:10px;"></div>
-        <div id="mapsGuardrailMsg" class="muted" style="margin-bottom:10px;"></div>
-        <div id="mapsProvidersList" class="muted">Carregando...</div>
-        <details style="margin-top:12px;">
-          <summary class="muted" style="cursor:pointer;font-size:0.84rem;">Ver histórico recente do Guardrail (bloqueios, alertas 80% e aprovações)</summary>
-          <div id="mapsEventsList" class="muted" style="margin-top:8px;font-size:0.8rem;"></div>
-        </details>
-      </section>
+          <div class="admin-filter-inline" id="recStatusFilters" role="group" aria-label="Filtrar recomendações por status">
+            <button type="button" class="admin-filter-btn is-active" data-rec-filter="PENDING">
+              <span>Pendentes</span>
+              <span class="admin-count-badge" id="recCnt-PENDING">0</span>
+            </button>
+            <button type="button" class="admin-filter-btn" data-rec-filter="APPROVED">
+              <span>Aprovadas</span>
+              <span class="admin-count-badge" id="recCnt-APPROVED">0</span>
+            </button>
+            <button type="button" class="admin-filter-btn" data-rec-filter="REJECTED">
+              <span>Recusadas</span>
+              <span class="admin-count-badge" id="recCnt-REJECTED">0</span>
+            </button>
+            <button type="button" class="admin-filter-btn" data-rec-filter="ALL">
+              <span>Todas</span>
+              <span class="admin-count-badge" id="recCnt-ALL">0</span>
+            </button>
+          </div>
+          <div id="recQueueMsg" class="muted" style="margin-bottom:10px;"></div>
+          <div id="recQueueList" class="muted">Carregando...</div>
+        </section>
+
+        <!-- ABA 3: GUARDRAIL DE MAPAS -->
+        <section class="card hidden" id="panel-maps" role="tabpanel">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+            <div>
+              <h2 style="margin:0;">Guardrail de Mapas (Custo Zero · Sem Cartão)</h2>
+              <div class="muted" style="font-size:0.82rem;">
+                Cascata: <strong>1º TomTom → 2º Geoapify → 3º LocationIQ → 4º OSM/ViaCEP/Photon/OSRM (sempre grátis)</strong>. Clique em qualquer provedor para ajustar tetos ou pausar.
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" id="refreshMapsGuardrailBtn" class="secondary small" style="margin:0;width:auto;">Atualizar</button>
+              <button type="button" id="clearMapsCacheBtn" class="secondary small" style="margin:0;width:auto;">Limpar Cache</button>
+            </div>
+          </div>
+          <div id="mapsGuardrailBanner" class="muted" style="margin-bottom:10px;"></div>
+          <div id="mapsGuardrailMsg" class="muted" style="margin-bottom:10px;"></div>
+          <div id="mapsProvidersList" class="muted">Carregando...</div>
+          <details style="margin-top:12px;">
+            <summary class="muted" style="cursor:pointer;font-size:0.84rem;">Ver histórico recente do Guardrail (bloqueios, alertas 80% e aprovações)</summary>
+            <div id="mapsEventsList" class="muted" style="margin-top:8px;font-size:0.8rem;"></div>
+          </details>
+        </section>
+      </div>
     </main>
 
     <script src="/assets/pages/admin-kyc.js"></script>
