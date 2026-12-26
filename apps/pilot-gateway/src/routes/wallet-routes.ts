@@ -662,12 +662,16 @@ export function createWalletAndMoedaRouter(deps: WalletRouterDeps): express.Rout
       });
       const nowIso = new Date(getNowMs()).toISOString();
       const imported = ctx.financeStore.recordEntriesBatch(ctx.driverId, decoded.entries, nowIso);
+      if (decoded.goals) {
+        ctx.financeStore.updateGoals(ctx.driverId, decoded.goals, nowIso);
+      }
 
       return res.status(200).json({
         ok: true,
         detectedFormat: decoded.detectedFormat,
         importedCount: imported.length,
         skippedRows: decoded.skippedRows,
+        importedGoals: Boolean(decoded.goals),
       });
     } catch (err) {
       if (err instanceof CsvImportLimitError) {

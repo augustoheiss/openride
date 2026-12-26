@@ -393,6 +393,23 @@ export function populateVehicleAndGoalsInputs(vehicle, goals) {
   if (goals) {
     document.getElementById("goalHourlyTarget").value = (goals.hourlyTargetCents / 100).toFixed(0);
     document.getElementById("goalSurvivalMonth").value = (goals.monthlySurvivalExpenseCents / 100).toFixed(0);
+    const weeklyEl = document.getElementById("goalWeeklyTarget");
+    if (weeklyEl) {
+      const weeklyCents =
+        typeof goals.weeklyTargetCents === "number" && Number.isFinite(goals.weeklyTargetCents)
+          ? goals.weeklyTargetCents
+          : Math.round((goals.dailyTargetCents || 0) * 7);
+      weeklyEl.value = (weeklyCents / 100).toFixed(0);
+    }
+    const overridesEl = document.getElementById("wkWeeklyOverridesNote");
+    if (overridesEl) {
+      const entries = Object.entries(goals.weeklyGoalOverrides || {}).sort(([a], [b]) => a.localeCompare(b));
+      overridesEl.textContent = entries.length
+        ? `Metas semanais específicas preservadas: ${entries
+            .map(([scope, cents]) => `${scope}: R$ ${formatCents(cents)}/sem`)
+            .join(" · ")}`
+        : "";
+    }
   }
 }
 
@@ -459,9 +476,13 @@ export async function saveVehicleAndGoals() {
     annualInsuranceCents: Math.round(Number(document.getElementById("vehAnnualInsurance").value || 3600) * 100),
     annualIpvaLicensingCents: Math.round(Number(document.getElementById("vehAnnualIpva").value || 2400) * 100),
   };
+  const weeklyTargetRaw = Number(document.getElementById("goalWeeklyTarget")?.value || 1500);
+  const weeklyTargetCents = Math.max(0, Math.round(weeklyTargetRaw * 100));
   const goalsPatch = {
     hourlyTargetCents: Math.round(Number(document.getElementById("goalHourlyTarget").value || 60) * 100),
     monthlySurvivalExpenseCents: Math.round(Number(document.getElementById("goalSurvivalMonth").value || 3500) * 100),
+    weeklyTargetCents,
+    dailyTargetCents: Math.round(weeklyTargetCents / 7),
   };
 
   if (state.financeStorageMode === "local_first") {
@@ -669,8 +690,9 @@ export async function importWalletCsv() {
     if (!lw || !state.activeDriverId) return;
     const data = await lw.importCsv(state.activeDriverId, csvText);
     fileEl.value = "";
-    msg.innerHTML = `<span class="ok">Importados ${data.importedCount} lançamento(s) localmente neste aparelho (formato: ${escapeHtml(data.detectedFormat)}).</span>`;
-    await loadWalletSummary();
+    const goalsNote = data.importedGoals ? " + metas semanais restauradas" : "";
+    msg.innerHTML = `<span class="ok">Importados ${data.importedCount} lançamento(s)${goalsNote} localmente neste aparelho (formato: ${escapeHtml(data.detectedFormat)}).</span>`;
+    await Promise.all([loadWalletSummary(), loadWalletConfigAndKeys()]);
     return;
   }
   const res = await fetch("/api/me/wallet/import", {
@@ -682,8 +704,9 @@ export async function importWalletCsv() {
   const data = await res.json();
   if (res.ok) {
     fileEl.value = "";
-    msg.innerHTML = `<span class="ok">Importados ${data.importedCount} lançamento(s) (formato detectado: ${escapeHtml(data.detectedFormat)}).</span>`;
-    await loadWalletSummary();
+    const goalsNote = data.importedGoals ? " + metas semanais restauradas" : "";
+    msg.innerHTML = `<span class="ok">Importados ${data.importedCount} lançamento(s)${goalsNote} (formato detectado: ${escapeHtml(data.detectedFormat)}).</span>`;
+    await Promise.all([loadWalletSummary(), loadWalletConfigAndKeys()]);
   } else {
     msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Erro ao importar CSV.")}</span>`;
   }

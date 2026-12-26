@@ -76,12 +76,20 @@ export interface WorkSessionRecord {
   notes?: string;
 }
 
+export const WeeklyGoalOverridesSchema = z.record(
+  z.string().regex(/^(\d{4}|\d{4}-\d{2}|\d{4}-W\d{2})$/),
+  z.number().int().min(0).max(50_000_000),
+);
+export type WeeklyGoalOverrides = z.infer<typeof WeeklyGoalOverridesSchema>;
+
 export const DriverFinanceGoalsSchema = z.object({
   driverId: z.string().min(2).max(64),
   timezone: z.string().min(2).max(64).default("America/Sao_Paulo"),
   monthlyRevenueTargetCents: z.number().int().min(0).default(800_000),
   monthlySurvivalExpenseCents: z.number().int().min(0).default(350_000),
   dailyTargetCents: z.number().int().min(0).default(32_000),
+  weeklyTargetCents: z.number().int().min(0).optional(),
+  weeklyGoalOverrides: WeeklyGoalOverridesSchema.optional(),
   hourlyTargetCents: z.number().int().min(0).default(6_000),
   reserveTargetCents: z.number().int().min(0).default(1_500_000),
   workingDaysPerMonth: z.number().int().min(1).max(31).default(24),
@@ -94,6 +102,8 @@ export const UpdateFinanceGoalsInputSchema = z.object({
   monthlyRevenueTargetCents: z.number().int().min(0).max(100_000_000).optional(),
   monthlySurvivalExpenseCents: z.number().int().min(0).max(100_000_000).optional(),
   dailyTargetCents: z.number().int().min(0).max(50_000_000).optional(),
+  weeklyTargetCents: z.number().int().min(0).max(50_000_000).optional(),
+  weeklyGoalOverrides: WeeklyGoalOverridesSchema.optional(),
   hourlyTargetCents: z.number().int().min(0).max(5_000_000).optional(),
   reserveTargetCents: z.number().int().min(0).max(500_000_000).optional(),
   workingDaysPerMonth: z.number().int().min(1).max(31).optional(),
