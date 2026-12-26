@@ -387,7 +387,7 @@ function parseGoalKeyValueIntoPatch(
   rawKey: string,
   rawVal: string,
   goalsPatch: UpdateFinanceGoalsInput,
-  weeklyOverrides: WeeklyGoalOverrides,
+  weeklyOverrides: Map<string, number>,
 ): boolean {
   const key = rawKey.trim().toLowerCase();
   const cents = parseAmountToCents(rawVal);
@@ -415,19 +415,19 @@ function parseGoalKeyValueIntoPatch(
   const isoWeekMatch = key.match(/^(?:goal_weekly_|meta_semanal_)(\d{4})-w(\d{1,2})$/i);
   if (isoWeekMatch) {
     const scopeKey = `${isoWeekMatch[1]}-W${isoWeekMatch[2]!.padStart(2, "0")}`;
-    weeklyOverrides[scopeKey] = cents;
+    weeklyOverrides.set(scopeKey, cents);
     return true;
   }
 
   const monthlyWeeklyMatch = key.match(/^goal_monthly_weekly_(\d{4}-\d{2})$/i);
   if (monthlyWeeklyMatch) {
-    weeklyOverrides[monthlyWeeklyMatch[1]!] = cents;
+    weeklyOverrides.set(monthlyWeeklyMatch[1]!, cents);
     return true;
   }
 
   const annualWeeklyMatch = key.match(/^(?:goal_|meta_)(?:weekly|semanal)_(\d{4})$/i);
   if (annualWeeklyMatch) {
-    weeklyOverrides[annualWeeklyMatch[1]!] = cents;
+    weeklyOverrides.set(annualWeeklyMatch[1]!, cents);
     return true;
   }
 
@@ -437,7 +437,7 @@ function parseGoalKeyValueIntoPatch(
 function extractCoinEnvelopeGoalsIntoPatch(
   rawGoals: unknown,
   goalsPatch: UpdateFinanceGoalsInput,
-  weeklyOverrides: WeeklyGoalOverrides,
+  weeklyOverrides: Map<string, number>,
 ): void {
   if (!rawGoals || typeof rawGoals !== "object") return;
   const g = rawGoals as Record<string, any>;
@@ -453,14 +453,14 @@ function extractCoinEnvelopeGoalsIntoPatch(
   if (g.yearlyGoals && typeof g.yearlyGoals === "object") {
     for (const [yr, prof] of Object.entries<any>(g.yearlyGoals)) {
       if (/^\d{4}$/.test(yr) && Number.isFinite(Number(prof?.weeklyGoal))) {
-        weeklyOverrides[yr] = Math.round(Number(prof.weeklyGoal) * 100);
+        weeklyOverrides.set(yr, Math.round(Number(prof.weeklyGoal) * 100));
       }
     }
   }
   if (g.monthlyGoals && typeof g.monthlyGoals === "object") {
     for (const [ym, prof] of Object.entries<any>(g.monthlyGoals)) {
       if (/^\d{4}-\d{2}$/.test(ym) && Number.isFinite(Number(prof?.weeklyGoal))) {
-        weeklyOverrides[ym] = Math.round(Number(prof.weeklyGoal) * 100);
+        weeklyOverrides.set(ym, Math.round(Number(prof.weeklyGoal) * 100));
       }
     }
   }
@@ -469,9 +469,9 @@ function extractCoinEnvelopeGoalsIntoPatch(
       const n = Number(val);
       if (!Number.isFinite(n) || n < 0) continue;
       if (/^\d{4}-W\d{2}$/i.test(k)) {
-        weeklyOverrides[k.toUpperCase()] = Math.round(n * 100);
-      } else if (/^\d{4}$/.test(k) && weeklyOverrides[k] === undefined) {
-        weeklyOverrides[k] = Math.round(n * 100);
+        weeklyOverrides.set(k.toUpperCase(), Math.round(n * 100));
+      } else if (/^\d{4}$/.test(k) && !weeklyOverrides.has(k)) {
+        weeklyOverrides.set(k, Math.round(n * 100));
       }
     }
   }
@@ -479,7 +479,7 @@ function extractCoinEnvelopeGoalsIntoPatch(
 
 function finalizeParsedGoals(
   goalsPatch: UpdateFinanceGoalsInput,
-  weeklyOverrides: WeeklyGoalOverrides,
+  weeklyOverrides: Map<string, number>,
 ): UpdateFinanceGoalsInput | undefined {
   if (goalsPatch.weeklyTargetCents !== undefined && goalsPatch.dailyTargetCents === undefined) {
     goalsPatch.dailyTargetCents = Math.round(goalsPatch.weeklyTargetCents / 7);
@@ -489,10 +489,15 @@ function finalizeParsedGoals(
   ) {
     goalsPatch.weeklyTargetCents = Math.round(goalsPatch.dailyTargetCents * 7);
   }
-  if (Object.keys(weeklyOverrides).length > 0) {
-    goalsPatch.weeklyGoalOverrides = weeklyOverrides;
+  if (weeklyOverrides.size > 0) {
+    goalsPatch.weeklyGoalOverrides = Object.fromEntries(weeklyOverrides) as WeeklyGoalOverrides;
   }
   return Object.keys(goalsPatch).length > 0 ? goalsPatch : undefined;
+}
+
+function extractBackupBannerName(line: string): string | null {
+  if (!line.startsWith("##") || !line.endsWith("##") || line.length < 5) return null;
+  return line.slice(2, -2).trim().toUpperCase();
 }
 
 function isTransactionHeaderRow(cols: string[]): boolean {
@@ -536,7 +541,7 @@ export function parseFinanceCsvImport(
       /^_container_id,_key,_type,_engines/i.test(l),
   );
   const isMoedaV3 = rawLines.some(
-    (l) => l.includes("COIN ASSISTANT BACKUP") || /^##\s*ROWS\s*##$/i.test(l),
+    (l) => l.includes("COIN ASSISTANT BACKUP") || extractBackupBannerName(l) === "ROWS",
   );
   const firstDataLine = rawLines.find((l) => !l.startsWith("#")) ?? "";
   const isExcelSemicolon = !isOmni && !isMoedaV3 && firstDataLine.includes(";");
@@ -549,7 +554,7 @@ export function parseFinanceCsvImport(
   const entries: CreateFinanceEntryInput[] = [];
   let skippedRows = 0;
   const goalsPatch: UpdateFinanceGoalsInput = {};
-  const weeklyOverrides: WeeklyGoalOverrides = {};
+  const weeklyOverrides = new Map<string, number>();
 
   if (detectedFormat === "sekundo_omni") {
     let activeMultiSheetHeaders: string[] = [];
@@ -585,7 +590,7 @@ export function parseFinanceCsvImport(
             Number.isFinite(cents) &&
             cents >= 0
           ) {
-            weeklyOverrides[scopeKey] = cents;
+            weeklyOverrides.set(scopeKey, cents);
           }
         }
         continue;
@@ -652,14 +657,15 @@ export function parseFinanceCsvImport(
       }
 
       if (inCoinMultiSheet && activeMultiSheetHeaders.length > 0) {
-        const rowMap: Record<string, string> = {};
+        const rowMap = new Map<string, string>();
         activeMultiSheetHeaders.forEach((h, i) => {
-          rowMap[h] = (cols[i] ?? "").trim();
+          rowMap.set(h, (cols[i] ?? "").trim());
         });
         let meta: Record<string, any> = {};
-        if (rowMap._meta_json) {
+        const rawMetaJson = rowMap.get("_meta_json") ?? "";
+        if (rawMetaJson) {
           try {
-            meta = JSON.parse(rowMap._meta_json);
+            meta = JSON.parse(rawMetaJson);
           } catch {
             meta = {};
           }
@@ -667,10 +673,10 @@ export function parseFinanceCsvImport(
         if (meta.tableEnvelope?.goals) {
           extractCoinEnvelopeGoalsIntoPatch(meta.tableEnvelope.goals, goalsPatch, weeklyOverrides);
         }
-        if (rowMap._type === "header" || meta.isTableHeaderOnly) {
+        if (rowMap.get("_type") === "header" || meta.isTableHeaderOnly) {
           continue;
         }
-        const date = (rowMap.date_or_cycle || String(meta.date ?? "")).trim();
+        const date = (rowMap.get("date_or_cycle") || String(meta.date ?? "")).trim();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
           skippedRows += 1;
           continue;
@@ -682,18 +688,24 @@ export function parseFinanceCsvImport(
           typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s.trim()) ? s.trim() : undefined;
         entries.push({
           entryType: normalizeEntryType(
-            rowMap.secondary_assignee || String(meta.entryType ?? "expense"),
+            rowMap.get("secondary_assignee") || String(meta.entryType ?? "expense"),
           ),
-          category: (rowMap.group_or_tier || String(meta.category ?? "Geral")).slice(0, 64) || "Geral",
+          category:
+            (rowMap.get("group_or_tier") || String(meta.category ?? "Geral")).slice(0, 64) ||
+            "Geral",
           amountCents: parseAmountToCents(
-            rowMap.primary_assignee || rowMap.notes_or_payload || String(meta.amount ?? "0"),
+            rowMap.get("primary_assignee") ||
+              rowMap.get("notes_or_payload") ||
+              String(meta.amount ?? "0"),
           ),
           date,
           periodStart: dateOpt(meta.periodStart ?? meta.period_start),
           periodEnd: dateOpt(meta.periodEnd ?? meta.period_end),
           source: "csv_import",
-          sourceRef: rowMap._key || (typeof meta.id === "string" ? meta.id : undefined),
-          description: (rowMap.title_or_name || String(meta.description ?? "")).slice(0, 240) || undefined,
+          sourceRef: rowMap.get("_key") || (typeof meta.id === "string" ? meta.id : undefined),
+          description:
+            (rowMap.get("title_or_name") || String(meta.description ?? "")).slice(0, 240) ||
+            undefined,
         });
       }
     }
@@ -706,7 +718,7 @@ export function parseFinanceCsvImport(
   }
 
   const delimiter = detectedFormat === "excel_tabular" ? ";" : ",";
-  const rowsMarkerIdx = rawLines.findIndex((l) => /^##\s*ROWS\s*##$/i.test(l));
+  const rowsMarkerIdx = rawLines.findIndex((l) => extractBackupBannerName(l) === "ROWS");
   let headers: string[] = [];
   let inAuxMetadataBlock = false; // skips ## SCHEMA_COLUMNS ## and ## INVESTOR_PROFILE ##
 
@@ -715,29 +727,32 @@ export function parseFinanceCsvImport(
 
     // 1. OpenRide `# KEY=VALUE` header metadata lines
     if (line.startsWith("#")) {
-      if (/^##\s*(SCHEMA_COLUMNS|INVESTOR_PROFILE)\s*##$/i.test(line)) {
+      const bannerName = extractBackupBannerName(line);
+      if (bannerName === "SCHEMA_COLUMNS" || bannerName === "INVESTOR_PROFILE") {
         inAuxMetadataBlock = true;
         continue;
       }
-      if (/^##\s*ROWS\s*##$/i.test(line)) {
+      if (bannerName === "ROWS") {
         inAuxMetadataBlock = false;
         continue;
       }
-      const commentMatch = line.match(/^#\s*([A-Z0-9_]+)\s*=\s*(.+)$/);
-      if (commentMatch) {
-        const cKey = commentMatch[1]!.toUpperCase();
-        const cVal = commentMatch[2]!.trim();
-        if (cKey === "TIMEZONE" && cVal) goalsPatch.timezone = cVal;
-        else if (cKey === "MONTHLY_REVENUE_TARGET_BRL") {
-          goalsPatch.monthlyRevenueTargetCents = parseAmountToCents(cVal);
-        } else if (cKey === "MONTHLY_SURVIVAL_EXPENSE_BRL") {
-          goalsPatch.monthlySurvivalExpenseCents = parseAmountToCents(cVal);
-        } else if (cKey === "HOURLY_TARGET_BRL") {
-          goalsPatch.hourlyTargetCents = parseAmountToCents(cVal);
-        } else if (cKey === "WEEKLY_TARGET_BRL") {
-          goalsPatch.weeklyTargetCents = parseAmountToCents(cVal);
-        } else if (cKey === "DAILY_TARGET_BRL") {
-          goalsPatch.dailyTargetCents = parseAmountToCents(cVal);
+      const eqIdx = line.indexOf("=");
+      if (eqIdx > 1) {
+        const cKey = line.slice(1, eqIdx).trim().toUpperCase();
+        const cVal = line.slice(eqIdx + 1).trim();
+        if (cVal && /^[A-Z0-9_]+$/.test(cKey)) {
+          if (cKey === "TIMEZONE") goalsPatch.timezone = cVal;
+          else if (cKey === "MONTHLY_REVENUE_TARGET_BRL") {
+            goalsPatch.monthlyRevenueTargetCents = parseAmountToCents(cVal);
+          } else if (cKey === "MONTHLY_SURVIVAL_EXPENSE_BRL") {
+            goalsPatch.monthlySurvivalExpenseCents = parseAmountToCents(cVal);
+          } else if (cKey === "HOURLY_TARGET_BRL") {
+            goalsPatch.hourlyTargetCents = parseAmountToCents(cVal);
+          } else if (cKey === "WEEKLY_TARGET_BRL") {
+            goalsPatch.weeklyTargetCents = parseAmountToCents(cVal);
+          } else if (cKey === "DAILY_TARGET_BRL") {
+            goalsPatch.dailyTargetCents = parseAmountToCents(cVal);
+          }
         }
       }
       continue;
