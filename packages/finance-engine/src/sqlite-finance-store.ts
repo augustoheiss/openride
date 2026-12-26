@@ -15,6 +15,7 @@ import {
   UpdateFinanceGoalsInputSchema,
   UpdateVehicleTcoProfileInputSchema,
   VehicleTcoProfileSchema,
+  WeeklyGoalOverridesSchema,
   type CreateFinanceEntryInput,
   type DriverFinanceApiKeyRecord,
   type DriverFinanceGoals,
@@ -25,6 +26,7 @@ import {
   type UpdateVehicleTcoProfileInput,
   type VehicleTcoProfile,
   type WalletSummary,
+  type WeeklyGoalOverrides,
   type WorkSessionRecord,
 } from "./types.js";
 
@@ -68,6 +70,8 @@ interface GoalsRow {
   monthly_revenue_target_cents: number;
   monthly_survival_expense_cents: number;
   daily_target_cents: number;
+  weekly_target_cents: number | null;
+  weekly_goal_overrides_json: string | null;
   hourly_target_cents: number;
   reserve_target_cents: number;
   working_days_per_month: number;
@@ -221,6 +225,8 @@ export class SqliteDriverFinanceStore {
         monthly_revenue_target_cents INTEGER NOT NULL DEFAULT 800000,
         monthly_survival_expense_cents INTEGER NOT NULL DEFAULT 350000,
         daily_target_cents INTEGER NOT NULL DEFAULT 32000,
+        weekly_target_cents INTEGER NOT NULL DEFAULT 150000,
+        weekly_goal_overrides_json TEXT NOT NULL DEFAULT '{}',
         hourly_target_cents INTEGER NOT NULL DEFAULT 6000,
         reserve_target_cents INTEGER NOT NULL DEFAULT 1500000,
         working_days_per_month INTEGER NOT NULL DEFAULT 24,
@@ -259,6 +265,23 @@ export class SqliteDriverFinanceStore {
       CREATE INDEX IF NOT EXISTS idx_finance_api_keys_driver
         ON driver_finance_api_keys (driver_id, revoked_at_iso);
     `);
+
+    // Retrocompatible column migration for v0.7/v0.8 SQLite databases
+    const goalCols = new Set(
+      (
+        this.db.prepare(`PRAGMA table_info(driver_finance_goals)`).all() as Array<{ name: string }>
+      ).map((c) => c.name),
+    );
+    if (!goalCols.has("weekly_target_cents")) {
+      this.db.exec(
+        `ALTER TABLE driver_finance_goals ADD COLUMN weekly_target_cents INTEGER NOT NULL DEFAULT 150000;`,
+      );
+    }
+    if (!goalCols.has("weekly_goal_overrides_json")) {
+      this.db.exec(
+        `ALTER TABLE driver_finance_goals ADD COLUMN weekly_goal_overrides_json TEXT NOT NULL DEFAULT '{}';`,
+      );
+    }
   }
 
   private withImmediateTx<T>(fn: () => T): T {
@@ -680,8 +703,22 @@ export class SqliteDriverFinanceStore {
     if (!row) {
       return DriverFinanceGoalsSchema.parse({
         driverId,
+        weeklyTargetCents: 150_000,
+        weeklyGoalOverrides: {},
         updatedAtIso: new Date().toISOString(),
       });
+    }
+    let parsedOverrides: WeeklyGoalOverrides = {};
+    if (row.weekly_goal_overrides_json) {
+      try {
+        const rawObj = JSON.parse(row.weekly_goal_overrides_json);
+        const validated = WeeklyGoalOverridesSchema.safeParse(rawObj);
+        if (validated.success) {
+          parsedOverrides = validated.data;
+        }
+      } catch {
+        parsedOverrides = {};
+      }
     }
     return {
       driverId: row.driver_id,
@@ -689,6 +726,11 @@ export class SqliteDriverFinanceStore {
       monthlyRevenueTargetCents: row.monthly_revenue_target_cents,
       monthlySurvivalExpenseCents: row.monthly_survival_expense_cents,
       dailyTargetCents: row.daily_target_cents,
+      weeklyTargetCents:
+        typeof row.weekly_target_cents === "number" && Number.isFinite(row.weekly_target_cents)
+          ? row.weekly_target_cents
+          : Math.round(row.daily_target_cents * 7),
+      weeklyGoalOverrides: parsedOverrides,
       hourlyTargetCents: row.hourly_target_cents,
       reserveTargetCents: row.reserve_target_cents,
       workingDaysPerMonth: row.working_days_per_month,
@@ -703,6 +745,14 @@ export class SqliteDriverFinanceStore {
   ): DriverFinanceGoals {
     const patch = UpdateFinanceGoalsInputSchema.parse(rawPatch);
     const cur = this.getGoals(driverId);
+    const nextWeeklyTargetCents =
+      patch.weeklyTargetCents ??
+      cur.weeklyTargetCents ??
+      Math.round((patch.dailyTargetCents ?? cur.dailyTargetCents) * 7);
+    const nextOverrides: WeeklyGoalOverrides =
+      patch.weeklyGoalOverrides !== undefined
+        ? { ...patch.weeklyGoalOverrides }
+        : { ...(cur.weeklyGoalOverrides ?? {}) };
     const next: DriverFinanceGoals = {
       driverId,
       timezone: patch.timezone ? sanitizeTimezone(patch.timezone) : cur.timezone,
@@ -711,6 +761,8 @@ export class SqliteDriverFinanceStore {
       monthlySurvivalExpenseCents:
         patch.monthlySurvivalExpenseCents ?? cur.monthlySurvivalExpenseCents,
       dailyTargetCents: patch.dailyTargetCents ?? cur.dailyTargetCents,
+      weeklyTargetCents: nextWeeklyTargetCents,
+      weeklyGoalOverrides: nextOverrides,
       hourlyTargetCents: patch.hourlyTargetCents ?? cur.hourlyTargetCents,
       reserveTargetCents: patch.reserveTargetCents ?? cur.reserveTargetCents,
       workingDaysPerMonth: patch.workingDaysPerMonth ?? cur.workingDaysPerMonth,
@@ -721,13 +773,16 @@ export class SqliteDriverFinanceStore {
       .prepare(
         `INSERT INTO driver_finance_goals (
           driver_id, timezone, monthly_revenue_target_cents, monthly_survival_expense_cents,
-          daily_target_cents, hourly_target_cents, reserve_target_cents, working_days_per_month, updated_at_iso
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          daily_target_cents, weekly_target_cents, weekly_goal_overrides_json,
+          hourly_target_cents, reserve_target_cents, working_days_per_month, updated_at_iso
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(driver_id) DO UPDATE SET
           timezone = excluded.timezone,
           monthly_revenue_target_cents = excluded.monthly_revenue_target_cents,
           monthly_survival_expense_cents = excluded.monthly_survival_expense_cents,
           daily_target_cents = excluded.daily_target_cents,
+          weekly_target_cents = excluded.weekly_target_cents,
+          weekly_goal_overrides_json = excluded.weekly_goal_overrides_json,
           hourly_target_cents = excluded.hourly_target_cents,
           reserve_target_cents = excluded.reserve_target_cents,
           working_days_per_month = excluded.working_days_per_month,
@@ -739,6 +794,8 @@ export class SqliteDriverFinanceStore {
         next.monthlyRevenueTargetCents,
         next.monthlySurvivalExpenseCents,
         next.dailyTargetCents,
+        next.weeklyTargetCents ?? 150_000,
+        JSON.stringify(next.weeklyGoalOverrides ?? {}),
         next.hourlyTargetCents,
         next.reserveTargetCents,
         next.workingDaysPerMonth,

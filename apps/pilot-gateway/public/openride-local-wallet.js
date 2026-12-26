@@ -386,11 +386,15 @@ async function importCsv(driverId, csvText) {
     await upsertEntry(driverId, item, nowIso);
     importedCount += 1;
   }
+  if (decoded.goals) {
+    await saveGoals(driverId, decoded.goals);
+  }
   return {
     ok: true,
     detectedFormat: decoded.detectedFormat,
     importedCount,
     skippedRows: decoded.skippedRows,
+    importedGoals: Boolean(decoded.goals),
   };
 }
 
@@ -433,6 +437,8 @@ async function exportSnapshot(driverId) {
       monthlyRevenueTargetCents: goals.monthlyRevenueTargetCents,
       monthlySurvivalExpenseCents: goals.monthlySurvivalExpenseCents,
       dailyTargetCents: goals.dailyTargetCents,
+      weeklyTargetCents: goals.weeklyTargetCents,
+      weeklyGoalOverrides: goals.weeklyGoalOverrides || {},
       hourlyTargetCents: goals.hourlyTargetCents,
       reserveTargetCents: goals.reserveTargetCents,
       workingDaysPerMonth: goals.workingDaysPerMonth,

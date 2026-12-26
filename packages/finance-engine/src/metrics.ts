@@ -1,6 +1,8 @@
 import {
   countDaysInclusive,
   countOverlapDaysInclusive,
+  getIsoWeekKeyFromYmd,
+  getWeekCompetenceMonthFromYmd,
   toLocalYmd,
 } from "./date-utils.js";
 import type {
@@ -236,6 +238,33 @@ export function aggregateEntriesForWindow(
   };
 }
 
+/**
+ * Resolves the effective weekly revenue target in integer cents for a given date (`YYYY-MM-DD`).
+ * Precedence matches Assistente Moeda Coin Engine:
+ *   1. ISO week sprint override (`YYYY-Www`)
+ *   2. Competence month override (`YYYY-MM`, anchored on closing Sunday)
+ *   3. Year override (`YYYY`)
+ *   4. Global weekly target (`weeklyTargetCents`, falling back to `dailyTargetCents * 7`)
+ */
+export function resolveWeeklyGoalForDateCents(
+  ymd: string,
+  goals: DriverFinanceGoals,
+): number {
+  const overrides = goals.weeklyGoalOverrides;
+  if (overrides) {
+    const isoWeek = getIsoWeekKeyFromYmd(ymd);
+    if (overrides[isoWeek] !== undefined) return overrides[isoWeek]!;
+    const compYm = getWeekCompetenceMonthFromYmd(ymd);
+    if (overrides[compYm] !== undefined) return overrides[compYm]!;
+    const compYear = compYm.slice(0, 4);
+    if (overrides[compYear] !== undefined) return overrides[compYear]!;
+  }
+  if (typeof goals.weeklyTargetCents === "number" && Number.isFinite(goals.weeklyTargetCents)) {
+    return goals.weeklyTargetCents;
+  }
+  return Math.round((goals.dailyTargetCents || 0) * 7);
+}
+
 export function computeSurvivalMetrics(
   agg: WindowAggregation,
   window: WalletPeriodWindow,
@@ -246,7 +275,9 @@ export function computeSurvivalMetrics(
   const periodRevenueTargetCents =
     window.period === "day"
       ? goals.dailyTargetCents
-      : Math.round(goals.monthlyRevenueTargetCents * monthScale);
+      : window.period === "week"
+        ? resolveWeeklyGoalForDateCents(window.toDate, goals)
+        : Math.round(goals.monthlyRevenueTargetCents * monthScale);
 
   const survivalCoveragePct =
     periodTargetExpenseCents > 0

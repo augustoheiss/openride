@@ -45,6 +45,8 @@ export function createDefaultFinanceGoals(
     monthlyRevenueTargetCents: 600_000,
     monthlySurvivalExpenseCents: 350_000,
     dailyTargetCents: 25_000,
+    weeklyTargetCents: 150_000,
+    weeklyGoalOverrides: {},
     hourlyTargetCents: 4_500,
     reserveTargetCents: 1_000_000,
     workingDaysPerMonth: 22,

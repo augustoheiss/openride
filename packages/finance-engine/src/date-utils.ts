@@ -197,3 +197,28 @@ export function resolvePeriodWindow(input: {
     }
   }
 }
+
+/**
+ * Returns the ISO-8601 week key (`YYYY-Www`, e.g. `2026-W38`) for a `YYYY-MM-DD` date.
+ */
+export function getIsoWeekKeyFromYmd(ymd: string): string {
+  const d = parseYmdUtc(ymd);
+  const isoDay = d.getUTCDay() || 7; // Mon=1 .. Sun=7
+  d.setUTCDate(d.getUTCDate() + 4 - isoDay);
+  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  const weekNum = Math.ceil(((d.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  return `${d.getUTCFullYear()}-W${String(weekNum).padStart(2, "0")}`;
+}
+
+/**
+ * Returns the competence month (`YYYY-MM`) of the Mon–Sun week containing `ymd`,
+ * anchored on the closing Sunday (matches Coin Engine's consequent-month competence rule).
+ */
+export function getWeekCompetenceMonthFromYmd(ymd: string): string {
+  const d = parseYmdUtc(ymd);
+  const isoDay = d.getUTCDay() || 7;
+  const sunday = new Date(d.getTime() + (7 - isoDay) * 86_400_000);
+  const yyyy = String(sunday.getUTCFullYear()).padStart(4, "0");
+  const mm = String(sunday.getUTCMonth() + 1).padStart(2, "0");
+  return `${yyyy}-${mm}`;
+}
