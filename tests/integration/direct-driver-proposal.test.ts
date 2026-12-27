@@ -58,6 +58,9 @@ describe("Onda 9.2 — Link Público Permanente (/book/:driverId) & Proposta Dir
           state: "SP",
           baseLocation: { lat: -23.5614, lng: -46.6559 },
           termsAccepted: true,
+          vehicleModel: "Toyota Corolla",
+          vehicleColor: "Prata",
+          vehiclePlate: "ABC1D23",
         }),
       });
       expect(r.status).toBe(201);
@@ -268,6 +271,9 @@ describe("Onda 9.2 — Link Público Permanente (/book/:driverId) & Proposta Dir
           state: "SP",
           baseLocation: { lat: -23.5614, lng: -46.6559 },
           termsAccepted: true,
+          vehicleModel: "Toyota Corolla",
+          vehicleColor: "Prata",
+          vehiclePlate: "ABC1D23",
         }),
       });
       expect(r.status).toBe(201);

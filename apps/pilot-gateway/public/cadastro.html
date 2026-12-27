@@ -296,6 +296,46 @@
         <input id="baseLat" type="hidden" />
         <input id="baseLng" type="hidden" />
 
+        <div id="vehicleSectionWrap" style="margin-top:22px;padding:14px;border:1px solid var(--border-accent);border-radius:12px;background:var(--bg-subtle);">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <h2 style="margin:0;font-size:1.05rem;">3. Dados do Seu Veículo (Obrigatório · Privados)</h2>
+            <span class="pill" style="font-size:0.72rem;">🔒 Só pós-confirmação</span>
+          </div>
+          <p class="muted" style="margin:0 0 10px;font-size:0.82rem;">
+            Informe exatamente o que consta no <strong>CRLV-e</strong>. <strong>Privacidade LGPD:</strong> modelo, cor e placa ficam protegidos na sua conta e <strong>nunca</strong> aparecem no seu Agent ID / cartão público — são revelados ao passageiro apenas após confirmar a corrida, para conferência no embarque antes do Pix.
+          </p>
+          <div class="grid-3">
+            <div>
+              <label for="vehicleClass">Categoria</label>
+              <select id="vehicleClass">
+                <option value="sedan">Sedan</option>
+                <option value="suv">SUV</option>
+                <option value="executive">Executivo</option>
+                <option value="van">Van</option>
+              </select>
+            </div>
+            <div>
+              <label for="vehicleModel">Modelo do carro *</label>
+              <input id="vehicleModel" list="cadastroVehicleDatalist" required minlength="2" maxlength="60" placeholder="Ex.: Toyota Corolla" />
+              <datalist id="cadastroVehicleDatalist"></datalist>
+            </div>
+            <div>
+              <label for="vehicleYear">Ano (opcional)</label>
+              <input id="vehicleYear" type="number" min="1980" max="2035" placeholder="Ex.: 2023" />
+            </div>
+          </div>
+          <div class="grid-2" style="margin-top:8px;">
+            <div>
+              <label for="vehicleColor">Cor do carro *</label>
+              <input id="vehicleColor" required minlength="2" maxlength="30" placeholder="Ex.: Prata" />
+            </div>
+            <div>
+              <label for="vehiclePlate">Placa (Mercosul ou antiga) *</label>
+              <input id="vehiclePlate" required minlength="7" maxlength="10" placeholder="Ex.: ABC1D23" style="text-transform:uppercase;" />
+            </div>
+          </div>
+        </div>
+
         <div style="margin-top:14px;">
           <label class="check-row" id="hasEarRow">
             <input id="hasEar" type="checkbox" required />
@@ -319,48 +359,13 @@
 
         <details id="optionalSetupDetails" style="margin:18px 0 14px;padding:12px 14px;border:1px solid var(--border);border-radius:12px;background:var(--bg-subtle);">
           <summary style="cursor:pointer;font-weight:700;font-size:0.92rem;color:var(--text);">
-            ⚙️ Personalizar carro, tarifas e Pix agora (opcional — já vem configurado)
+            ⚙️ Personalizar tarifas e Pix agora (opcional — já vem configurado)
           </summary>
           <p class="muted" style="margin:8px 0 12px;font-size:0.82rem;">
-            Você pode pular esta parte agora e editar tudo no seu painel. Já deixamos valores padrão (R$ 3,50/km · mínima R$ 30,00) — e ao enviar o PDF do CRLV-e no painel, modelo, ano, cor e placa são preenchidos automaticamente.
+            Você pode pular esta parte agora e editar tudo depois no seu painel. Já deixamos valores padrão (R$ 3,50/km · mínima R$ 30,00).
           </p>
 
-          <h3 style="margin-top:10px;font-size:1rem;">Seu Veículo</h3>
-          <div class="grid-3">
-            <div>
-              <label for="vehicleClass">Categoria</label>
-              <select id="vehicleClass">
-                <option value="sedan">Sedan</option>
-                <option value="suv">SUV</option>
-                <option value="executive">Executivo</option>
-                <option value="van">Van</option>
-              </select>
-            </div>
-            <div>
-              <label for="vehicleModel">Modelo (opcional)</label>
-              <input id="vehicleModel" list="cadastroVehicleDatalist" maxlength="60" placeholder="Ex.: Toyota Corolla" />
-              <datalist id="cadastroVehicleDatalist"></datalist>
-            </div>
-            <div>
-              <label for="vehicleYear">Ano (opcional)</label>
-              <input id="vehicleYear" type="number" min="1980" max="2035" placeholder="Ex.: 2023" />
-            </div>
-          </div>
-          <div class="grid-2" style="margin-top:8px;">
-            <div>
-              <label for="vehicleColor">Cor (opcional)</label>
-              <input id="vehicleColor" maxlength="30" placeholder="Ex.: Prata" />
-            </div>
-            <div>
-              <label for="vehiclePlate">Placa (privada · só pós-confirmação)</label>
-              <input id="vehiclePlate" maxlength="10" placeholder="Ex.: ABC1D23" style="text-transform:uppercase;" />
-            </div>
-          </div>
-          <div class="muted" style="margin-top:4px;font-size:0.8rem;">
-            Privacidade LGPD: a placa fica protegida no servidor e <strong>nunca</strong> aparece na lista pública — só é mostrada ao passageiro depois que a corrida é confirmada.
-          </div>
-
-          <h3 style="margin-top:18px;font-size:1rem;">Suas Tarifas (100% para você)</h3>
+          <h3 style="margin-top:10px;font-size:1rem;">Suas Tarifas (100% para você)</h3>
           <div class="grid-2">
             <div>
               <label for="pricePerKm">Preço por km (R$)</label>

@@ -256,6 +256,9 @@ describe("Wave 16A — Sovereign Ed25519 Identity, Signed AgentCards, LGPD Attes
         baseLocation: { lat: -25.4284, lng: -49.2733 },
         hasEarDeclaration: true,
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(regRes.status).toBe(201);

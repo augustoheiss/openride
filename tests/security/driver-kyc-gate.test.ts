@@ -67,6 +67,9 @@ describe("Onda 5 — Gate CNH + EAR, Cofre AES-256-GCM, Expurgo LGPD, Convite Fe
         city: "São Paulo",
         state: "SP",
         baseLocation: { lat: -23.5614, lng: -46.6559 },
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(noInvite.status).toBe(403);
@@ -85,6 +88,9 @@ describe("Onda 5 — Gate CNH + EAR, Cofre AES-256-GCM, Expurgo LGPD, Convite Fe
         baseLocation: { lat: -23.5614, lng: -46.6559 },
         pixKey: "pix-alpha-kyc@example.com",
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(regOk.status).toBe(201);

@@ -6,6 +6,7 @@ import { z } from "zod";
 import {
   ServiceRoleSchema,
   TowTruckCapabilitiesSchema,
+  aggregateRoleCompliance,
   type CnhCategory,
   type DriverVerificationRecord,
   type DriverVerificationStatus,
@@ -82,6 +83,55 @@ export interface DriverVehicleInfo {
   plate?: string;
   year?: number;
   features?: VehicleFeatureCode[];
+}
+
+export type VehicleMissingField = "model" | "color" | "plate";
+
+export interface VehicleReadinessStatus {
+  /** True when any active service role requires a registered vehicle (CRLV-e). */
+  required: boolean;
+  /** True when the driver is eligible to receive quotes/bookings regarding vehicle identification. */
+  complete: boolean;
+  /** Required vehicle fields still missing (model, color, plate). */
+  missingFields: VehicleMissingField[];
+}
+
+export function evaluateDriverVehicleReadiness(
+  vehicle: DriverVehicleInfo | undefined,
+  serviceRoles?: ReadonlyArray<string>,
+): VehicleReadinessStatus {
+  const compliance = aggregateRoleCompliance(
+    serviceRoles && serviceRoles.length > 0 ? serviceRoles : ["mobility.passenger.private"],
+  );
+  if (!compliance.crlvRequired) {
+    return { required: false, complete: true, missingFields: [] };
+  }
+  const missingFields: VehicleMissingField[] = [];
+  const model = typeof vehicle?.model === "string" ? vehicle.model.trim() : "";
+  const color = typeof vehicle?.color === "string" ? vehicle.color.trim() : "";
+  const plate = normalizeBrazilLicensePlate(vehicle?.plate);
+  if (model.length < 2) missingFields.push("model");
+  if (color.length < 2) missingFields.push("color");
+  if (!plate) missingFields.push("plate");
+  return {
+    required: true,
+    complete: missingFields.length === 0,
+    missingFields,
+  };
+}
+
+export function formatMissingVehicleFieldsPtBr(
+  missingFields: ReadonlyArray<VehicleMissingField>,
+): string {
+  const labels: Record<VehicleMissingField, string> = {
+    model: "modelo do carro",
+    color: "cor do carro",
+    plate: "placa do carro",
+  };
+  const mapped = missingFields.map((f) => labels[f]);
+  if (mapped.length <= 1) return mapped[0] ?? "";
+  if (mapped.length === 2) return `${mapped[0]} e ${mapped[1]}`;
+  return `${mapped.slice(0, -1).join(", ")} e ${mapped[mapped.length - 1]}`;
 }
 
 export interface DriverProfilePrivacy {

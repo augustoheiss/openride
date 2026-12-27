@@ -232,6 +232,9 @@ describe("Wave 13.1 — Security Audit Regression Suite (Waves 10–13 Hardening
         hasEarDeclaration: true,
         hasAppInsuranceDeclaration: true,
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(regRes.status).toBe(201);
@@ -463,6 +466,9 @@ describe("Wave 13.1 — Security Audit Regression Suite (Waves 10–13 Hardening
         hasEarDeclaration: true,
         hasAppInsuranceDeclaration: true,
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     const drvCookie = extractCookieHeader(drvReg);
@@ -737,6 +743,9 @@ describe("Wave 13.1 — Security Audit Regression Suite (Waves 10–13 Hardening
         hasEarDeclaration: true,
         hasAppInsuranceDeclaration: true,
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     const drvCookie = extractCookieHeader(drvReg);

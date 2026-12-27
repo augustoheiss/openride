@@ -221,11 +221,17 @@ jobs:
             }
 
             if [ "${SCENARIO}" != "fresh" ]; then
-              curl -fsS "http://127.0.0.1:4199/api/public/drivers" | grep -q "drv-legacy-sp-001" || {
-                echo "::error::Legacy approved driver drv-legacy-sp-001 missing after ${SCENARIO} upgrade!"
+              # Legacy v0.7/v0.8 drivers lacked vehicle identification (model/color/plate) and must stay gated in pending_vehicle until updated
+              curl -fsS "http://127.0.0.1:4199/api/public/drivers/drv-legacy-sp-001/status" | grep -q '"status":"pending_vehicle"' || {
+                echo "::error::Legacy approved driver drv-legacy-sp-001 did not report pending_vehicle after ${SCENARIO} upgrade!"
                 docker logs --tail 80 "${CONTAINER}" 2>&1 || true
                 exit 1
               }
+              if curl -fsS "http://127.0.0.1:4199/api/public/drivers" | grep -q "drv-legacy-sp-001"; then
+                echo "::error::Legacy driver drv-legacy-sp-001 without plate/model/color leaked into /api/public/drivers!"
+                docker logs --tail 80 "${CONTAINER}" 2>&1 || true
+                exit 1
+              fi
               # Verify online SQLite VACUUM INTO backup works inside the pruned production container (zero tsx!)
               docker exec "${CONTAINER}" node scripts/dist/scripts/backup-sqlite.js --mode=real --data-dir=/app/data/pilot-real --backup-dir=/app/backups
             fi

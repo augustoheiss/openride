@@ -68,7 +68,41 @@ describe("Matriz Permanente de Migração SQLite (v0.7 & v0.8 -> Atual)", () => 
         expect(res.status, `GET ${route} after ${legacyVersion} upgrade`).toBe(200);
       }
 
-      // 2. Approved legacy driver MUST be booted & visible in /api/public/drivers
+      // 2. Legacy v0.7/v0.8 driver has no vehicle plate/model/color -> MUST stay gated (pending_vehicle) until updated!
+      const drvResBefore = await fetch(`${gw.url}/api/public/drivers`);
+      expect(drvResBefore.status).toBe(200);
+      const drvJsonBefore = (await drvResBefore.json()) as {
+        mode: string;
+        drivers: Array<{ driverId: string; displayName: string }>;
+        landmarks: unknown[];
+      };
+      expect(drvJsonBefore.mode).toBe("real");
+      expect(drvJsonBefore.landmarks).toEqual([]);
+      expect(drvJsonBefore.drivers.some((d) => d.driverId === LEGACY_DRIVER_ID)).toBe(false);
+
+      const legacyStatusRes = await fetch(`${gw.url}/api/public/drivers/${LEGACY_DRIVER_ID}/status`);
+      expect(legacyStatusRes.status).toBe(200);
+      const legacyStatusJson = (await legacyStatusRes.json()) as { status: string; driverId: string };
+      expect(legacyStatusJson.status).toBe("pending_vehicle");
+
+      // Once legacy driver registers mandatory vehicle info (model/color/plate), it activates immediately!
+      const legacySession = gw.auth.createSession(LEGACY_DRIVER_ID, true);
+      const vehSaveRes = await fetch(`${gw.url}/api/me/vehicle`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `openride_session=${encodeURIComponent(legacySession.rawToken)}`,
+        },
+        body: JSON.stringify({
+          model: "Toyota Corolla",
+          color: "Prata",
+          plate: "ABC1D23",
+        }),
+      });
+      expect(vehSaveRes.status).toBe(200);
+      const vehSaveJson = (await vehSaveRes.json()) as { agentActive: boolean };
+      expect(vehSaveJson.agentActive).toBe(true);
+
       const drvRes = await fetch(`${gw.url}/api/public/drivers`);
       expect(drvRes.status).toBe(200);
       const drvJson = (await drvRes.json()) as {
@@ -76,8 +110,6 @@ describe("Matriz Permanente de Migração SQLite (v0.7 & v0.8 -> Atual)", () => 
         drivers: Array<{ driverId: string; displayName: string }>;
         landmarks: unknown[];
       };
-      expect(drvJson.mode).toBe("real");
-      expect(drvJson.landmarks).toEqual([]);
       expect(drvJson.drivers.some((d) => d.driverId === LEGACY_DRIVER_ID)).toBe(true);
 
       // 3. auth.sqlite migration checks: public_slug index, terms/cloud columns & preserved account

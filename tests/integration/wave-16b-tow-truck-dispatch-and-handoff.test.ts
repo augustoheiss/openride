@@ -220,6 +220,9 @@ describe("Wave 16B — Guinchos & Socorro Automotivo (Tow Truck PolicyGuard, Non
           hasEarDeclaration: opts.hasEarDeclaration,
           towTruckCapabilities: opts.towTruckCapabilities,
           termsAccepted: true,
+          vehicleModel: "Toyota Corolla",
+          vehicleColor: "Prata",
+          vehiclePlate: "ABC1D23",
         }),
       });
       expect(reg.status).toBe(201);

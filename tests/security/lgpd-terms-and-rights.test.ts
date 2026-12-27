@@ -152,6 +152,9 @@ describe("Onda 8.2 — Termos de Uso, Política LGPD (/termos & /privacidade) & 
         hasAppInsuranceDeclaration: true,
         termsAccepted: true,
         termsVersion: CURRENT_TERMS_VERSION,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(regRes.status).toBe(201);
@@ -389,6 +392,9 @@ describe("Onda 8.2 — Termos de Uso, Política LGPD (/termos & /privacidade) & 
         baseLocation: { lat: -25.4284, lng: -49.2733 },
         termsAccepted: true,
         termsVersion: "2026-12-20-v4",
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(reg.status).toBe(201);

@@ -69,6 +69,9 @@ async function registerDriver(
         "mobility.passenger.private",
         "mobility.carpool.cost_share",
       ],
+      vehicleModel: "Toyota Corolla",
+      vehicleColor: "Prata",
+      vehiclePlate: "ABC1D23",
     }),
   });
   expect(res.status).toBe(201);

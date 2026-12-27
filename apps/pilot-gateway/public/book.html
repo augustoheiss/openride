@@ -953,15 +953,25 @@
 
         <div id="pixContainer" class="hidden" style="margin-top:16px;padding-top:14px;border-top:1px dashed var(--border);">
           <div class="muted"><strong id="pixLabel">Pix (QR Code + Copia e Cola — Padrão BCB, direto ao motorista):</strong></div>
-          <div class="muted" id="pixRefundNotice" style="font-size:0.8rem;margin:6px 0 8px;">
-            ℹ️ No modo <strong>Pagar no Embarque via Pix Direto</strong>, pague ao confirmar o embarque com o motorista. Qualquer acerto ou eventual estorno é feito manualmente diretamente com o motorista.
+          <div id="pixBoardingGateWrap" class="notice-box hidden" style="margin:10px 0;border-color:rgba(245,158,11,0.65);background:rgba(245,158,11,0.09);">
+            <strong style="color:var(--text);display:block;margin-bottom:4px;">🛡️ Conferência obrigatória no embarque antes de fazer o PIX</strong>
+            <div id="pixBoardingVehicleChecklist" style="font-size:0.84rem;margin-bottom:8px;"></div>
+            <label class="check-row" style="margin:0;cursor:pointer;">
+              <input id="pixBoardingConfirmCheck" type="checkbox" />
+              <span><strong>Conferi pessoalmente no embarque</strong> o modelo, a cor, a placa do carro e o motorista — liberar QR Code e Pix Copia e Cola.</span>
+            </label>
           </div>
-          <div id="driverPixQrWrap" class="driver-qr-box hidden">
-            <img id="driverPixQrImg" alt="QR Code Pix direto para o motorista" />
-            <div class="driver-qr-caption" id="driverPixQrCaption">Escaneie no app do seu banco</div>
+          <div id="pixPayloadRevealWrap">
+            <div class="muted" id="pixRefundNotice" style="font-size:0.8rem;margin:6px 0 8px;">
+              ℹ️ No modo <strong>Pagar no Embarque via Pix Direto</strong>, pague ao confirmar o embarque com o motorista. Qualquer acerto ou eventual estorno é feito manualmente diretamente com o motorista.
+            </div>
+            <div id="driverPixQrWrap" class="driver-qr-box hidden">
+              <img id="driverPixQrImg" alt="QR Code Pix direto para o motorista" />
+              <div class="driver-qr-caption" id="driverPixQrCaption">Escaneie no app do seu banco</div>
+            </div>
+            <div class="pix-box" id="pixPayloadBox"></div>
+            <button type="button" class="secondary" data-action="copyPix">Copiar Pix Copia e Cola</button>
           </div>
-          <div class="pix-box" id="pixPayloadBox"></div>
-          <button type="button" class="secondary" data-action="copyPix">Copiar Pix Copia e Cola</button>
         </div>
 
         <div id="rideChatWrap" class="hidden" style="margin-top:16px;padding-top:14px;border-top:1px dashed var(--border);">

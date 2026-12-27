@@ -153,6 +153,9 @@ describe("Wave 16C — Carona Solidária Estilo BlaBlaCar (Teto Legal Não-Lucra
         pixKey: "carona-lucas@example.com",
         hasEarDeclaration: false,
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(reg.status).toBe(201);

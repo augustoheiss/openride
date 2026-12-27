@@ -4,6 +4,7 @@ import {
   CURRENT_TERMS_VERSION,
   buildClearSessionCookieHeader,
   buildClearTrustedDeviceCookieHeader,
+  formatMissingVehicleFieldsPtBr,
   type AuthenticatedDriver,
   type ModelMatchAlertScope,
 } from "../driver-auth.js";
@@ -105,6 +106,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
     enforceAllApprovedCnhValidity,
     executeSafeCancellation,
     getDriverSession,
+    getDriverVehicleReadiness,
     getOrCreateDriverFinanceStore,
     getPublicBaseUrl,
     getRequiredKycKindsForDriver,
@@ -139,6 +141,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
     rideChat,
     safetyVault,
     strictRideLifecycle,
+    syncDriverPublishState,
     telemetry,
     traces,
     trackDriverEphemeralId,
@@ -161,7 +164,9 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         session.driverId,
         requireKyc ? "PENDING_DOCUMENTS" : "APPROVED",
       );
-      const activeSlots = srv ? srv.ledger.listActiveSlots(srv.driverId) : [];
+      const vehicleReadiness = getDriverVehicleReadiness(session.driverId, policy);
+      const driverLedger = srv?.ledger ?? multiplexer.sharedLedger;
+      const activeSlots = driverLedger.listActiveSlots(session.driverId);
       const activeBookingIds = activeSlots
         .filter((s) => s.status === "CONFIRMED")
         .map((s) => s.bookingId)
@@ -267,12 +272,13 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           getRequiredKycKindsForDriver(session.driverId),
         ),
         vehicle: auth.getVehicleInfo(session.driverId),
+        vehicleReadiness,
         profilePrivacy: auth.getDriverProfilePrivacy(session.driverId),
         hasAvatar: avatarStore.hasAvatar(session.driverId),
         avatarUrl: avatarStore.hasAvatar(session.driverId)
           ? `/api/public/drivers/${encodeURIComponent(session.driverId)}/avatar`
           : undefined,
-        completedRidesCount: srv ? (srv.ledger.countCompletedRides?.(srv.driverId) ?? 0) : 0,
+        completedRidesCount: driverLedger.countCompletedRides?.(session.driverId) ?? 0,
         twoFactor: auth.getTwoFactorStatus(session.driverId, nowFn().getTime()),
         trustedDevices: auth.listTrustedDevices(session.driverId, nowFn().getTime()),
         onlineState: auth.getDriverOnlineState(session.driverId),
@@ -283,12 +289,13 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         policy,
         activeSlots,
         ...(() => {
-          const rawSettlements = srv ? srv.ledger.listBookingSettlements(srv.driverId) : [];
-          const rawTrackings = srv ? srv.ledger.listBookingTrackings(srv.driverId) : [];
+          const rawSettlements = driverLedger.listBookingSettlements(session.driverId);
+          const rawTrackings = driverLedger.listBookingTrackings(session.driverId);
           const activeBookingIdSet = new Set(activeBookingIds);
-          const contactsByBooking: Record<string, string> = srv
-            ? { ...openRideBoard.getClaimedContactsForDriver(srv.driverId, activeBookingIds) }
-            : {};
+          const contactsByBooking: Record<string, string> =
+            activeBookingIds.length > 0
+              ? { ...openRideBoard.getClaimedContactsForDriver(session.driverId, activeBookingIds) }
+              : {};
           const notesByBooking: Record<string, string> = {};
           for (const t of rawTrackings) {
             const isActiveBooking =
@@ -1199,15 +1206,23 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       }
 
       const activeAttestations = agentIdentities.listActiveAttestationJws(session.driverId, nowMs);
-      const updated = srv
-        ? multiplexer.registerDriver(nextPolicy, {
-            identity: agentIdRecord,
-            attestations: activeAttestations,
-          }).policy
-        : nextPolicy;
+      const vehicleReadinessAfter = getDriverVehicleReadiness(session.driverId, nextPolicy);
+      const updated =
+        srv && vehicleReadinessAfter.complete
+          ? multiplexer.registerDriver(nextPolicy, {
+              identity: agentIdRecord,
+              attestations: activeAttestations,
+            }).policy
+          : nextPolicy;
       saveDriverPolicyAtomic(policyFile, updated);
 
-      if (srv) {
+      let agentActive = Boolean(srv);
+      if (srv && !vehicleReadinessAfter.complete) {
+        await decommissionDriverAgent(session.driverId);
+        agentActive = false;
+      } else if (!srv && vehicleReadinessAfter.complete) {
+        agentActive = await syncDriverPublishState(session.driverId, updated);
+      } else if (srv) {
         await directory
           .registerAgent({
             url: srv.url,
@@ -1222,6 +1237,8 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       const pubBase = getPublicBaseUrl(req);
       return res.json({
         ok: true,
+        agentActive,
+        vehicleReadiness: vehicleReadinessAfter,
         primaryRole: updated.primaryRole,
         serviceRoles: updated.serviceRoles,
         jobTitle: updated.jobTitle,
@@ -1253,7 +1270,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       });
     });
 
-  router.post("/api/me/verification/documents", requireOwnDriverSession, (req, res) => {
+  router.post("/api/me/verification/documents", requireOwnDriverSession, async (req, res) => {
       const session = getDriverSession(req);
       const rateKey = `kyc:${session.driverId}`;
       const rate = kycUploadRateLimiter.check(rateKey);
@@ -1324,6 +1341,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
               }
               if (autoFilledVehicleFields.length > 0) {
                 auth.updateVehicleInfo(session.driverId, patch);
+                await syncDriverPublishState(session.driverId);
               }
             } catch {
               // Best-effort auto-fill: never fail KYC upload if extracted plate/year doesn't match strict format
@@ -1371,6 +1389,8 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           readyForReview,
           extractedMetadata,
           autoFilledVehicleFields,
+          vehicleReadiness: getDriverVehicleReadiness(session.driverId),
+          agentActive: drivers.has(session.driverId),
         });
       } catch (err) {
         if (err instanceof KycDocumentValidationError) {
@@ -3051,6 +3071,15 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         const nowMs = nowFn().getTime();
         const isCnhExpired = v?.status === "SUSPENDED" && Boolean(v.cnhExpiresAtIso && Date.parse(v.cnhExpiresAtIso) <= nowMs);
         const isCrlvExpired = v?.status === "SUSPENDED" && Boolean(v.crlvExpiresAtIso && Date.parse(v.crlvExpiresAtIso) <= nowMs);
+        const gpsVehReadiness = getDriverVehicleReadiness(session.driverId);
+        const kycReady = !requireKyc || v?.status === "APPROVED";
+        if (kycReady && !gpsVehReadiness.complete) {
+          return res.status(403).json({
+            code: "DRIVER_VEHICLE_INCOMPLETE",
+            missingVehicleFields: gpsVehReadiness.missingFields,
+            error: `Cadastre ${formatMissingVehicleFieldsPtBr(gpsVehReadiness.missingFields)} em Configurações → Veículo antes de ficar online para receber corridas.`,
+          });
+        }
         return res.status(403).json({
           code: isCnhExpired ? "DRIVER_CNH_EXPIRED" : isCrlvExpired ? "DRIVER_CRLV_EXPIRED" : "DRIVER_NOT_VERIFIED",
           error: isCnhExpired

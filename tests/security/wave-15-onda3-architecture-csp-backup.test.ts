@@ -121,6 +121,9 @@ describe("Wave 15 (Onda 3) — A2A Multiplexing, Encrypted Off-Site Backup, Stri
           minNetPerKmCents: 100,
           hasEarDeclaration: true,
           termsAccepted: true,
+          vehicleModel: "Toyota Corolla",
+          vehicleColor: "Prata",
+          vehiclePlate: "ABC1D23",
         }),
       });
       expect(regRes.status).toBe(201);

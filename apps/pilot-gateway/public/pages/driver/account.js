@@ -627,26 +627,48 @@ export async function acceptLatestTerms() {
 
 export async function saveVehicleInfo() {
   const msg = document.getElementById("vehicleMsg");
-  msg.textContent = "Salvando dados do veículo...";
+  const model = document.getElementById("meVehicleModel").value.trim();
   const yearRaw = document.getElementById("meVehicleYear")?.value?.trim() || "";
+  const color = document.getElementById("meVehicleColor").value.trim();
+  const plate = document.getElementById("meVehiclePlate").value.trim().toUpperCase();
   const features = Array.from(document.querySelectorAll("input[name='meVehicleFeature']:checked")).map((cb) => cb.value);
+
+  const missingClient = [];
+  if (model.length < 2) missingClient.push("modelo do carro");
+  if (color.length < 2) missingClient.push("cor do carro");
+  const cleanPlate = plate.replace(/[^A-Z0-9]/g, "");
+  if (!/^[A-Z]{3}\d[A-Z0-9]\d{2}$/.test(cleanPlate)) missingClient.push("placa válida (ex.: ABC1D23 ou ABC-1234)");
+  if (state.vehicleReadinessRequired !== false && missingClient.length > 0) {
+    msg.innerHTML = `<span class="err">Para receber cotações e corridas, informe ${escapeHtml(missingClient.join(", "))}.</span>`;
+    return;
+  }
+
+  msg.textContent = "Salvando dados do veículo...";
   try {
     const res = await fetch("/api/me/vehicle", {
       method: "PUT",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: document.getElementById("meVehicleModel").value.trim(),
+        model,
         year: yearRaw ? Number(yearRaw) : null,
-        color: document.getElementById("meVehicleColor").value.trim(),
-        plate: document.getElementById("meVehiclePlate").value.trim(),
+        color,
+        plate,
         features,
       }),
     });
     const data = await res.json();
     if (res.ok) {
-      msg.innerHTML = `<span class="ok">Dados e diferenciais do veículo salvos (placa cifrada com segurança)!</span>`;
-      if (window.openrideToast) window.openrideToast("Veículo atualizado!", "success");
+      const liberatedNote = data.agentActive
+        ? " Seu perfil já está LIBERADO para clientes cotarem e agendarem corridas com você!"
+        : " Dados salvos com segurança (assim que sua CNH+EAR e CRLV-e forem aprovados, seu perfil será liberado automaticamente).";
+      msg.innerHTML = `<span class="ok">Dados do veículo salvos (placa cifrada na sua conta — nunca exibida no Agent ID/cartão público)!${escapeHtml(liberatedNote)}</span>`;
+      if (window.openrideToast) {
+        window.openrideToast(
+          data.agentActive ? "Veículo salvo e perfil liberado para corridas!" : "Veículo atualizado!",
+          "success",
+        );
+      }
       await loadDashboard();
     } else {
       msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Erro ao salvar veículo.")}</span>`;

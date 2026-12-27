@@ -94,6 +94,9 @@ async function registerDriver(
       hasEarDeclaration: true,
       hasAppInsuranceDeclaration: true,
       termsAccepted: true,
+      vehicleModel: "Toyota Corolla",
+      vehicleColor: "Prata",
+      vehiclePlate: "ABC1D23",
     }),
   });
   expect(regRes.status).toBe(201);

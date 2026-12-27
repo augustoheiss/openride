@@ -8,6 +8,7 @@ import {
   isRoleEnabled,
   matchesServiceRoleFilter,
 } from "@openride/protocol";
+import { formatMissingVehicleFieldsPtBr } from "../driver-auth.js";
 import { getClientIp } from "../gateway-helpers.js";
 import { type GatewayRouteContext } from "./gateway-context.js";
 
@@ -30,11 +31,13 @@ export function createCarpoolRouter(ctx: GatewayRouteContext): express.Router {
     enabledRoles,
     enforceAllApprovedCnhValidity,
     getDriverSession,
+    getDriverVehicleReadiness,
     getPublicBaseUrl,
     liveNotifications,
     nowFn,
     openRequestRateLimiter,
     publicConfirmRateLimiter,
+    requireKyc,
     requireOwnDriverSession,
     requirePassengerAuth,
     resolveSessionPassenger,
@@ -62,6 +65,15 @@ export function createCarpoolRouter(ctx: GatewayRouteContext): express.Router {
     await enforceAllApprovedCnhValidity();
     const srv = drivers.get(session.driverId);
     if (!srv) {
+      const ver = auth.getVerificationRecord(session.driverId);
+      const vehReady = getDriverVehicleReadiness(session.driverId);
+      if ((!requireKyc || ver?.status === "APPROVED") && !vehReady.complete) {
+        return res.status(403).json({
+          code: "DRIVER_VEHICLE_INCOMPLETE",
+          missingVehicleFields: vehReady.missingFields,
+          error: `Cadastre ${formatMissingVehicleFieldsPtBr(vehReady.missingFields)} em Configurações → Veículo antes de publicar rotas de carona solidária.`,
+        });
+      }
       return res.status(403).json({
         code: "DRIVER_NOT_VERIFIED",
         error: "Sua CNH e CRLV-e precisam estar verificados para publicar rotas de carona solidária.",

@@ -168,6 +168,9 @@ describe("Onda 6.5 — Production Hardening Regression Suite (P0 + P1 + P2)", ()
         baseLocation: { lat: -23.5614, lng: -46.6559 },
         pixKey: "hardened-pix@openride.dev",
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(regRes.status).toBe(201);

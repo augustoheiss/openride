@@ -64,6 +64,9 @@ describe("Onda 9.3 — Carteira do Motorista End-to-End, API Assistente Moeda (/
         baseLocation: { lat: -23.5614, lng: -46.6559 },
         operatingCostPerKmCents: 90,
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(reg.status).toBe(201);

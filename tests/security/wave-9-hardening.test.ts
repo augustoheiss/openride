@@ -154,6 +154,9 @@ describe("Onda 9.1 — Blindagem P0/P1 (XSS, SSRF, Rate-Limit, Termos, Schedule 
         baseLocation: { lat: -23.5614, lng: -46.6559 },
         pixKey: "sec-pix@openride.dev",
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(reg.status).toBe(201);
@@ -355,6 +358,9 @@ describe("Onda 9.1 — Blindagem P0/P1 (XSS, SSRF, Rate-Limit, Termos, Schedule 
         state: "SP",
         baseLocation: { lat: -23.5614, lng: -46.6559 },
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     const cookieA = cookiePair(regA.headers.get("set-cookie"));
@@ -371,6 +377,9 @@ describe("Onda 9.1 — Blindagem P0/P1 (XSS, SSRF, Rate-Limit, Termos, Schedule 
         state: "SP",
         baseLocation: { lat: -23.566, lng: -46.662 },
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     const idB = ((await regB.json()) as { driver: { driverId: string } }).driver.driverId;

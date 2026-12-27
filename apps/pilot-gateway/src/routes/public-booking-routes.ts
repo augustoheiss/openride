@@ -22,7 +22,7 @@ import {
   type PaymentMethod,
   type RideQuoteOffer,
 } from "@openride/protocol";
-import { CURRENT_TERMS_VERSION } from "../driver-auth.js";
+import { CURRENT_TERMS_VERSION, formatMissingVehicleFieldsPtBr } from "../driver-auth.js";
 import { BRAZIL_VEHICLE_CATALOG, VEHICLE_FEATURE_OPTIONS, type VehicleFeatureCode } from "../vehicle-catalog.js";
 import { AvatarValidationError } from "../avatar-store.js";
 import {
@@ -94,6 +94,7 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
     executeSafeCancellation,
     gatewayMandateKeys,
     geocoder,
+    getDriverVehicleReadiness,
     getPublicBaseUrl,
     googleOAuth,
     guardedGeocoder,
@@ -282,15 +283,24 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
       if (acc) {
         const verification = auth.getVerificationRecord(driverId);
         const isSuspended = verification?.status === "SUSPENDED";
+        const isPendingKyc = requireKyc && verification?.status !== "APPROVED";
+        const vehicleReadiness = getDriverVehicleReadiness(driverId);
+        const isPendingVehicle = !isSuspended && !isPendingKyc && !vehicleReadiness.complete;
         // RT-P2-11: Omit city and generalize suspended reason (never disclose documentary/disciplinary status publicly)
         return res.json({
-          status: isSuspended ? "suspended" : "pending_verification",
+          status: isSuspended
+            ? "suspended"
+            : isPendingVehicle
+              ? "pending_vehicle"
+              : "pending_verification",
           driverId: acc.driverId,
           publicSlug,
           displayName: acc.displayName,
           message: isSuspended
             ? "Este link está temporariamente indisponível para agendamento direto. Você pode publicar sua viagem para outros motoristas verificados da região."
-            : "O link deste motorista ainda está em verificação. Assim que liberado, o agendamento direto funcionará automaticamente neste mesmo link permanente.",
+            : isPendingVehicle
+              ? "Este motorista ainda precisa finalizar o cadastro obrigatório de identificação do veículo (modelo, cor e placa) para conferência no embarque. Assim que concluir, o agendamento direto ficará liberado automaticamente neste mesmo link."
+              : "O link deste motorista ainda está em verificação. Assim que liberado, o agendamento direto funcionará automaticamente neste mesmo link permanente.",
         });
       }
 
@@ -632,9 +642,30 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
           }
         }
 
+        if (targetDriverId && auth.getAccountPrivacyRecord(targetDriverId)) {
+          const vehicleReadiness = getDriverVehicleReadiness(targetDriverId);
+          if (!vehicleReadiness.complete) {
+            return res.status(403).json({
+              code: "DRIVER_VEHICLE_INCOMPLETE",
+              missingVehicleFields: vehicleReadiness.missingFields,
+              error: `Este motorista ainda não cadastrou os dados obrigatórios do veículo (${formatMissingVehicleFieldsPtBr(vehicleReadiness.missingFields)}) para conferência no embarque. Escolha outro motorista ou publique um Pedido Aberto.`,
+            });
+          }
+        }
+
         const localSrv = targetDriverId
           ? drivers.get(targetDriverId)
           : [...drivers.values()][0];
+        if (localSrv) {
+          const localVehReadiness = getDriverVehicleReadiness(localSrv.driverId, localSrv.policy);
+          if (!localVehReadiness.complete) {
+            return res.status(403).json({
+              code: "DRIVER_VEHICLE_INCOMPLETE",
+              missingVehicleFields: localVehReadiness.missingFields,
+              error: `Este motorista ainda não cadastrou os dados obrigatórios do veículo (${formatMissingVehicleFieldsPtBr(localVehReadiness.missingFields)}) para conferência no embarque.`,
+            });
+          }
+        }
         const dirEntry =
           !localSrv && targetDriverId
             ? directory.discover().find((a) => a.driverId === targetDriverId)
@@ -841,6 +872,16 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
         }
 
         const targetSrv = drivers.get(offer.providerDriverId);
+        if (targetSrv) {
+          const confirmVehReadiness = getDriverVehicleReadiness(targetSrv.driverId, targetSrv.policy);
+          if (!confirmVehReadiness.complete) {
+            return res.status(403).json({
+              code: "DRIVER_VEHICLE_INCOMPLETE",
+              missingVehicleFields: confirmVehReadiness.missingFields,
+              error: `Não é possível confirmar: o motorista ainda não cadastrou ${formatMissingVehicleFieldsPtBr(confirmVehReadiness.missingFields)} para conferência no embarque.`,
+            });
+          }
+        }
         // RT-P0-1: If offer claims a local driverId, offer.providerUrl MUST strictly match that
         // local driver's canonical URL (prevents cross-driver impersonation & Pix hijacking).
         if (targetSrv) {

@@ -65,6 +65,9 @@ describe("Wave 17A — Multi-Role Agent Profile Switching (Same Account/did:key)
         hasAppInsuranceDeclaration: opts.earConfirmed,
         termsAccepted: true,
         termsVersion: "2026-03-v1",
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(regRes.status).toBe(201);

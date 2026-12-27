@@ -149,6 +149,9 @@ describe("Wave 29 — Direct Multi-Payment BYOP (Google Pay / Tap-to-Pay / Allow
         baseLocation: { lat: -23.5614, lng: -46.6559 },
         pixKey: "drv-a-pix@example.com",
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(regA.status).toBe(201);
@@ -167,6 +170,9 @@ describe("Wave 29 — Direct Multi-Payment BYOP (Google Pay / Tap-to-Pay / Allow
         baseLocation: { lat: -23.5614, lng: -46.6559 },
         pixKey: "drv-b-pix@example.com",
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(regB.status).toBe(201);
@@ -496,6 +502,9 @@ describe("Wave 29 — Direct Multi-Payment BYOP (Google Pay / Tap-to-Pay / Allow
         baseLocation: { lat: -23.5614, lng: -46.6559 },
         pixKey: "drv-a-29b@example.com",
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(regA.status).toBe(201);
@@ -514,6 +523,9 @@ describe("Wave 29 — Direct Multi-Payment BYOP (Google Pay / Tap-to-Pay / Allow
         baseLocation: { lat: -23.5614, lng: -46.6559 },
         pixKey: "drv-b-29b@example.com",
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(regB.status).toBe(201);
