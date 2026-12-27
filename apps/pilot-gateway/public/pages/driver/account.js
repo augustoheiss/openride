@@ -2,7 +2,7 @@ import { escapeHtml, formatCents, runLockedAction, state } from "./state.js";
 import { showLoggedIn, showLoggedOut } from "./main.js";
 import { stopDriverLiveGps } from "./gps-push.js";
 import { loadOpenRequests } from "./rides-chat.js";
-import { waitForLocalWallet } from "./wallet.js";
+import { renderWalletPrivacyBanner, waitForLocalWallet } from "./wallet.js";
 
 export async function loadPeers() {
   if (state.authMode !== "cookie") return;
@@ -946,6 +946,50 @@ export async function exportMyLgpdData() {
   }
 }
 
+export async function purgeServerFinanceOnly() {
+  const msg = document.getElementById("privacyRightsMsg");
+  const confirmed = window.openrideConfirmModal
+    ? await window.openrideConfirmModal({
+        title: "Apagar dados financeiros do servidor (SQLite)?",
+        message:
+          "Todos os seus lançamentos financeiros, turnos, metas, custos do veículo (TCO) e chaves de API da Carteira serão apagados imediatamente do SQLite do servidor, mantendo sua conta ativa no modo Local-First (apenas neste aparelho). Deseja continuar?",
+        confirmLabel: "Apagar financeiros do servidor",
+        cancelLabel: "Cancelar",
+        danger: true,
+      })
+    : window.confirm(
+        "Apagar todos os seus dados financeiros pessoais do SQLite do servidor e voltar para o modo Local-First?",
+      );
+  if (!confirmed) return;
+
+  return runLockedAction("purgeServerFinanceOnly", null, async () => {
+    msg.className = "muted";
+    msg.textContent = "Apagando registros financeiros pessoais do SQLite do servidor...";
+    try {
+      const res = await fetch("/api/me/wallet/storage-mode", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "local_first", purgeServerData: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível apagar os dados financeiros do servidor.")}</span>`;
+        return;
+      }
+      state.financeStorageMode = "local_first";
+      renderWalletPrivacyBanner();
+      const purgedCount = Number(data.purgedRows || 0);
+      msg.innerHTML = `<span class="ok">Pronto (LGPD)! ${purgedCount} registro(s) financeiro(s) apagado(s) do SQLite do servidor. Sua Carteira está em modo Local-First (0 registros financeiros no servidor).</span>`;
+      if (window.openrideToast) {
+        window.openrideToast(`SQLite limpo: ${purgedCount} registro(s) financeiro(s) removido(s).`, "success");
+      }
+    } catch {
+      msg.innerHTML = `<span class="err">Erro de rede ao apagar dados financeiros do servidor.</span>`;
+    }
+  });
+}
+
 export async function deleteMyDriverAccount() {
   const msg = document.getElementById("privacyRightsMsg");
   const pwInput = document.getElementById("deleteAccountPassword");
@@ -956,19 +1000,21 @@ export async function deleteMyDriverAccount() {
   }
   const confirmed = window.openrideConfirmModal
     ? await window.openrideConfirmModal({
-        title: "Excluir conta permanentemente?",
+        title: "Excluir conta, registros e chave do agente?",
         message:
-          "Esta ação é irreversível: sua conta, sessões, preferências, documentos enviados e perfil público serão removidos. Deseja continuar?",
-        confirmLabel: "Sim, excluir minha conta",
+          "Esta ação é irreversível (LGPD Art. 18): sua conta, dados financeiros (SQLite + navegador), chaves Pix/Stripe/Mercado Pago, documentos KYC, perfil público, GPS/rotas e a chave privada pessoal do seu agente (did:key) serão apagados permanentemente. Reservas futuras serão canceladas automaticamente. Deseja continuar?",
+        confirmLabel: "Sim, apagar tudo permanentemente",
         cancelLabel: "Cancelar",
         danger: true,
       })
-    : window.confirm("Tem certeza que deseja excluir sua conta permanentemente?");
+    : window.confirm(
+        "Tem certeza que deseja excluir sua conta, registros financeiros e chave privada do agente permanentemente?",
+      );
   if (!confirmed) return;
 
   return runLockedAction("deleteMyDriverAccount", null, async () => {
     msg.className = "muted";
-    msg.textContent = "Excluindo conta e apagando dados associados...";
+    msg.textContent = "Excluindo conta, registros financeiros e chave privada do agente...";
     const res = await fetch("/api/me/account", {
       method: "DELETE",
       credentials: "same-origin",
@@ -991,7 +1037,9 @@ export async function deleteMyDriverAccount() {
       } catch {
         // ignore local wipe error
       }
-      if (window.openrideToast) window.openrideToast("Conta excluída com sucesso (LGPD).", "success");
+      if (window.openrideToast) {
+        window.openrideToast("Conta, dados financeiros e chave do agente apagados (LGPD).", "success");
+      }
       showLoggedOut("real");
       return;
     }

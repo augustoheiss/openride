@@ -2832,13 +2832,13 @@ async function deletePassengerAccountUi() {
     ? await window.openrideConfirmModal({
         title: "Excluir permanentemente sua conta de passageiro?",
         message:
-          "Seus pedidos em aberto serão cancelados e seus contatos e conversas serão apagados conforme a LGPD (Art. 18). Esta ação não pode ser desfeita.",
+          "Sua conta, tokens A2A pessoais, pedidos, contatos/observações/PINs de corridas no SQLite, conversas e gravações fora de SOS serão apagados, reservas futuras serão canceladas automaticamente e o histórico será anonimizado conforme a LGPD (Art. 18). Esta ação não pode ser desfeita.",
         confirmLabel: "Continuar exclusão",
         cancelLabel: "Cancelar",
         danger: true,
       })
     : window.confirm(
-        "Deseja realmente excluir permanentemente sua conta de passageiro (LGPD Art. 18)?",
+        "Deseja realmente excluir permanentemente sua conta de passageiro e apagar seus dados pessoais (LGPD Art. 18)?",
       );
   if (!confirmed) return;
 

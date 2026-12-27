@@ -1561,22 +1561,23 @@
             </div>
           </div>
           <p class="muted" style="margin:8px 0 12px;">
-            Exporte uma cópia dos seus dados ou exclua sua conta permanentemente (com remoção imediata de documentos, perfil público e localização em memória).
+            Você tem controle total sobre seus dados: exporte tudo em JSON, apague apenas seus dados financeiros do SQLite do servidor mantendo sua conta ativa (modo <strong>Local-First</strong>), ou exclua sua conta, registros financeiros e a <strong>chave privada pessoal do seu agente (<code>did:key</code>)</strong> permanentemente.
           </p>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
             <button type="button" class="secondary small" data-action="exportMyLgpdData">Exportar Meus Dados (LGPD JSON)</button>
+            <button type="button" class="secondary small" data-action="purgeServerFinanceOnly">🧹 Apagar Dados Financeiros do Servidor (SQLite)</button>
           </div>
           <details class="dev-box" style="margin-top:12px;">
-            <summary>Excluir minha conta permanentemente (irreversível)</summary>
+            <summary>Excluir minha conta, registros e chave do agente permanentemente (irreversível)</summary>
             <p class="muted" style="margin:8px 0;">
-              Confirme sua senha atual para apagar sua conta, sessões, preferências e tarifas cadastradas.
+              Confirme sua senha atual para apagar permanentemente: <strong>conta, sessões e preferências</strong>, <strong>todos os dados financeiros da Carteira</strong> (SQLite do servidor + navegador), <strong>chaves Pix / Stripe / Mercado Pago (BYOK)</strong>, <strong>chave privada pessoal do agente (<code>did:key</code> Ed25519)</strong> com revogação de atestados, documentos KYC, avatar, chat e GPS/rotas. Reservas futuras são canceladas automaticamente e o histórico de corridas é anonimizado irreversivelmente (LGPD Art. 18).
             </p>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">
               <div style="flex:1;min-width:200px;">
                 <label for="deleteAccountPassword">Sua senha atual</label>
                 <input id="deleteAccountPassword" type="password" autocomplete="current-password" placeholder="Confirme sua senha" style="margin-bottom:0;" />
               </div>
-              <button type="button" class="danger small" data-action="deleteMyDriverAccount">Excluir Minha Conta</button>
+              <button type="button" class="danger small" data-action="deleteMyDriverAccount">Excluir Conta, Dados &amp; Chave do Agente</button>
             </div>
           </details>
           <div id="privacyRightsMsg" class="muted" style="margin-top:8px;"></div>

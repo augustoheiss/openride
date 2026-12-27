@@ -778,7 +778,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       return res.json(payload);
     });
 
-  router.delete("/api/me/account", requireOwnDriverSession, async (req, res) => {
+  router.delete("/api/me/account", paymentConfigRateLimit, requireOwnDriverSession, async (req, res) => {
       const session = getDriverSession(req);
       const rateKey = `del:${session.driverId}`;
       const rate = loginRateLimiter.check(rateKey);
@@ -799,19 +799,71 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       loginRateLimiter.reset(rateKey);
 
       const srv = drivers.get(session.driverId);
-      if (srv) {
-        const trackings = srv.ledger.listBookingTrackings(session.driverId);
-        const hasActiveRide = trackings.some(
-          (t) =>
-            t.liveStatus === "EN_ROUTE_PICKUP" ||
-            t.liveStatus === "ARRIVED_PICKUP" ||
-            t.liveStatus === "IN_PROGRESS",
-        );
-        if (hasActiveRide) {
-          return res.status(409).json({
-            code: "ACTIVE_RIDE_IN_PROGRESS",
-            error: "Finalize ou cancele sua corrida em andamento antes de excluir sua conta.",
+      const trackings = srv
+        ? srv.ledger.listBookingTrackings(session.driverId)
+        : multiplexer.sharedLedger.listBookingTrackings(session.driverId);
+      const hasActiveRide = trackings.some(
+        (t) =>
+          t.liveStatus === "EN_ROUTE_PICKUP" ||
+          t.liveStatus === "ARRIVED_PICKUP" ||
+          t.liveStatus === "IN_PROGRESS",
+      );
+      if (hasActiveRide) {
+        return res.status(409).json({
+          code: "ACTIVE_RIDE_IN_PROGRESS",
+          error: "Finalize ou cancele sua corrida em andamento antes de excluir sua conta.",
+        });
+      }
+
+      const nowIso = nowFn().toISOString();
+
+      // 0. Auto-cancel any remaining future CONFIRMED bookings (voiding BYOK card holds / refunding Pix API & notifying passengers)
+      const driverSettlements = multiplexer.sharedLedger.listAllBookingSettlements(session.driverId);
+      let cancelledFutureBookings = 0;
+      for (const s of driverSettlements) {
+        if (s.rideStatus !== "CONFIRMED") continue;
+        // Notify passenger's booking live channel BEFORE cancellation/erasure purges booking subscriptions
+        await liveNotifications
+          .publish({
+            ownerType: "passenger_booking",
+            ownerId: `${session.driverId}:${s.bookingId}`,
+            category: "ride_status",
+            title: "🗓️ Reserva cancelada pelo motorista",
+            body: `A reserva futura ${s.bookingId} foi cancelada porque o motorista encerrou sua conta (LGPD). Qualquer pré-autorização/estorno foi disparado automaticamente.`,
+            url: "/book",
+            badge: "CANCELADA",
+            pushTag: `drv-del-cancel-${s.bookingId}`,
+            metadata: { bookingId: s.bookingId },
+          })
+          .catch(() => {});
+        let didCancel = false;
+        if (srv) {
+          const cancelRes = await executeSafeCancellation({
+            srv,
+            bookingId: s.bookingId,
+            actor: "driver",
+            reason: "driver_account_deleted_lgpd",
+            cancelledAtIso: nowIso,
           });
+          didCancel = cancelRes.ok;
+        } else {
+          const began = multiplexer.sharedLedger.beginBookingCancellation({
+            driverId: session.driverId,
+            bookingId: s.bookingId,
+            actor: "driver",
+            reason: "driver_account_deleted_lgpd",
+            policy: {
+              freeGraceMinutesAfterBooking: 10,
+              freeCancelMinHoursBeforePickup: 2,
+              latePassengerRefundPercent: 100,
+              driverCancelRefundPercent: 100,
+            },
+            cancelledAtIso: nowIso,
+          });
+          didCancel = began.ok;
+        }
+        if (didCancel) {
+          cancelledFutureBookings += 1;
         }
       }
 
@@ -827,7 +879,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       clearDriverLivePresence(session.driverId);
       closeDriverSseStreams(session.driverId);
 
-      // 3. Purge any personal cloud wallet records + persisted GPS tracking rows + breadcrumbs + safety recordings per LGPD Art. 18
+      // 3. Purge any personal cloud wallet records + persisted GPS tracking rows + breadcrumbs + safety recordings + ledger PII per LGPD Art. 18
       const purgedTrackingRows = multiplexer.sharedLedger.purgeLiveTrackingByDriver(session.driverId);
       const purgedBreadcrumbs = multiplexer.sharedLedger.purgeRouteBreadcrumbsByDriver(session.driverId);
       const purgedSafety = multiplexer.sharedLedger.purgeSafetyRecordingsByDriver(session.driverId);
@@ -837,16 +889,14 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           purgedSafetyVaultFiles += 1;
         }
       }
+      const purgedLedger = multiplexer.sharedLedger.purgeDriverLedgerData(session.driverId, nowIso);
       const purgedFinanceRows = multiplexer.sharedFinanceStore.purgeAllPersonalFinanceData(
         session.driverId,
       ).deletedRows;
       multiplexer.purgeLegacyDriverFileIfPresent(session.driverId);
 
-      // 4. Decommission live A2A agent, revoke attestations, purge Ed25519 key & remove from federated directory
-      const revokedAttestations = agentIdentities.deleteAgentIdentity(
-        session.driverId,
-        nowFn().toISOString(),
-      );
+      // 4. Decommission live A2A agent, revoke attestations, purge Ed25519 private key & remove from federated directory
+      const revokedAttestations = agentIdentities.deleteAgentIdentity(session.driverId, nowIso);
       await decommissionDriverAgent(session.driverId);
 
       // 5. Remove policy JSON file on disk
@@ -855,7 +905,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         fs.rmSync(policyFile, { force: true });
       }
 
-      // 6. Delete SQLite account + avatar + chat + recommendations + live push/logs (driver + booking subs) + alert logs (LGPD Art. 18)
+      // 6. Delete SQLite account (cascades sessions, Pix API, Stripe/MP BYOK, KYC, 2FA, alert prefs) + avatar + chat + recommendations + live push/logs
       avatarStore.deleteAvatar(session.driverId);
       rideChat.purgeByDriver(session.driverId);
       recommendations.purgeByDriver(session.driverId);
@@ -864,8 +914,11 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       carpoolStore.purgeDriverRoutes(session.driverId);
       auth.deleteAccount(session.driverId);
 
-      // 7. Postcondition verification
+      // 7. Postcondition verification across auth, finance & Ed25519 agent key stores
       const verifiedZeroAccount = !auth.getAccountPrivacyRecord(session.driverId);
+      const verifiedZeroFinance =
+        multiplexer.sharedFinanceStore.countPersonalFinanceRecords(session.driverId).total === 0;
+      const verifiedZeroAgentKey = !agentIdentities.hasAgentIdentity(session.driverId);
 
       // 8. Clear session + trusted device cookies and return zero-PII SHA-256 erasure receipt
       res.setHeader("Set-Cookie", [
@@ -883,20 +936,27 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         erasureReceipt: {
           erasureId,
           subjectHash,
+          cancelledFutureBookings,
           purgedVaultDocs,
           purgedFinanceRows,
           purgedTrackingRows,
           purgedBreadcrumbs,
           purgedSafetyRecordings: purgedSafety.deletedRows,
           purgedSafetyVaultFiles,
+          anonymizedSettlements: purgedLedger.anonymizedSettlements,
+          deletedScheduleSlots: purgedLedger.deletedSlots,
+          purgedMandates: purgedLedger.purgedMandates,
           purgedPushSubs: purgedLive.deletedSubs,
           purgedActivityLogs: purgedLive.deletedLogs,
           purgedAlertLogs: purgedBoard.deletedAlertLogs,
           revokedAttestations,
+          purgedAgentPrivateKey: verifiedZeroAgentKey,
           verifiedZeroAccount,
-          deletedAtIso: nowFn().toISOString(),
+          verifiedZeroFinance,
+          verifiedZeroAgentKey,
+          deletedAtIso: nowIso,
           retentionNote:
-            "Registros fiscais/financeiros estritamente necessários ao cumprimento de obrigação legal ou defesa regular de direitos podem ser retidos conforme Art. 16, I da LGPD.",
+            "Conta, dados financeiros pessoais (SQLite), credenciais Pix/BYOK e chave privada Ed25519 do agente foram apagados permanentemente. Registros de corridas históricas foram anonimizados irreversivelmente (Art. 16 e Art. 18 da LGPD).",
         },
       });
     });

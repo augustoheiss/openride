@@ -1,4 +1,5 @@
 import express from "express";
+import { rateLimit } from "express-rate-limit";
 import { formatPassengerEmailVerificationEmail, formatPasswordResetEmail, normalizeEmailAddress } from "../email-alerts.js";
 import { CURRENT_TERMS_VERSION, buildClearPassengerSessionCookieHeader, buildPassengerSessionCookieHeader } from "../driver-auth.js";
 import { buildPassengerReputationSummary } from "../passenger-reputation.js";
@@ -8,6 +9,14 @@ import { type GatewayRouteContext } from "./gateway-context.js";
 
 export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Router {
   const router = express.Router();
+  const accountEraseRateLimit = rateLimit({
+    windowMs: 60_000,
+    limit: 20,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    validate: { xForwardedForHeader: false },
+    message: { error: "Muitas tentativas de exclusão em sequência. Aguarde um minuto." },
+  });
   const {
     auth,
     buildBookingTrackingSnapshot,
@@ -622,7 +631,7 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
       return res.json({ ok: true, tokenId, revoked: true });
     });
 
-  router.delete("/api/passenger/account", async (req, res) => {
+  router.delete("/api/passenger/account", accountEraseRateLimit, async (req, res) => {
       const pax = resolveSessionPassenger(req);
       if (!pax) {
         return res.status(401).json({ error: "Faça login como passageiro para excluir sua conta." });
@@ -750,6 +759,7 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
           purgedSafetyVaultFiles += 1;
         }
       }
+      const purgedLedger = multiplexer.sharedLedger.purgePassengerLedgerData(pax.passengerId, nowIso);
       const purgedChatMessages = rideChat.purgeByPassenger(pax.passengerId);
       const purgedRecommendations = recommendations.purgeByPassenger(pax.passengerId);
       const purgedCarpoolBookings = carpoolStore.purgePassengerBookings(pax.passengerId, nowIso);
@@ -771,6 +781,10 @@ export function createPassengerAuthRouter(ctx: GatewayRouteContext): express.Rou
           subjectHash,
           purgedRequests: boardPurge.purgedRequests,
           cancelledFutureBookings,
+          scrubbedTrackingRows: purgedLedger.scrubbedTrackingRows,
+          anonymizedSettlements: purgedLedger.anonymizedSettlements,
+          anonymizedSlots: purgedLedger.anonymizedSlots,
+          purgedMandates: purgedLedger.purgedMandates,
           purgedCarpoolBookings,
           purgedChatMessages,
           purgedRecommendations,

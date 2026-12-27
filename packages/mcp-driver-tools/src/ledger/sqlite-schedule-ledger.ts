@@ -2349,7 +2349,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
 
   /**
    * LGPD Art. 18 erasure helper: deletes persisted GPS/route live tracking coordinates
-   * for a driver when deleting their account (settlements stay governed by Art. 16, I).
+   * for a driver when deleting their account.
    */
   purgeLiveTrackingByDriver(driverId: string): number {
     return this.withImmediateTx(() => {
@@ -2357,6 +2357,149 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         .prepare(`DELETE FROM booking_live_tracking WHERE driver_id = ?`)
         .run(driverId);
       return Number(res.changes ?? 0);
+    });
+  }
+
+  /**
+   * LGPD Art. 18 driver ledger erasure: removes consumed payment mandates and schedule slots
+   * for the deleted driver, and irreversibly anonymizes `driver_id` + scrubs free-text notes,
+   * cancel tokens, and handoff references across `booking_settlements`.
+   */
+  purgeDriverLedgerData(
+    driverId: string,
+    nowIso: string = new Date().toISOString(),
+  ): {
+    anonymizedSettlements: number;
+    deletedSlots: number;
+    purgedMandates: number;
+    clearedHandoffRefs: number;
+  } {
+    const now = normalizeIso(nowIso);
+    const anonDriverId = `anon_drv_${crypto.randomBytes(8).toString("hex")}`;
+    return this.withImmediateTx(() => {
+      const mandatesRes = this.db
+        .prepare(
+          `DELETE FROM consumed_mandates
+           WHERE idempotency_key IN (
+             SELECT idempotency_key FROM schedule_slots
+             WHERE driver_id = ? AND idempotency_key IS NOT NULL
+           )`,
+        )
+        .run(driverId);
+
+      const slotsRes = this.db
+        .prepare(`DELETE FROM schedule_slots WHERE driver_id = ?`)
+        .run(driverId);
+
+      const settlementsRes = this.db
+        .prepare(
+          `UPDATE booking_settlements
+           SET driver_id = ?,
+               cancel_token_hash = NULL,
+               cancel_reason = NULL,
+               refund_note = NULL,
+               payment_confirmed_note = NULL,
+               via_handoff_from_driver_id = NULL,
+               updated_at_iso = ?
+           WHERE driver_id = ?`,
+        )
+        .run(anonDriverId, now, driverId);
+
+      const handoffRes = this.db
+        .prepare(
+          `UPDATE booking_settlements
+           SET via_handoff_from_driver_id = NULL,
+               updated_at_iso = ?
+           WHERE via_handoff_from_driver_id = ?`,
+        )
+        .run(now, driverId);
+
+      return {
+        anonymizedSettlements: Number(settlementsRes.changes ?? 0),
+        deletedSlots: Number(slotsRes.changes ?? 0),
+        purgedMandates: Number(mandatesRes.changes ?? 0),
+        clearedHandoffRefs: Number(handoffRes.changes ?? 0),
+      };
+    });
+  }
+
+  /**
+   * LGPD Art. 18 passenger ledger erasure: scrubs encrypted contacts, notes, PINs, share tokens,
+   * and non-SOS address labels from `booking_live_tracking`, removes linked `consumed_mandates`,
+   * and irreversibly anonymizes `passenger_id` + notes/tokens across `schedule_slots` and
+   * `booking_settlements` (preserving slot cancellation status for the counterpart driver).
+   */
+  purgePassengerLedgerData(
+    passengerId: string,
+    nowIso: string = new Date().toISOString(),
+  ): {
+    scrubbedTrackingRows: number;
+    anonymizedSettlements: number;
+    anonymizedSlots: number;
+    purgedMandates: number;
+  } {
+    const now = normalizeIso(nowIso);
+    const anonPassengerId = `anon_pax_${crypto.randomBytes(8).toString("hex")}`;
+    return this.withImmediateTx(() => {
+      const trackingRes = this.db
+        .prepare(
+          `UPDATE booking_live_tracking
+           SET passenger_contact_enc = NULL,
+               passenger_notes = NULL,
+               boarding_pin_enc = NULL,
+               boarding_pin_hash = NULL,
+               share_token_enc = NULL,
+               share_token_hash = NULL,
+               pickup_label = CASE WHEN sos_triggered_at_iso IS NULL THEN NULL ELSE pickup_label END,
+               dropoff_label = CASE WHEN sos_triggered_at_iso IS NULL THEN NULL ELSE dropoff_label END,
+               updated_at_iso = ?
+           WHERE booking_id IN (
+             SELECT booking_id FROM booking_settlements WHERE passenger_id = ?
+             UNION
+             SELECT booking_id FROM schedule_slots WHERE passenger_id = ? AND booking_id IS NOT NULL
+           )`,
+        )
+        .run(now, passengerId, passengerId);
+
+      const mandatesRes = this.db
+        .prepare(
+          `DELETE FROM consumed_mandates
+           WHERE idempotency_key IN (
+             SELECT idempotency_key FROM schedule_slots
+             WHERE passenger_id = ? AND idempotency_key IS NOT NULL
+           )`,
+        )
+        .run(passengerId);
+
+      const slotsRes = this.db
+        .prepare(
+          `UPDATE schedule_slots
+           SET passenger_id = ?,
+               idempotency_key = NULL,
+               updated_at_iso = ?
+           WHERE passenger_id = ?`,
+        )
+        .run(anonPassengerId, now, passengerId);
+
+      const settlementsRes = this.db
+        .prepare(
+          `UPDATE booking_settlements
+           SET passenger_id = ?,
+               cancel_token_hash = NULL,
+               cancel_reason = NULL,
+               refund_note = NULL,
+               payment_confirmed_note = NULL,
+               updated_at_iso = ?
+           WHERE passenger_id = ?`,
+        )
+        .run(anonPassengerId, now, passengerId);
+
+      return {
+        scrubbedTrackingRows: Number(trackingRes.changes ?? 0),
+        anonymizedSettlements: Number(settlementsRes.changes ?? 0),
+        anonymizedSlots: Number(slotsRes.changes ?? 0),
+        purgedMandates: Number(mandatesRes.changes ?? 0),
+      };
     });
   }
 
