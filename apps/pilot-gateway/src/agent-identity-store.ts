@@ -555,11 +555,19 @@ export class AgentIdentityStore {
     }));
   }
 
+  /** Checks whether an Ed25519 agent private key row still exists in SQLite for a driver (used for LGPD postcondition check). */
+  hasAgentIdentity(driverId: string): boolean {
+    const row = this.db
+      .prepare(`SELECT 1 AS hit FROM agent_identities WHERE driver_id = ? LIMIT 1`)
+      .get(driverId);
+    return Boolean(row);
+  }
+
   /** LGPD Art. 18 erasure: revokes active attestations, anonymizes driver/DID links on revocation rows, and purges Ed25519 private key from disk */
   deleteAgentIdentity(driverId: string, nowIso: string = new Date().toISOString()): number {
     this.cachedAgentIdentities.delete(driverId);
     const revoked = this.revokeDriverAttestations(driverId, "account_deleted_lgpd", nowIso);
-    const anonOwner = `deleted:${crypto.createHash("sha256").update(`erasure:${driverId}`).digest("hex").slice(0, 16)}`;
+    const anonOwner = `deleted:${crypto.randomBytes(8).toString("hex")}`;
     // Retain only zero-PII attestation_id + revoked_at_iso for the public revocation list; scrub driver_id, subject_did & jws
     this.db
       .prepare(

@@ -406,6 +406,24 @@ export interface ScheduleLedgerPort {
   getBookingTracking(driverId: string, bookingId: string): BookingLiveTrackingRecord | undefined;
   listBookingTrackings(driverId: string): BookingLiveTrackingRecord[];
   purgeLiveTrackingByDriver?(driverId: string): number;
+  purgeDriverLedgerData?(
+    driverId: string,
+    nowIso?: string,
+  ): {
+    anonymizedSettlements: number;
+    deletedSlots: number;
+    purgedMandates: number;
+    clearedHandoffRefs: number;
+  };
+  purgePassengerLedgerData?(
+    passengerId: string,
+    nowIso?: string,
+  ): {
+    scrubbedTrackingRows: number;
+    anonymizedSettlements: number;
+    anonymizedSlots: number;
+    purgedMandates: number;
+  };
   confirmPassengerBoarding?(
     driverId: string,
     bookingId: string,
