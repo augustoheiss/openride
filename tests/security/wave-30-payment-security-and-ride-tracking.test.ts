@@ -130,6 +130,9 @@ async function registerDriver(
       baseLocation: { lat: input.lat, lng: input.lng },
       pixKey: input.pixKey ?? input.email,
       termsAccepted: true,
+      vehicleModel: "Toyota Corolla",
+      vehicleColor: "Prata",
+      vehiclePlate: "ABC1D23",
     }),
   });
   expect(res.status).toBe(201);

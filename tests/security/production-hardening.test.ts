@@ -55,6 +55,9 @@ describe("Onda 4 — Travinhas de Produção: Rate-Limit 429, Colegas Handoff no
         state: "SP",
         baseLocation: { lat: -23.5614, lng: -46.6559 },
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
 
@@ -107,6 +110,9 @@ describe("Onda 4 — Travinhas de Produção: Rate-Limit 429, Colegas Handoff no
         state: "SP",
         baseLocation: { lat: -23.5614, lng: -46.6559 },
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     const cookieAlpha = cookiePair(regAlpha.headers.get("set-cookie"));
@@ -123,6 +129,9 @@ describe("Onda 4 — Travinhas de Produção: Rate-Limit 429, Colegas Handoff no
         state: "SP",
         baseLocation: { lat: -23.5667, lng: -46.7019 },
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     const betaId = ((await regBeta.json()) as { driver: { driverId: string } }).driver.driverId;

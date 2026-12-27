@@ -350,6 +350,8 @@ describe("Wave 10 — Discreet Profiles, Avatar EXIF Strip, Referenced/Trusted N
           emailAlertsEnabled: true,
           termsAccepted: true,
           hasEarDeclaration: true,
+          vehicleColor: "Prata",
+          vehiclePlate: "ABC1D23",
         }),
       });
       const j = (await r.json()) as { driver: { driverId: string } };
@@ -539,6 +541,9 @@ describe("Wave 10 — Discreet Profiles, Avatar EXIF Strip, Referenced/Trusted N
         baseLocation: { lat: -23.5614, lng: -46.6559 },
         termsAccepted: true,
         hasEarDeclaration: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     const drvId = ((await regDrv.json()) as { driver: { driverId: string } }).driver.driverId;

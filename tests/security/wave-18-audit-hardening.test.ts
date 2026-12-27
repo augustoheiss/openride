@@ -231,6 +231,9 @@ describe("Wave 18 — Audit Hardening (P0/P1 Security, Multi-Role Compliance, Ze
         hasEarDeclaration: false,
         termsAccepted: true,
         termsVersion: "2026-12-19-v3",
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(sneakedEarRes.status).toBe(400);
@@ -312,6 +315,9 @@ describe("Wave 18 — Audit Hardening (P0/P1 Security, Multi-Role Compliance, Ze
         hasEarDeclaration: false,
         termsAccepted: true,
         termsVersion: "2026-12-19-v3",
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(motoReg.status).toBe(201);
@@ -382,6 +388,9 @@ describe("Wave 18 — Audit Hardening (P0/P1 Security, Multi-Role Compliance, Ze
         hasEarDeclaration: false,
         termsAccepted: true,
         termsVersion: "2026-12-19-v3",
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(cpDriverReg.status).toBe(201);
@@ -560,6 +569,9 @@ describe("Wave 18 — Audit Hardening (P0/P1 Security, Multi-Role Compliance, Ze
         hasEarDeclaration: false,
         termsAccepted: true,
         termsVersion: "2026-12-19-v3",
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(blockedCarpoolReg.status).toBe(403);

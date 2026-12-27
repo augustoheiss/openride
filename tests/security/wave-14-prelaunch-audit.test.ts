@@ -419,6 +419,9 @@ describe("Wave 14 — Auditoria Pré-Lançamento Completa (Segurança, Escala, B
         vehicleClass: "sedan",
         baseLocation: { lat: -23.5614, lng: -46.6559 },
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(longPw.status).toBe(400);
@@ -457,6 +460,9 @@ describe("Wave 14 — Auditoria Pré-Lançamento Completa (Segurança, Escala, B
         vehicleClass: "sedan",
         baseLocation: { lat: -23.5614, lng: -46.6559 },
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(regRes.status).toBe(201);
@@ -627,6 +633,9 @@ describe("Wave 14 — Auditoria Pré-Lançamento Completa (Segurança, Escala, B
           vehicleClass: "sedan",
           baseLocation: { lat: -23.5614, lng: -46.6559 },
           termsAccepted: true,
+          vehicleModel: "Toyota Corolla",
+          vehicleColor: "Prata",
+          vehiclePlate: "ABC1D23",
         }),
       });
       if (r.status === 429) {

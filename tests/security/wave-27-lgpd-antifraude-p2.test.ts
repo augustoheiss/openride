@@ -152,6 +152,9 @@ describe("Wave 27 — LGPD Location/Client Hygiene, Antifraud (PIN/Carpool/Refun
         pixKey: "drv-w27-geo@example.com",
         termsAccepted: true,
         hasEarDeclaration: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(regDrv.status).toBe(201);
@@ -315,6 +318,9 @@ describe("Wave 27 — LGPD Location/Client Hygiene, Antifraud (PIN/Carpool/Refun
         pixKey: "drv-w27-pin@example.com",
         termsAccepted: true,
         hasEarDeclaration: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(regDrv.status).toBe(201);
@@ -595,6 +601,9 @@ describe("Wave 27 — LGPD Location/Client Hygiene, Antifraud (PIN/Carpool/Refun
         pixKey: "drv-w27-auth@example.com",
         termsAccepted: true,
         hasEarDeclaration: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(regDrv.status).toBe(201);
@@ -790,6 +799,9 @@ describe("Wave 27 — LGPD Location/Client Hygiene, Antifraud (PIN/Carpool/Refun
         defaultPaymentMode: "pix_api_prepaid",
         termsAccepted: true,
         hasEarDeclaration: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(regDrv.status).toBe(201);

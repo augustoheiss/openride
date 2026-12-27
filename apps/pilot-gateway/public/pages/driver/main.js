@@ -86,7 +86,9 @@ function setStatusDot(id, mode) {
 function updateSettingsStatusDots(data) {
   // Configurações
   setStatusDot("setDotPix", data?.hasPixKeyConfigured ? "ok" : "warn");
-  const hasVeh = Boolean(data?.vehicle?.model && data?.vehicle?.plate);
+  const hasVeh = data?.vehicleReadiness
+    ? Boolean(data.vehicleReadiness.complete)
+    : Boolean(data?.vehicle?.model && data?.vehicle?.color && data?.vehicle?.plate);
   setStatusDot("setDotVehicle", hasVeh ? "ok" : "warn");
   setStatusDot("setDotSecurity", data?.twoFactor?.enabled ? "ok" : "warn");
 
@@ -193,6 +195,19 @@ export function switchCockpitTab(tabName) {
     loadWalletSummary();
     loadWalletConfigAndKeys();
   }
+}
+
+export function focusVehicleSettings() {
+  switchCockpitTab("conta");
+  selectSettingsGroup("veiculo", "conta");
+  setTimeout(() => {
+    const card = document.getElementById("vehicleCard");
+    if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+    const firstEmpty = ["meVehicleModel", "meVehicleColor", "meVehiclePlate"]
+      .map((id) => document.getElementById(id))
+      .find((el) => el && !String(el.value || "").trim());
+    (firstEmpty || document.getElementById("meVehiclePlate"))?.focus();
+  }, 80);
 }
 
 export function updatePublicSlugPreview() {
@@ -360,9 +375,60 @@ export function showLoggedIn(data) {
         data.verificationDocs || [],
         data.agentActive,
         data.missingRequiredKinds || [],
+        data.vehicleReadiness || null,
       );
     } else {
       document.getElementById("kycCard").classList.add("hidden");
+    }
+
+    const vehReady = data.vehicleReadiness || {
+      required: true,
+      complete: Boolean(data.vehicle?.model && data.vehicle?.color && data.vehicle?.plate),
+      missingFields: [],
+    };
+    state.vehicleReadinessRequired = vehReady.required !== false;
+    const vehFieldLabels = {
+      model: "modelo do carro",
+      color: "cor do carro",
+      plate: "placa do carro",
+    };
+    const missingVehList = Array.isArray(vehReady.missingFields)
+      ? vehReady.missingFields.map((f) => vehFieldLabels[f] || f)
+      : [];
+    const missingVehStr =
+      missingVehList.length > 1
+        ? `${missingVehList.slice(0, -1).join(", ")} e ${missingVehList[missingVehList.length - 1]}`
+        : missingVehList[0] || "modelo, cor e placa do carro";
+    const vehBanner = document.getElementById("vehicleRequiredBanner");
+    const vehBannerText = document.getElementById("vehicleRequiredBannerText");
+    if (vehBanner) {
+      const showVehBanner = Boolean(vehReady.required && !vehReady.complete);
+      vehBanner.classList.toggle("hidden", !showVehBanner);
+      if (showVehBanner && vehBannerText) {
+        vehBannerText.innerHTML =
+          `para deixar seu perfil disponível para clientes cotarem e receber agendamentos de corrida, você precisa cadastrar: <strong>${escapeHtml(missingVehStr)}</strong> (conforme seu CRLV-e).`;
+      }
+    }
+    const vehPill = document.getElementById("vehicleReadinessPill");
+    const vehNotice = document.getElementById("vehicleReadinessNotice");
+    if (vehPill) {
+      if (!vehReady.required) {
+        vehPill.className = "pill";
+        vehPill.textContent = "Opcional para sua categoria";
+      } else if (vehReady.complete) {
+        vehPill.className = "pill";
+        vehPill.textContent = "✓ Veículo pronto para corridas";
+      } else {
+        vehPill.className = "pill demo";
+        vehPill.textContent = "⚠️ Falta placa/dados obrigatórios";
+      }
+    }
+    if (vehNotice) {
+      const showNotice = Boolean(vehReady.required && !vehReady.complete);
+      vehNotice.classList.toggle("hidden", !showNotice);
+      if (showNotice) {
+        vehNotice.innerHTML = `<strong>⚠️ Obrigatório para receber corridas:</strong> faltam <strong>${escapeHtml(missingVehStr)}</strong>. Assim que você salvar abaixo, seu perfil libera automaticamente para cotações (se a CNH+EAR e o CRLV-e já estiverem aprovados).`;
+      }
     }
     initDriverGpsMap(data.policy.baseLocation, data.agentActive);
     restorePersistedOnlineState(data.onlineState, data.agentActive);
@@ -468,8 +534,11 @@ export function showLoggedIn(data) {
   const shareWaBtn = document.getElementById("shareBookLinkWaBtn");
   const activeRow = document.getElementById("publicLinkActiveRow");
   const lockedNote = document.getElementById("publicLinkLockedNote");
+  const lockedReason = document.getElementById("publicLinkLockedReason");
+  const lockedVehBtn = document.getElementById("publicLinkLockedVehicleBtn");
   const previewCode = document.getElementById("bookLinkPreviewCode");
-  const isPublicReady = Boolean(data.agentActive) || !data.requireKyc;
+  const isVehReady = data.vehicleReadiness ? Boolean(data.vehicleReadiness.complete) : true;
+  const isPublicReady = Boolean(data.agentActive) || (!data.requireKyc && isVehReady);
 
   linkEl.href = bookUrl;
   linkEl.textContent = bookUrl;
@@ -485,6 +554,22 @@ export function showLoggedIn(data) {
   }
   if (activeRow) activeRow.classList.toggle("hidden", !isPublicReady);
   if (lockedNote) lockedNote.classList.toggle("hidden", isPublicReady);
+  if (lockedReason && !isPublicReady) {
+    const kycApproved = !data.requireKyc || data.verification?.status === "APPROVED";
+    if (kycApproved && !isVehReady) {
+      lockedReason.innerHTML =
+        `Sua documentação já está <strong>aprovada</strong>! Para liberar seu link para cotações e agendamentos de corrida, falta apenas cadastrar o <strong>modelo, a cor e a placa do carro</strong> (conforme o CRLV-e) em <em>Configurações → Veículo</em>.`;
+    } else if (!kycApproved && !isVehReady) {
+      lockedReason.innerHTML =
+        `Ele libera automaticamente assim que sua <strong>CNH + EAR</strong> e seu <strong>CRLV-e</strong> forem aprovados <strong>e</strong> você cadastrar o <strong>modelo, a cor e a placa do carro</strong>. Enquanto isso, sua aba <strong>🪙 Carteira</strong> já está liberada!`;
+    } else {
+      lockedReason.innerHTML =
+        `Ele libera para seus clientes automaticamente assim que sua <strong>CNH + EAR</strong> e seu <strong>CRLV-e</strong> forem aprovados. Enquanto isso, sua aba <strong>🪙 Carteira (Lucro Real R$/h)</strong> já está 100% liberada para uso!`;
+    }
+  }
+  if (lockedVehBtn) {
+    lockedVehBtn.classList.toggle("hidden", isVehReady);
+  }
   openBookBtn.classList.toggle("hidden", !isPublicReady);
 
   const prefixEl = document.getElementById("publicSlugOriginPrefix");
@@ -863,6 +948,7 @@ const DRIVER_CLICK_ACTIONS = {
   uploadDriverAvatar: () => uploadDriverAvatar(),
   deleteDriverAvatar: () => deleteDriverAvatar(),
   saveVehicleInfo: () => saveVehicleInfo(),
+  focusVehicleSettings: () => focusVehicleSettings(),
   beginTotp2faSetup: () => beginTotp2faSetup(),
   enableEmail2fa: () => enableEmail2fa(),
   confirmTotp2faSetup: () => confirmTotp2faSetup(),

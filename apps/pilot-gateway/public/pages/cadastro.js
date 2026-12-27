@@ -21,6 +21,23 @@ const EAR_REQUIRED_ROLES = new Set([
   "mobility.charter_van",
 ]);
 
+const NON_VEHICLE_ROLES = new Set([
+  "logistics.delivery.bicycle",
+  "roadside.assistance",
+  "commerce.merchant.restaurant",
+  "commerce.merchant.pharmacy",
+  "commerce.merchant.retail",
+]);
+
+function roleRequiresVehicle(role) {
+  return !NON_VEHICLE_ROLES.has(role);
+}
+
+function normalizePlateClient(raw) {
+  const cleaned = String(raw || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return /^[A-Z]{3}\d[A-Z0-9]\d{2}$/.test(cleaned) ? cleaned : null;
+}
+
 const ROLE_PLACEHOLDER_HINTS = {
   "mobility.passenger.private": {
     jobTitle: "Ex.: Motorista Particular Executivo",
@@ -79,14 +96,20 @@ function syncRoleFields(isUserChange = false) {
   const isTow = role === "roadside.tow_truck";
   const isCarpool = role === "mobility.carpool.cost_share";
   const needsEar = EAR_REQUIRED_ROLES.has(role);
+  const needsVehicle = roleRequiresVehicle(role);
   document.getElementById("towTruckCapsBox")?.classList.toggle("hidden", !isTow);
   document.getElementById("hasEarRow")?.classList.toggle("hidden", !needsEar);
   document.getElementById("towComplianceHint")?.classList.toggle("hidden", !isTow);
   document.getElementById("carpoolComplianceHint")?.classList.toggle("hidden", !isCarpool);
+  document.getElementById("vehicleSectionWrap")?.classList.toggle("hidden", !needsVehicle);
   const earInput = document.getElementById("hasEar");
   if (earInput) {
     earInput.required = needsEar;
     if (!needsEar) earInput.checked = false;
+  }
+  for (const fieldId of ["vehicleModel", "vehicleColor", "vehiclePlate"]) {
+    const el = document.getElementById(fieldId);
+    if (el) el.required = needsVehicle;
   }
   const hints = ROLE_PLACEHOLDER_HINTS[role] || ROLE_PLACEHOLDER_HINTS["mobility.passenger.private"];
   const jobEl = document.getElementById("jobTitle");
@@ -257,6 +280,21 @@ document.getElementById("registerForm").addEventListener("submit", async (e) => 
     }
 
     const selectedRole = document.getElementById("primaryRole")?.value || "mobility.passenger.private";
+    const needsVehicle = roleRequiresVehicle(selectedRole);
+    const vehicleModelVal = document.getElementById("vehicleModel").value.trim();
+    const vehicleColorVal = document.getElementById("vehicleColor").value.trim();
+    const vehiclePlateRaw = document.getElementById("vehiclePlate").value.trim();
+    if (needsVehicle) {
+      if (vehicleModelVal.length < 2) {
+        throw new Error("Informe o modelo do seu veículo (conforme o CRLV-e) para que o passageiro possa conferir no embarque.");
+      }
+      if (vehicleColorVal.length < 2) {
+        throw new Error("Informe a cor do seu veículo (conforme o CRLV-e) para conferência no embarque.");
+      }
+      if (!normalizePlateClient(vehiclePlateRaw)) {
+        throw new Error("Informe uma placa válida no padrão Mercosul (ex.: ABC1D23) ou antigo (ex.: ABC-1234). Ela fica protegida e só aparece ao passageiro após confirmar a corrida.");
+      }
+    }
     const isTowRole = selectedRole === "roadside.tow_truck";
     const isCarpoolRole = selectedRole === "mobility.carpool.cost_share";
     const jobTitleVal = document.getElementById("jobTitle")?.value.trim() || undefined;
@@ -290,12 +328,13 @@ document.getElementById("registerForm").addEventListener("submit", async (e) => 
       operatingCostPerKmCents: Math.round(Number(document.getElementById("operatingCost").value) * 100),
       minNetPerKmCents: Math.round(Number(document.getElementById("minNetPerKm").value) * 100),
       pixKey: document.getElementById("pixKey").value.trim() || undefined,
-      vehicleModel: document.getElementById("vehicleModel").value.trim() || undefined,
-      vehicleYear: document.getElementById("vehicleYear").value.trim()
-        ? Number(document.getElementById("vehicleYear").value.trim())
-        : undefined,
-      vehicleColor: document.getElementById("vehicleColor").value.trim() || undefined,
-      vehiclePlate: document.getElementById("vehiclePlate").value.trim() || undefined,
+      vehicleModel: needsVehicle ? vehicleModelVal || undefined : undefined,
+      vehicleYear:
+        needsVehicle && document.getElementById("vehicleYear").value.trim()
+          ? Number(document.getElementById("vehicleYear").value.trim())
+          : undefined,
+      vehicleColor: needsVehicle ? vehicleColorVal || undefined : undefined,
+      vehiclePlate: needsVehicle ? vehiclePlateRaw || undefined : undefined,
       hasEarDeclaration: EAR_REQUIRED_ROLES.has(selectedRole)
         ? document.getElementById("hasEar").checked
         : false,

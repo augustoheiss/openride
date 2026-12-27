@@ -140,6 +140,9 @@ describe("Onda 8 — Alerta Automático WhatsApp por Raio, Destino Encadeado & L
           hasEarDeclaration: true,
           hasAppInsuranceDeclaration: true,
           termsAccepted: true,
+          vehicleModel: "Toyota Corolla",
+          vehicleColor: "Prata",
+          vehiclePlate: "ABC1D23",
         }),
       });
       expect(res.status).toBe(201);

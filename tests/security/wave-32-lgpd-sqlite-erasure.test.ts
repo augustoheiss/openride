@@ -119,6 +119,9 @@ describe("Wave 32 — LGPD Art. 18 Total SQLite, Financial & Agent Private Key E
         state: "SP",
         baseLocation: { lat: -23.5614, lng: -46.6559 },
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(reg.status).toBe(201);
@@ -506,6 +509,9 @@ describe("Wave 32 — LGPD Art. 18 Total SQLite, Financial & Agent Private Key E
         state: "SP",
         baseLocation: { lat: -23.5614, lng: -46.6559 },
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(drvReg.status).toBe(201);

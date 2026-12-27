@@ -14,6 +14,7 @@ import {
   buildPassengerSessionCookieHeader,
   buildSessionCookieHeader,
   buildTrustedDeviceCookieHeader,
+  formatMissingVehicleFieldsPtBr,
   normalizeBrazilLicensePlate,
   parseCookieHeader,
   signGoogleSignupToken,
@@ -67,6 +68,7 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
     closeDriverSseStreams,
     dataDir,
     dispatchPendingOpenRidesForDriver,
+    drivers,
     emailAlertNotifier,
     emailLoginRateLimiter,
     emailResetRateLimiter,
@@ -74,6 +76,7 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
     forgotIpRateLimiter,
     forgotPasswordRateLimiter,
     getDriverSession,
+    getDriverVehicleReadiness,
     getPublicBaseUrl,
     googleOAuth,
     googleOAuthFetchImpl,
@@ -86,12 +89,14 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
     networkSecret,
     nowFn,
     oauthRateLimiter,
+    onTrace,
     perDriverTwoFaRateLimiter,
     registerRateLimiter,
     requireKyc,
     requireOwnDriverSession,
     resolveSessionDriver,
     resolveSessionPassenger,
+    syncDriverPublishState,
     telemetry,
     twoFaRateLimiter,
   } = ctx;
@@ -267,9 +272,10 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
           account.driverId,
           requireKyc ? "PENDING_DOCUMENTS" : "APPROVED",
         );
+        const vehicleReadiness = getDriverVehicleReadiness(account.driverId, policy);
 
         let runningSrv: RunningDriverAgentServer | undefined;
-        if (!requireKyc) {
+        if (!requireKyc && vehicleReadiness.complete) {
           runningSrv = await bootAndRegisterDriver(policy);
           if (input.emailAlertsEnabled === true) {
             void dispatchPendingOpenRidesForDriver(account.driverId, { ignoreCooldown: true });
@@ -308,6 +314,7 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
           ok: true,
           agentActive: Boolean(runningSrv),
           verificationStatus: verification.status,
+          vehicleReadiness,
           googleLinked,
           driver: {
             driverId: account.driverId,
@@ -1161,9 +1168,34 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
       });
     });
 
-  router.put("/api/me/vehicle", requireOwnDriverSession, (req, res) => {
+  router.put("/api/me/vehicle", requireOwnDriverSession, async (req, res) => {
       const session = getDriverSession(req);
       try {
+        const currentReadiness = getDriverVehicleReadiness(session.driverId);
+        if (currentReadiness.required) {
+          const clearingModel =
+            req.body?.model !== undefined &&
+            (req.body.model === null || String(req.body.model).trim().length < 2);
+          const clearingColor =
+            req.body?.color !== undefined &&
+            (req.body.color === null || String(req.body.color).trim().length < 2);
+          const clearingPlate =
+            req.body?.plate !== undefined &&
+            (req.body.plate === null || String(req.body.plate).trim().length === 0);
+          if (clearingModel || clearingColor || clearingPlate) {
+            const missingCleared: Array<"model" | "color" | "plate"> = [];
+            if (clearingModel) missingCleared.push("model");
+            if (clearingColor) missingCleared.push("color");
+            if (clearingPlate) missingCleared.push("plate");
+            return res.status(422).json({
+              code: "VEHICLE_REQUIRED_FIELDS",
+              missingVehicleFields: missingCleared,
+              error: `Para manter seu cadastro apto a receber cotações e corridas, informe ${formatMissingVehicleFieldsPtBr(missingCleared)} válidos.`,
+            });
+          }
+        }
+
+        const wasActive = drivers.has(session.driverId);
         const updated = auth.updateVehicleInfo(session.driverId, {
           model: req.body?.model === undefined ? undefined : (req.body.model === null ? null : String(req.body.model)),
           color: req.body?.color === undefined ? undefined : (req.body.color === null ? null : String(req.body.color)),
@@ -1183,7 +1215,20 @@ export function createDriverAuthRouter(ctx: GatewayRouteContext): express.Router
                   ? req.body.features.map(String)
                   : [],
         });
-        return res.json({ ok: true, vehicle: updated });
+
+        const agentActive = await syncDriverPublishState(session.driverId);
+        const vehicleReadiness = getDriverVehicleReadiness(session.driverId);
+        if (!wasActive && agentActive) {
+          void dispatchPendingOpenRidesForDriver(session.driverId, { ignoreCooldown: true });
+          onTrace({
+            timestampIso: nowFn().toISOString(),
+            agentId: session.driverId,
+            phase: "discovery",
+            summary:
+              "Dados obrigatórios do veículo (modelo, cor e placa) salvos — perfil liberado para cotações e corridas.",
+          });
+        }
+        return res.json({ ok: true, vehicle: updated, vehicleReadiness, agentActive });
       } catch (err) {
         return res.status(422).json({
           error: err instanceof Error ? err.message : "Dados do veículo inválidos.",

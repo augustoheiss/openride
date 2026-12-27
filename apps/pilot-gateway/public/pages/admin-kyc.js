@@ -227,10 +227,25 @@ function renderSelectedDriverDetail(counts) {
     Array.isArray(item.vehicle?.features) && item.vehicle.features.length > 0
       ? ` · Extras: ${item.vehicle.features.join(", ")}`
       : "";
+  const vehReadiness = item.vehicleReadiness || null;
+  const vehFieldLabels = { model: "modelo", color: "cor", plate: "placa" };
+  const missingVehLabels = Array.isArray(vehReadiness?.missingFields)
+    ? vehReadiness.missingFields.map((f) => vehFieldLabels[f] || f)
+    : [];
+  const vehReadinessPill =
+    vehReadiness && vehReadiness.required
+      ? vehReadiness.complete
+        ? ` <span class="pill APPROVED">✓ Veículo completo</span>`
+        : ` <span class="pill PENDING_REVIEW">⚠️ Veículo incompleto (falta: ${escapeHtml(missingVehLabels.join(", "))})</span>`
+      : "";
   const vehicleLine =
     vehicleParts.length > 0
-      ? `<div class="muted" style="margin-top:4px;font-size:0.84rem;">🚘 Veículo declarado: <strong>${escapeHtml(vehicleParts.join(" · "))}</strong>${escapeHtml(featuresTxt)}</div>`
-      : `<div class="muted" style="margin-top:4px;font-size:0.82rem;">🚘 Veículo ainda não preenchido no cadastro (confira no CRLV-e).</div>`;
+      ? `<div class="muted" style="margin-top:4px;font-size:0.84rem;">🚘 Veículo declarado: <strong>${escapeHtml(vehicleParts.join(" · "))}</strong>${escapeHtml(featuresTxt)}${vehReadinessPill}</div>`
+      : `<div class="muted" style="margin-top:4px;font-size:0.82rem;">🚘 Veículo ainda não preenchido no cadastro (confira no CRLV-e).${vehReadinessPill}</div>`;
+  const vehicleIncompleteApprovalHint =
+    vehReadiness && vehReadiness.required && !vehReadiness.complete
+      ? `<div class="muted" style="margin-top:6px;padding:8px 10px;border-radius:8px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.08);font-size:0.81rem;">ℹ️ <strong>Aviso de disponibilidade:</strong> você pode aprovar a CNH+EAR e o CRLV-e normalmente, mas o link deste motorista permanecerá oculto para cotações até que ele cadastre <strong>${escapeHtml(missingVehLabels.join(", "))}</strong> no painel dele.</div>`
+      : "";
 
   const reqPills =
     v.status === "APPROVED"
@@ -257,6 +272,7 @@ function renderSelectedDriverDetail(counts) {
             <code>${safeId}</code> · ${escapeHtml(item.city)} · ${escapeHtml(item.email)} · Agente ativo: <strong>${item.agentActive ? "SIM" : "NÃO"}</strong>
           </div>
           ${vehicleLine}
+          ${vehicleIncompleteApprovalHint}
         </div>
         <button type="button" class="secondary small" data-action="close-detail" style="margin:0;width:auto;">✕ Fechar</button>
       </div>

@@ -553,6 +553,9 @@ describe("Wave 9.5 — Critical Audit Fixes (Dual-Doc KYC, Auth/Refund, SSRF, Al
         state: "SP",
         baseLocation: { lat: -23.5614, lng: -46.6559 },
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(reg.status).toBe(201);

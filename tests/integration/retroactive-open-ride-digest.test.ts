@@ -146,6 +146,9 @@ describe("Onda 8.3 — Digest Unificado por Raio & Aviso Retroativo de Viagens A
         hasAppInsuranceDeclaration: true,
         emailAlertsEnabled: true,
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(reg1.status).toBe(201);
@@ -281,6 +284,9 @@ describe("Onda 8.3 — Digest Unificado por Raio & Aviso Retroativo de Viagens A
         hasAppInsuranceDeclaration: true,
         emailAlertsEnabled: true,
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(reg2.status).toBe(201);

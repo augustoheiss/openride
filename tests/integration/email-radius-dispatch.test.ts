@@ -215,6 +215,9 @@ describe("Onda 8.1 — Alertas Automáticos por E-mail, Dual-Channel & Migraçã
           hasAppInsuranceDeclaration: true,
           emailAlertsEnabled: input.emailAlertsEnabled,
           termsAccepted: true,
+          vehicleModel: "Toyota Corolla",
+          vehicleColor: "Prata",
+          vehiclePlate: "ABC1D23",
         }),
       });
       expect(res.status).toBe(201);

@@ -52,8 +52,10 @@ import { FederatedDirectoryService } from "@openride/directory";
 import { FleetTelemetrySimulator, TelemetryEngine } from "@openride/telemetry";
 import {
   DriverAuthService,
+  evaluateDriverVehicleReadiness,
   type AuthenticatedDriver,
   type AuthenticatedPassenger,
+  type VehicleReadinessStatus,
 } from "./driver-auth.js";
 import { DriverAvatarStore } from "./avatar-store.js";
 import { RideChatService } from "./ride-chat.js";
@@ -694,6 +696,28 @@ export async function startPilotGateway(
     return aggregateRoleCompliance(allRoles).requiredKycDocKinds;
   };
 
+  const getDriverVehicleReadiness = (
+    driverId: string,
+    policyOverride?: DriverPolicy | null,
+  ): VehicleReadinessStatus => {
+    // Synthetic demo fixture agents (network-demo.json) have no driver_accounts row
+    if (mode === "demo" && !auth.getAccountPrivacyRecord(driverId)) {
+      return { required: false, complete: true, missingFields: [] };
+    }
+    const srv = drivers.get(driverId);
+    const policyFile = path.join(dataDir, "policies", `${driverId}.json`);
+    const policy =
+      policyOverride ??
+      srv?.policy ??
+      (fs.existsSync(policyFile) ? loadDriverPolicyFromFile(policyFile) : null);
+    const primaryRole = policy?.primaryRole ?? "mobility.passenger.private";
+    const allRoles =
+      policy?.serviceRoles && policy.serviceRoles.length > 0
+        ? Array.from(new Set([primaryRole, ...policy.serviceRoles]))
+        : [primaryRole];
+    return evaluateDriverVehicleReadiness(auth.getVehicleInfo(driverId), allRoles);
+  };
+
   const directory = new FederatedDirectoryService({
     nodeId: mode === "real" ? "openride-real-directory" : "openride-demo-directory",
     dbPath: path.join(dataDir, "db", "directory.sqlite"),
@@ -738,6 +762,60 @@ export async function startPilotGateway(
     onClearDriverPresence?.(driverId);
     closeDriverSseStreams(driverId);
     await multiplexer.unregisterDriver(driverId);
+  };
+
+  const syncDriverPublishState = async (
+    driverId: string,
+    policyOverride?: DriverPolicy | null,
+  ): Promise<boolean> => {
+    const policyFile = path.join(dataDir, "policies", `${driverId}.json`);
+    const policy =
+      policyOverride ??
+      drivers.get(driverId)?.policy ??
+      (fs.existsSync(policyFile) ? loadDriverPolicyFromFile(policyFile) : null);
+    if (!policy) {
+      if (drivers.has(driverId)) {
+        await decommissionDriverAgent(driverId);
+      }
+      return false;
+    }
+
+    const verification = auth.ensureVerificationRecord(
+      driverId,
+      requireKyc ? "PENDING_DOCUMENTS" : "APPROVED",
+    );
+    if (requireKyc) {
+      if (auth.suspendIfCnhExpired(driverId, nowFn().getTime())) {
+        agentIdentities.revokeDriverAttestations(
+          driverId,
+          "cnh_or_crlv_expired",
+          nowFn().toISOString(),
+        );
+        await decommissionDriverAgent(driverId);
+        return false;
+      }
+      if (verification.status !== "APPROVED") {
+        if (drivers.has(driverId)) {
+          await decommissionDriverAgent(driverId);
+        } else {
+          directory.removeAgent(driverId);
+        }
+        return false;
+      }
+    }
+
+    const vehicleReadiness = getDriverVehicleReadiness(driverId, policy);
+    if (!vehicleReadiness.complete) {
+      if (drivers.has(driverId)) {
+        await decommissionDriverAgent(driverId);
+      } else {
+        directory.removeAgent(driverId);
+      }
+      return false;
+    }
+
+    await bootAndRegisterDriver(policy);
+    return true;
   };
 
   const refreshLocalDriversInDirectory = async (): Promise<void> => {
@@ -798,6 +876,11 @@ export async function startPilotGateway(
     const policyFile = path.join(dataDir, "policies", `${acc.driverId}.json`);
     if (fs.existsSync(policyFile)) {
       const savedPolicy = loadDriverPolicyFromFile(policyFile);
+      // Vehicle identification gate: keep driver unpublished for quoting/booking until model, color & plate are registered
+      if (!getDriverVehicleReadiness(acc.driverId, savedPolicy).complete) {
+        directory.removeAgent(acc.driverId);
+        continue;
+      }
       await bootAndRegisterDriver(savedPolicy);
     }
   }
@@ -2220,6 +2303,8 @@ export async function startPilotGateway(
     requireKyc,
     enabledRoles,
     getRequiredKycKindsForDriver,
+    getDriverVehicleReadiness,
+    syncDriverPublishState,
     inviteCode,
     reviewerPassword,
     supportPixConfig,

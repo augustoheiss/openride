@@ -157,6 +157,9 @@ describe("Onda 3.5 — Modo Real, Auth Individual (Cookie HttpOnly), Isolamento 
         hasAppInsuranceDeclaration: true,
         rememberMe: true,
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(regA.status).toBe(201);
@@ -182,6 +185,9 @@ describe("Onda 3.5 — Modo Real, Auth Individual (Cookie HttpOnly), Isolamento 
         baseLocation: { lat: -23.6261, lng: -46.6564 },
         pixKey: "pix-synthetic-beta-002@example.com",
         termsAccepted: true,
+        vehicleModel: "Toyota Corolla",
+        vehicleColor: "Prata",
+        vehiclePlate: "ABC1D23",
       }),
     });
     expect(regB.status).toBe(201);

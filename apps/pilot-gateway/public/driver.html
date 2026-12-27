@@ -207,12 +207,25 @@
           <div>
             🔒 <strong>Seu link permanente já está reservado:</strong> <code id="bookLinkPreviewCode"></code>
           </div>
-          <div style="margin-top:4px;font-size:0.83rem;">
+          <div id="publicLinkLockedReason" style="margin-top:4px;font-size:0.83rem;">
             Ele libera para seus clientes automaticamente assim que sua <strong>CNH + EAR</strong> e seu <strong>CRLV-e</strong> forem aprovados. Enquanto isso, sua aba <strong>🪙 Carteira (Lucro Real R$/h)</strong> já está 100% liberada para uso!
           </div>
           <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
             <a id="previewBookLinkBtn" class="button-link secondary small" href="#" target="_blank" rel="noopener">👀 Ver prévia da minha página ↗</a>
+            <button type="button" id="publicLinkLockedVehicleBtn" class="green small hidden" style="margin:0;width:auto;" data-action="focusVehicleSettings">🚘 Cadastrar Veículo Agora →</button>
             <button type="button" class="secondary small" style="margin:0;width:auto;" data-action="switchCockpitTab" data-arg="carteira">🪙 Abrir Carteira de Lucro Real</button>
+          </div>
+        </div>
+        <div id="vehicleRequiredBanner" class="or-direct-banner hidden" role="alert" style="margin-top:10px;border-color:rgba(245,158,11,0.75);background:rgba(245,158,11,0.12);">
+          <div>
+            🚘 <strong>Ação obrigatória para receber cotações e agendamentos de corrida:</strong>
+            <span id="vehicleRequiredBannerText">cadastre o modelo, a cor e a placa do seu veículo conforme o CRLV-e.</span>
+          </div>
+          <div class="muted" style="margin-top:4px;font-size:0.81rem;">
+            🔒 <strong>Privacidade LGPD:</strong> modelo, cor e placa ficam protegidos somente na sua conta e <strong>nunca</strong> aparecem no seu Agent ID / chave nem no cartão público (no cartão público pode aparecer apenas a quantidade de corridas concluídas). Os dados do veículo só são exibidos ao passageiro que confirmar uma corrida com você, para conferência no embarque antes do Pix.
+          </div>
+          <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button type="button" class="green small" style="margin:0;width:auto;" data-action="focusVehicleSettings">🚘 Cadastrar Placa, Modelo e Cor Agora →</button>
           </div>
         </div>
         <div id="termsUpdateBanner" class="or-direct-banner hidden" style="margin-top:10px;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.08);">
@@ -1374,28 +1387,32 @@
         </section>
 
         <section class="card hidden or-settings-pane is-group-visible" id="vehicleCard" data-settings-group="veiculo">
-          <h2>🚘 Identificação &amp; Diferenciais do Veículo (Privada · Exibida Só Após Aceite)</h2>
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
+            <h2 style="margin:0;">🚘 Identificação &amp; Diferenciais do Veículo (Obrigatório · Privado)</h2>
+            <span class="pill demo" id="vehicleReadinessPill">Verificando...</span>
+          </div>
+          <div id="vehicleReadinessNotice" class="notice-box hidden" style="margin-bottom:10px;border-color:rgba(245,158,11,0.65);background:rgba(245,158,11,0.09);font-size:0.83rem;"></div>
           <p class="muted" style="margin-top:0;font-size:0.84rem;">
-            A placa fica protegida no servidor e <strong>nunca</strong> aparece na página pública — só é revelada ao passageiro depois que você aceita a corrida (antes do pagamento no embarque). Informe modelo e diferenciais para receber alertas quando clientes pedirem seu tipo de carro!
+            <strong>Modelo, cor e placa são obrigatórios</strong> (conforme seu CRLV-e) para liberar seu perfil para cotações, agendamentos diretos e corridas avulsas. <strong>Privacidade LGPD:</strong> esses dados ficam protegidos somente na sua conta e <strong>nunca</strong> aparecem no seu Agent ID / chave nem no cartão público — só são revelados ao passageiro após confirmar uma corrida com você, para conferência no embarque antes do Pix.
           </p>
           <div class="grid-2">
             <div>
-              <label for="meVehicleModel">Modelo (selecione ou digite)</label>
+              <label for="meVehicleModel">Modelo do carro * (selecione ou digite)</label>
               <input id="meVehicleModel" list="driverVehicleCatalogDatalist" maxlength="60" placeholder="Ex.: Toyota Corolla, BYD Dolphin..." />
               <datalist id="driverVehicleCatalogDatalist"></datalist>
             </div>
             <div>
-              <label for="meVehicleYear">Ano</label>
+              <label for="meVehicleYear">Ano (opcional)</label>
               <input id="meVehicleYear" type="number" min="1980" max="2035" placeholder="Ex.: 2023" />
             </div>
           </div>
           <div class="grid-2" style="margin-top:8px;">
             <div>
-              <label for="meVehicleColor">Cor</label>
+              <label for="meVehicleColor">Cor do carro *</label>
               <input id="meVehicleColor" maxlength="30" placeholder="Ex.: Prata" />
             </div>
             <div>
-              <label for="meVehiclePlate">Placa (Mercosul ou antiga)</label>
+              <label for="meVehiclePlate">Placa * (Mercosul ou antiga)</label>
               <input id="meVehiclePlate" maxlength="10" placeholder="Ex.: ABC1D23" style="text-transform:uppercase;" />
             </div>
           </div>

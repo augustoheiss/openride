@@ -26,6 +26,7 @@ import type {
   AuthenticatedDriver,
   AuthenticatedPassenger,
   DriverAuthService,
+  VehicleReadinessStatus,
 } from "../driver-auth.js";
 import type { DriverAvatarStore } from "../avatar-store.js";
 import type { RideChatService } from "../ride-chat.js";
@@ -162,6 +163,14 @@ export interface GatewayRouteContext {
   /** Optional OPENRIDE_ENABLED_ROLES rollout allowlist (`null` means all canonical roles enabled) */
   enabledRoles: ReadonlySet<string> | null;
   getRequiredKycKindsForDriver: (driverId: string) => KycDocumentKind[];
+  getDriverVehicleReadiness: (
+    driverId: string,
+    policyOverride?: DriverPolicy | null,
+  ) => VehicleReadinessStatus;
+  syncDriverPublishState: (
+    driverId: string,
+    policyOverride?: DriverPolicy | null,
+  ) => Promise<boolean>;
   inviteCode?: string;
   reviewerPassword: string;
   supportPixConfig: SupportPixConfig | null | undefined;

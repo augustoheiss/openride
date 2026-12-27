@@ -1,5 +1,9 @@
 import express from "express";
-import { buildClearReviewerSessionCookieHeader, buildReviewerSessionCookieHeader } from "../driver-auth.js";
+import {
+  buildClearReviewerSessionCookieHeader,
+  buildReviewerSessionCookieHeader,
+  formatMissingVehicleFieldsPtBr,
+} from "../driver-auth.js";
 import path from "node:path";
 import fs from "node:fs";
 import {
@@ -30,6 +34,7 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
     drivers,
     emailAlertNotifier,
     enforceAllApprovedCnhValidity,
+    getDriverVehicleReadiness,
     getPublicBaseUrl,
     getRequiredKycKindsForDriver,
     kycVault,
@@ -43,6 +48,7 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
     requireReviewerSession,
     reviewerPassword,
     reviewerRateLimiter,
+    syncDriverPublishState,
   } = ctx;
 
   router.post("/api/admin/auth/login", (req, res) => {
@@ -103,6 +109,7 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
       const queue = auth.listVerificationQueue(getRequiredKycKindsForDriver).map((item) => ({
         ...item,
         agentActive: drivers.has(item.driverId),
+        vehicleReadiness: getDriverVehicleReadiness(item.driverId),
       }));
       return res.json({ requireKyc, queue });
     });
@@ -341,14 +348,19 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
           });
         }
 
-        await bootAndRegisterDriver(verifiedPolicy);
-        void dispatchPendingOpenRidesForDriver(driverId, { ignoreCooldown: true });
+        const publishedNow = await syncDriverPublishState(driverId, verifiedPolicy);
+        const vehReadinessOnApprove = getDriverVehicleReadiness(driverId, verifiedPolicy);
+        if (publishedNow) {
+          void dispatchPendingOpenRidesForDriver(driverId, { ignoreCooldown: true });
+        }
 
         onTrace({
           timestampIso: new Date(nowMs).toISOString(),
           agentId: driverId,
           phase: "discovery",
-          summary: `Verificação (${primaryRole}) APROVADA! Atestação Ed25519 emitida, agente A2A publicado e ${purgedDocIds.length} documento(s) expurgados (LGPD).`,
+          summary: publishedNow
+            ? `Verificação (${primaryRole}) APROVADA! Atestação Ed25519 emitida, agente A2A publicado e ${purgedDocIds.length} documento(s) expurgados (LGPD).`
+            : `Verificação (${primaryRole}) APROVADA e ${purgedDocIds.length} documento(s) expurgados (LGPD). Publicação aguardando cadastro obrigatório do veículo (${formatMissingVehicleFieldsPtBr(vehReadinessOnApprove.missingFields)}).`,
         });
       } else {
         agentIdentities.revokeDriverAttestations(
@@ -359,6 +371,7 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
         await decommissionDriverAgent(driverId);
       }
 
+      const vehicleReadiness = getDriverVehicleReadiness(driverId);
       // Notify driver by email about the KYC decision (best-effort)
       const accInfo = auth.getAccountPrivacyRecord(driverId);
       if (accInfo?.email && emailAlertNotifier.providerName !== "disabled") {
@@ -369,7 +382,13 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
           decision,
           reviewerNote: verification.reviewerNote,
           publicBookingUrl:
-            decision === "APPROVED" ? `${pubBase}/book/${encodeURIComponent(slugOrId)}` : undefined,
+            decision === "APPROVED" && vehicleReadiness.complete
+              ? `${pubBase}/book/${encodeURIComponent(slugOrId)}`
+              : undefined,
+          vehicleIncompleteMissingLabel:
+            decision === "APPROVED" && !vehicleReadiness.complete
+              ? formatMissingVehicleFieldsPtBr(vehicleReadiness.missingFields)
+              : undefined,
           publicBaseUrl: pubBase,
         });
         void emailAlertNotifier
@@ -387,6 +406,7 @@ export function createAdminRouter(ctx: GatewayRouteContext): express.Router {
       return res.json({
         ok: true,
         agentActive: drivers.has(driverId),
+        vehicleReadiness,
         purgedDocumentsCount: purgedDocIds.length,
         partialRejectedKinds: partialKinds,
         remainingActiveDocuments: auth.listVerificationDocs(driverId, true),

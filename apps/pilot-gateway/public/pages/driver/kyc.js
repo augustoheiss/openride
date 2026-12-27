@@ -1,7 +1,7 @@
 import { escapeHtml } from "./state.js";
 import { loadDashboard } from "./account.js";
 
-export function renderKycCard(v, docs, agentActive, missingRequiredKinds = []) {
+export function renderKycCard(v, docs, agentActive, missingRequiredKinds = [], vehicleReadiness = null) {
   const card = document.getElementById("kycCard");
   const pill = document.getElementById("kycStatusPill");
   const details = document.getElementById("kycStatusDetails");
@@ -38,6 +38,13 @@ export function renderKycCard(v, docs, agentActive, missingRequiredKinds = []) {
   pill.textContent = labels[v.status] || v.status;
   pill.className = v.status === "APPROVED" ? "pill" : "pill demo";
 
+  const missingVehFields = Array.isArray(vehicleReadiness?.missingFields)
+    ? vehicleReadiness.missingFields
+    : [];
+  const vehicleIncomplete = Boolean(vehicleReadiness?.required && !vehicleReadiness?.complete);
+  const vehLabels = { model: "modelo do carro", color: "cor do carro", plate: "placa do carro" };
+  const missingVehText = missingVehFields.map((f) => vehLabels[f] || f).join(", ");
+
   if (v.status === "APPROVED" && agentActive) {
     const expStr = v.cnhExpiresAtIso ? v.cnhExpiresAtIso.slice(0, 10) : "-";
     const crlvStr = v.crlvExerciseYear
@@ -47,6 +54,16 @@ export function renderKycCard(v, docs, agentActive, missingRequiredKinds = []) {
       `<span class="tag-ok">Seu perfil está ativo e pronto para receber passageiros!</span> ` +
       `Categoria: <strong>${escapeHtml(v.cnhCategory || "-")}</strong> · Validade CNH: <strong>${escapeHtml(expStr)}</strong>${crlvStr} · ` +
       `${v.docsPurgedAtIso ? "Documentos originais já apagados do servidor (LGPD)." : ""}`;
+    uploadWrap.classList.add("hidden");
+  } else if (v.status === "APPROVED" && vehicleIncomplete) {
+    const expStr = v.cnhExpiresAtIso ? v.cnhExpiresAtIso.slice(0, 10) : "-";
+    const crlvStr = v.crlvExerciseYear
+      ? ` · CRLV-e: <strong>${escapeHtml(v.crlvExerciseYear)}</strong>`
+      : "";
+    details.innerHTML =
+      `<span class="tag-ok">Sua documentação (CNH + EAR e CRLV-e) já está APROVADA!</span> ` +
+      `Categoria: <strong>${escapeHtml(v.cnhCategory || "-")}</strong> · Validade CNH: <strong>${escapeHtml(expStr)}</strong>${crlvStr}. ` +
+      `<div style="margin-top:6px;color:var(--amber);">⚠️ <strong>Falta 1 passo obrigatório para aparecer aos passageiros e receber cotações:</strong> cadastre <strong>${escapeHtml(missingVehText || "modelo, cor e placa do carro")}</strong> em <em>Configurações → Veículo</em>.</div>`;
     uploadWrap.classList.add("hidden");
   } else {
     const missingList = Array.isArray(missingRequiredKinds) ? missingRequiredKinds : [];

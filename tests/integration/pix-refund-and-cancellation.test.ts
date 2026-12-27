@@ -50,6 +50,9 @@ async function registerDriverAndBook(
       baseLocation: { lat: -23.5614, lng: -46.6559 },
       pixKey: "pix-synthetic-sp@example.com",
       termsAccepted: true,
+      vehicleModel: "Toyota Corolla",
+      vehicleColor: "Prata",
+      vehiclePlate: "ABC1D23",
     }),
   });
   expect(reg.status).toBe(201);

@@ -573,14 +573,18 @@ export function formatKycDecisionDriverEmail(input: {
   decision: "APPROVED" | "REJECTED" | "SUSPENDED";
   reviewerNote?: string;
   publicBookingUrl?: string;
+  vehicleIncompleteMissingLabel?: string;
   publicBaseUrl: string;
 }): { subject: string; text: string; html: string } {
   const base = input.publicBaseUrl.replace(/\/+$/, "");
   const panelUrl = `${base}/meu-painel`;
   const isApproved = input.decision === "APPROVED";
+  const needsVehicle = isApproved && Boolean(input.vehicleIncompleteMissingLabel);
   const subject = stripCrlf(
     isApproved
-      ? `✅ Cadastro Aprovado no OpenRide — Seu link já está ativo!`
+      ? needsVehicle
+        ? `✅ Documentação Aprovada — Cadastre a placa/veículo para ativar seu link!`
+        : `✅ Cadastro Aprovado no OpenRide — Seu link já está ativo!`
       : input.decision === "REJECTED"
         ? `⚠️ Documentação precisa de ajuste — OpenRide`
         : `⏸️ Perfil temporariamente suspenso — OpenRide`,
@@ -591,8 +595,13 @@ export function formatKycDecisionDriverEmail(input: {
       ? "Sua documentação (CNH + EAR e CRLV-e) foi verificada e APROVADA! Seus arquivos originais já foram apagados do servidor (LGPD)."
       : `Sua verificação recebeu status ${input.decision}.`,
   ];
+  if (needsVehicle) {
+    textLines.push(
+      `Ação obrigatória antes de receber corridas: acesse Meu Painel → Configurações → Veículo e cadastre ${input.vehicleIncompleteMissingLabel} (conforme o CRLV-e). Esses dados ficam protegidos na sua conta, nunca aparecem no seu cartão público/Agent ID e são exibidos ao passageiro somente após confirmar uma corrida, para conferência no embarque antes do Pix.`,
+    );
+  }
   if (input.reviewerNote) textLines.push(`Observação do revisor: ${input.reviewerNote}`);
-  if (isApproved && input.publicBookingUrl) {
+  if (isApproved && !needsVehicle && input.publicBookingUrl) {
     textLines.push(`Seu link permanente para passageiros: ${input.publicBookingUrl}`);
   }
   textLines.push(`Acessar meu painel: ${panelUrl}`);
@@ -600,12 +609,15 @@ export function formatKycDecisionDriverEmail(input: {
   const bodyHtml = [
     `<p style="margin:0 0 10px;">Olá, <strong>${escapeHtml(input.displayName)}</strong>!</p>`,
     isApproved
-      ? `<p style="margin:0 0 12px;color:#34d399;font-weight:600;">Sua verificação (CNH + EAR e CRLV-e) foi APROVADA e seu agente A2A já está ativo na rede! Os arquivos enviados foram apagados do servidor (LGPD).</p>`
+      ? needsVehicle
+        ? `<p style="margin:0 0 12px;color:#34d399;font-weight:600;">Sua verificação documental (CNH + EAR e CRLV-e) foi APROVADA e os arquivos enviados já foram apagados do servidor (LGPD).</p>` +
+          `<p style="margin:0 0 12px;padding:10px 12px;border-radius:8px;background:#1e1b0f;border:1px solid #f59e0b;color:#fde68a;"><strong>⚠️ Falta 1 passo obrigatório para receber corridas:</strong> acesse <em>Meu Painel → Configurações → Veículo</em> e cadastre <strong>${escapeHtml(input.vehicleIncompleteMissingLabel!)}</strong>. Esses dados ficam protegidos na sua conta (nunca aparecem no cartão público/Agent ID) e só são mostrados ao passageiro após confirmar uma corrida, para conferência no embarque antes do Pix.</p>`
+        : `<p style="margin:0 0 12px;color:#34d399;font-weight:600;">Sua verificação (CNH + EAR e CRLV-e) foi APROVADA e seu agente A2A já está ativo na rede! Os arquivos enviados foram apagados do servidor (LGPD).</p>`
       : `<p style="margin:0 0 12px;color:#fbbf24;">Sua documentação recebeu status <strong>${escapeHtml(input.decision)}</strong>. Confira a observação abaixo e reenvie pelo painel:</p>`,
     input.reviewerNote
       ? `<p style="margin:0 0 12px;padding:10px 12px;border-radius:8px;background:#0f172a;border:1px solid #334155;">Observação: ${escapeHtml(input.reviewerNote)}</p>`
       : "",
-    isApproved && input.publicBookingUrl
+    isApproved && !needsVehicle && input.publicBookingUrl
       ? `<p style="margin:0 0 12px;font-size:13px;">Seu link permanente: <a href="${escapeHtml(input.publicBookingUrl)}" style="color:#60a5fa;">${escapeHtml(input.publicBookingUrl)}</a></p>`
       : "",
     `<div style="text-align:center;margin-top:14px;"><a href="${escapeHtml(panelUrl)}" style="display:inline-block;padding:11px 20px;border-radius:8px;background:#10b981;color:#052e16;font-weight:800;text-decoration:none;">Abrir Meu Painel →</a></div>`,

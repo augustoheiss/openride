@@ -1,5 +1,6 @@
 import express from "express";
 import { buildRideNavigationLinks, resolveDriverDispatchAnchor } from "../dispatch-matcher.js";
+import { formatMissingVehicleFieldsPtBr } from "../driver-auth.js";
 import {
   calculateProfitability,
   centsToBrl,
@@ -44,6 +45,7 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
     enrichOpenRequestWithDispatchSummary,
     findActiveRideForDriver,
     getDriverSession,
+    getDriverVehicleReadiness,
     getLiveDriverCoords,
     getPublicBaseUrl,
     kycVaultKey,
@@ -56,6 +58,7 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
     paymentAdapter,
     pushDriverAlert,
     recommendations,
+    requireKyc,
     requireOwnDriverSession,
     requirePassengerAuth,
     resolveSessionPassenger,
@@ -67,6 +70,16 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
       await enforceAllApprovedCnhValidity();
       const session = getDriverSession(req);
       const srv = drivers.get(session.driverId);
+      const vehicleReadiness = getDriverVehicleReadiness(session.driverId, srv?.policy);
+      const verification = auth.getVerificationRecord(session.driverId);
+      const kycReady = !requireKyc || verification?.status === "APPROVED";
+      if (!vehicleReadiness.complete && kycReady) {
+        return res.status(403).json({
+          code: "DRIVER_VEHICLE_INCOMPLETE",
+          missingVehicleFields: vehicleReadiness.missingFields,
+          error: `Para acessar o Mural e aceitar corridas, cadastre primeiro ${formatMissingVehicleFieldsPtBr(vehicleReadiness.missingFields)} em Configurações → Veículo (esses dados só aparecem ao passageiro após a confirmação).`,
+        });
+      }
       if (!srv) {
         return res.status(403).json({
           error: "Seu cadastro precisa estar verificado (CNH + EAR aprovada) para acessar o Mural de Pedidos Abertos.",
@@ -205,6 +218,16 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
       }
       openRequestRateLimiter.recordFailure(acceptRateKey);
       const srv = drivers.get(session.driverId);
+      const acceptVehReadiness = getDriverVehicleReadiness(session.driverId, srv?.policy);
+      const acceptVerification = auth.getVerificationRecord(session.driverId);
+      const acceptKycReady = !requireKyc || acceptVerification?.status === "APPROVED";
+      if (!acceptVehReadiness.complete && acceptKycReady) {
+        return res.status(403).json({
+          code: "DRIVER_VEHICLE_INCOMPLETE",
+          missingVehicleFields: acceptVehReadiness.missingFields,
+          error: `Para confirmar corridas avulsas, cadastre primeiro ${formatMissingVehicleFieldsPtBr(acceptVehReadiness.missingFields)} em Configurações → Veículo (conferência obrigatória para o passageiro no embarque).`,
+        });
+      }
       if (!srv) {
         return res.status(403).json({
           error: "Seu cadastro precisa estar verificado (CNH + EAR aprovada) para aceitar pedidos abertos.",
@@ -711,6 +734,17 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
           const targetSrv = drivers.get(targetDriverId);
           if (!targetSrv) {
             const acc = auth.getAccountPrivacyRecord(targetDriverId);
+            if (acc) {
+              const targetVer = auth.getVerificationRecord(targetDriverId);
+              const targetVehReadiness = getDriverVehicleReadiness(targetDriverId);
+              if ((!requireKyc || targetVer?.status === "APPROVED") && !targetVehReadiness.complete) {
+                return res.status(403).json({
+                  code: "DRIVER_VEHICLE_INCOMPLETE",
+                  missingVehicleFields: targetVehReadiness.missingFields,
+                  error: `Este motorista ainda não cadastrou os dados obrigatórios do veículo (${formatMissingVehicleFieldsPtBr(targetVehReadiness.missingFields)}) para receber propostas diretas. Você pode publicar um Pedido Aberto para outros motoristas verificados.`,
+                });
+              }
+            }
             return res.status(acc ? 403 : 404).json({
               code: acc ? "DRIVER_NOT_VERIFIED" : "DRIVER_NOT_FOUND",
               error: acc

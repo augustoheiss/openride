@@ -199,14 +199,13 @@ function renderLiveTrackingUpdate(snap) {
   const previous = currentLiveStatus;
   prevLiveStatus = previous;
   currentLiveStatus = snap.liveStatus || currentLiveStatus;
+  if (snap.driverCompletedRidesCount !== undefined && snap.driverCompletedRidesCount !== null) {
+    currentDriverCompletedRides = Number(snap.driverCompletedRidesCount || 0);
+  }
   if (snap.driverVehicle && (snap.driverVehicle.model || snap.driverVehicle.color || snap.driverVehicle.plate || snap.driverVehicle.year)) {
     currentDriverVehicle = snap.driverVehicle;
-    const vehEl = document.getElementById("receiptVehicleLine");
-    if (vehEl) {
-      const parts = [snap.driverVehicle.model, snap.driverVehicle.year ? String(snap.driverVehicle.year) : null, snap.driverVehicle.color, snap.driverVehicle.plate].filter(Boolean);
-      vehEl.innerHTML = `<strong>Veículo:</strong> ${escapeHtml(parts.join(" · "))}`;
-      vehEl.classList.remove("hidden");
-    }
+    renderBoardingVehicleCheckCard();
+    syncPixBoardingGateUi();
     updateSafetyDialogContent();
   }
   if (snap.driverAvatarUrl) {
@@ -257,6 +256,11 @@ function renderLiveTrackingUpdate(snap) {
     if (paxOk) {
       boardingBtn.disabled = true;
       boardingBtn.textContent = "✓ Embarque Confirmado por Você";
+      const gateChk = document.getElementById("pixBoardingConfirmCheck");
+      if (gateChk && !gateChk.checked) {
+        gateChk.checked = true;
+        syncPixBoardingGateUi();
+      }
     }
     if (paxOk && drvOk) {
       boardingBadge.innerHTML = `<span class="ok">✓ Embarque confirmado por ambos — Pix liberado no início da viagem com rastreio ativo!</span>`;
@@ -1854,6 +1858,82 @@ function clearActiveBookingFromStorage() {
   }
 }
 
+function buildBoardingVehicleHtml() {
+  const v = currentDriverVehicle;
+  const modelTxt = v?.model ? `${v.model}${v.year ? ` (${v.year})` : ""}` : "Não informado";
+  const colorTxt = v?.color || "Não informada";
+  const plateTxt = v?.plate || "Não informada";
+  const ridesTxt = `${currentDriverCompletedRides} ${currentDriverCompletedRides === 1 ? "corrida concluída" : "corridas concluídas"}`;
+  const hasAny = Boolean(v && (v.model || v.color || v.plate || v.year));
+  if (!hasAny) {
+    return `<div id="receiptVehicleLine" class="hidden"></div>`;
+  }
+  return `
+    <div id="receiptVehicleLine" style="margin-top:10px;padding:12px;border-radius:12px;border:1px solid var(--border-accent);background:var(--bg-subtle);">
+      <div style="font-size:0.75rem;font-weight:700;color:var(--green);letter-spacing:0.03em;margin-bottom:8px;">
+        🚘 IDENTIFICAÇÃO PROTEGIDA DO VEÍCULO (CONFERIR NO EMBARQUE ANTES DO PIX)
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;">
+        <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);">
+          <div class="muted" style="font-size:0.72rem;">Placa</div>
+          <div style="font-family:var(--font-mono);font-size:1.05rem;font-weight:800;letter-spacing:0.06em;color:var(--text);">${escapeHtml(plateTxt)}</div>
+        </div>
+        <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);">
+          <div class="muted" style="font-size:0.72rem;">Modelo</div>
+          <div style="font-size:0.9rem;font-weight:700;color:var(--text);">${escapeHtml(modelTxt)}</div>
+        </div>
+        <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);">
+          <div class="muted" style="font-size:0.72rem;">Cor</div>
+          <div style="font-size:0.9rem;font-weight:700;color:var(--text);">${escapeHtml(colorTxt)}</div>
+        </div>
+        <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);">
+          <div class="muted" style="font-size:0.72rem;">Histórico</div>
+          <div style="font-size:0.9rem;font-weight:700;color:var(--text);">${escapeHtml(ridesTxt)}</div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderBoardingVehicleCheckCard() {
+  const host = document.getElementById("receiptVehicleHost");
+  if (!host) return;
+  host.innerHTML = buildBoardingVehicleHtml();
+}
+
+function syncPixBoardingGateUi() {
+  const gateWrap = document.getElementById("pixBoardingGateWrap");
+  const checklistEl = document.getElementById("pixBoardingVehicleChecklist");
+  const chk = document.getElementById("pixBoardingConfirmCheck");
+  const revealWrap = document.getElementById("pixPayloadRevealWrap");
+  if (!gateWrap || !revealWrap) return;
+
+  const isPayOnPickup =
+    currentReceipt?.paymentSettlement?.status === "pay_on_pickup" ||
+    currentReceipt?.paymentSettlement?.method === "pix_on_pickup";
+  const hasPix = Boolean(currentReceipt?.paymentSettlement?.pixPayload);
+  if (!hasPix || !isPayOnPickup) {
+    gateWrap.classList.add("hidden");
+    revealWrap.classList.remove("hidden");
+    return;
+  }
+
+  gateWrap.classList.remove("hidden");
+  if (checklistEl) {
+    const v = currentDriverVehicle || {};
+    const driverName = currentReceipt?.providerDisplayName || "Motorista";
+    const ridesTxt = `${currentDriverCompletedRides} ${currentDriverCompletedRides === 1 ? "corrida concluída" : "corridas concluídas"}`;
+    const items = [];
+    if (v.plate) items.push(`Placa: <code>${escapeHtml(v.plate)}</code>`);
+    if (v.model) items.push(`Modelo: <strong>${escapeHtml(v.model)}${v.year ? ` (${escapeHtml(v.year)})` : ""}</strong>`);
+    if (v.color) items.push(`Cor: <strong>${escapeHtml(v.color)}</strong>`);
+    items.push(`Motorista: <strong>${escapeHtml(driverName)}</strong> (${escapeHtml(ridesTxt)})`);
+    checklistEl.innerHTML = items.join(" · ");
+  }
+  const unlocked = Boolean(chk && chk.checked);
+  revealWrap.classList.toggle("hidden", !unlocked);
+}
+
 async function renderConfirmedReceipt(data, pickup, dropoff) {
   const r = data.response;
   currentReceipt = r;
@@ -1957,18 +2037,6 @@ async function renderConfirmedReceipt(data, pickup, dropoff) {
       linkBox.classList.add("hidden");
     }
   }
-  const vehicleParts = currentDriverVehicle
-    ? [
-        currentDriverVehicle.model,
-        currentDriverVehicle.year ? String(currentDriverVehicle.year) : null,
-        currentDriverVehicle.color,
-        currentDriverVehicle.plate,
-      ].filter(Boolean)
-    : [];
-  const vehicleLine =
-    vehicleParts.length > 0
-      ? `<div id="receiptVehicleLine"><strong>Veículo:</strong> ${escapeHtml(vehicleParts.join(" · "))}</div>`
-      : `<div id="receiptVehicleLine" class="hidden"></div>`;
   const avatarHtml = `<img id="receiptDriverAvatar" class="driver-avatar-thumb ${currentDriverAvatarUrl ? "" : "hidden"}" ${currentDriverAvatarUrl ? `src="${escapeHtml(currentDriverAvatarUrl)}"` : ""} alt="Foto do motorista" />`;
   const ridesTxt = `${currentDriverCompletedRides} ${currentDriverCompletedRides === 1 ? "viagem concluída" : "viagens concluídas"}`;
   document.getElementById("receiptDetails").innerHTML = `
@@ -1977,13 +2045,15 @@ async function renderConfirmedReceipt(data, pickup, dropoff) {
       <div style="display:grid;gap:4px;">
         <div><strong>Reserva:</strong> <code>${escapeHtml(r.bookingId)}</code></div>
         <div><strong>Motorista:</strong> ${escapeHtml(r.providerDisplayName)} <span class="muted" style="font-size:0.82rem;">(${escapeHtml(ridesTxt)})</span> ${r.viaHandoffFromDriverId ? `(cadeia: ${escapeHtml(r.handoffChain.join(" → "))})` : ""}</div>
-        ${vehicleLine}
         <div><strong>Valor combinado:</strong> <span class="tabular" style="font-weight:800;color:var(--green);">R$ ${formatBrl(r.fareBrl)}</span> · <strong>Taxa plataforma:</strong> R$ 0,00</div>
       </div>
     </div>
+    <div id="receiptVehicleHost">${buildBoardingVehicleHtml()}</div>
     ${payModeNote}
     ${mandateBadge}
   `;
+  const gateChkReset = document.getElementById("pixBoardingConfirmCheck");
+  if (gateChkReset) gateChkReset.checked = false;
   if (r.paymentSettlement?.pixPayload) {
     document.getElementById("pixLabel").textContent =
       r.paymentSettlement.status === "pay_on_pickup"
@@ -1999,6 +2069,7 @@ async function renderConfirmedReceipt(data, pickup, dropoff) {
       document.getElementById("driverPixQrWrap").classList.add("hidden");
     }
     document.getElementById("pixContainer").classList.remove("hidden");
+    syncPixBoardingGateUi();
   } else {
     document.getElementById("driverPixQrWrap").classList.add("hidden");
     document.getElementById("pixContainer").classList.add("hidden");
@@ -3205,13 +3276,22 @@ async function init() {
           titleEl.textContent = `👀 Prévia do seu link permanente (${st.displayName || requestedDriverId})`;
           msgEl.textContent =
             "É assim que seus passageiros vão ver sua página! Assim que sua CNH Digital com EAR e seu CRLV-e forem aprovados, o agendamento direto e a proposta exclusiva ficam liberados automaticamente neste endereço.";
+        } else if (st.status === "pending_vehicle" && isPreviewMode) {
+          document.getElementById("driverTitle").textContent = `${st.displayName || requestedDriverId} (Prévia)`;
+          document.getElementById("driverMeta").textContent =
+            "Prévia da sua página permanente — falta cadastrar os dados do veículo para liberar cotações.";
+          titleEl.textContent = `🚘 Prévia do seu link permanente (${st.displayName || requestedDriverId})`;
+          msgEl.textContent =
+            "Sua CNH+EAR e seu CRLV-e já estão aprovados! Cadastre o modelo, a cor e a placa do carro no seu painel (Configurações → Veículo) para liberar o agendamento direto neste endereço.";
         } else {
           titleEl.textContent =
-            st.status === "pending_verification"
-              ? `Link permanente de ${st.displayName || requestedDriverId} (em verificação CNH + EAR)`
-              : st.status === "suspended"
-                ? `${st.displayName || requestedDriverId} temporariamente indisponível`
-                : `Link de motorista não encontrado (${requestedDriverId})`;
+            st.status === "pending_vehicle"
+              ? `${st.displayName || requestedDriverId} está concluindo o cadastro do veículo`
+              : st.status === "pending_verification"
+                ? `Link permanente de ${st.displayName || requestedDriverId} (em verificação CNH + EAR)`
+                : st.status === "suspended"
+                  ? `${st.displayName || requestedDriverId} temporariamente indisponível`
+                  : `Link de motorista não encontrado (${requestedDriverId})`;
           msgEl.textContent =
             st.message ||
             "Este motorista não está ativo para agendamento direto agora. Você pode publicar um Pedido Aberto para motoristas verificados da região.";
@@ -3648,6 +3728,10 @@ document.addEventListener("visibilitychange", () => {
   if (currentReceipt && currentLiveStatus !== "COMPLETED" && currentLiveStatus !== "CANCELLED") {
     void resyncActiveLiveBooking();
   }
+});
+
+document.getElementById("pixBoardingConfirmCheck")?.addEventListener("change", () => {
+  syncPixBoardingGateUi();
 });
 
 document.addEventListener("click", (ev) => {

@@ -31,6 +31,7 @@ export const state = {
   activeChatBookingId: null,
   driverChatMessagesCache: [],
   vehicleCatalogLoaded: false,
+  vehicleReadinessRequired: true,
   inFlightActions: new Set(),
   currentPublicOrigin: location.origin,
   currentPublicSlug: "",
