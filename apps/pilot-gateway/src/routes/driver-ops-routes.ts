@@ -19,6 +19,7 @@ import {
   ROLE_COMPLIANCE_MATRIX,
   ServiceRoleSchema,
   TowTruckCapabilitiesSchema,
+  aggregateRoleCompliance,
   assertNoPiiInAgentCardMetadata,
   formatShortDid,
   generatePixBrCode,
@@ -240,6 +241,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         primaryRole,
         serviceRoles,
         jobTitle,
+        roleCompliance: aggregateRoleCompliance(serviceRoles),
         roleEligibility,
         attestationsCount: activeAttestations.length,
         financeStorageMode: financeCloudSyncEnabled ? "cloud_opt_in" : "local_first",
@@ -398,6 +400,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           };
         })(),
         alertPrefs: auth.getDriverAlertPrefs(session.driverId),
+        partnerContacts: auth.listPartnerContacts(session.driverId),
         whatsappProvider: whatsappAlertNotifier.providerName,
         emailProvider: emailAlertNotifier.providerName,
         recentTraces: traces.filter((t) => t.agentId === session.driverId).slice(-25),
@@ -549,6 +552,79 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           ? rawModelScope
           : undefined;
 
+      const nextWatchCenterEnabled =
+        req.body?.watchCenterEnabled !== undefined
+          ? req.body.watchCenterEnabled === true
+          : existing.watchCenterEnabled;
+
+      let nextWatchCenterLat: number | null | undefined;
+      if (req.body?.watchCenterLat !== undefined) {
+        if (req.body.watchCenterLat === null || req.body.watchCenterLat === "") {
+          nextWatchCenterLat = null;
+        } else {
+          const parsedLat = Number(req.body.watchCenterLat);
+          if (!Number.isFinite(parsedLat) || Math.abs(parsedLat) > 90) {
+            return res.status(422).json({
+              error: "Latitude inválida para o Ponto Central Fixo.",
+            });
+          }
+          nextWatchCenterLat = parsedLat;
+        }
+      }
+
+      let nextWatchCenterLng: number | null | undefined;
+      if (req.body?.watchCenterLng !== undefined) {
+        if (req.body.watchCenterLng === null || req.body.watchCenterLng === "") {
+          nextWatchCenterLng = null;
+        } else {
+          const parsedLng = Number(req.body.watchCenterLng);
+          if (!Number.isFinite(parsedLng) || Math.abs(parsedLng) > 180) {
+            return res.status(422).json({
+              error: "Longitude inválida para o Ponto Central Fixo.",
+            });
+          }
+          nextWatchCenterLng = parsedLng;
+        }
+      }
+
+      let nextWatchCenterLabel: string | null | undefined;
+      if (req.body?.watchCenterLabel !== undefined) {
+        if (req.body.watchCenterLabel === null) {
+          nextWatchCenterLabel = null;
+        } else {
+          const cleanLabel = String(req.body.watchCenterLabel).trim().slice(0, 120);
+          nextWatchCenterLabel = cleanLabel.length > 0 ? cleanLabel : null;
+        }
+      }
+
+      let nextWatchCenterRadiusKm: number | undefined;
+      if (req.body?.watchCenterRadiusKm !== undefined) {
+        const parsedWatchRadius = Number(req.body.watchCenterRadiusKm);
+        if (!Number.isFinite(parsedWatchRadius) || parsedWatchRadius < 1 || parsedWatchRadius > 80) {
+          return res.status(422).json({
+            error: "O raio do Ponto Central Fixo deve estar entre 1 km e 80 km.",
+          });
+        }
+        nextWatchCenterRadiusKm = parsedWatchRadius;
+      }
+
+      const effectiveWatchLat =
+        nextWatchCenterLat === undefined ? existing.watchCenterLat : nextWatchCenterLat ?? undefined;
+      const effectiveWatchLng =
+        nextWatchCenterLng === undefined ? existing.watchCenterLng : nextWatchCenterLng ?? undefined;
+      if (
+        nextWatchCenterEnabled &&
+        (typeof effectiveWatchLat !== "number" ||
+          typeof effectiveWatchLng !== "number" ||
+          !Number.isFinite(effectiveWatchLat) ||
+          !Number.isFinite(effectiveWatchLng))
+      ) {
+        return res.status(422).json({
+          error:
+            "Escolha ou busque uma localização válida (coordenadas) para ativar o Ponto Central Fixo.",
+        });
+      }
+
       const saved = auth.upsertDriverAlertPrefs(
         session.driverId,
         {
@@ -559,11 +635,16 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           alertRadiusKm: radiusKm,
           alertFromBaseWhenOffline: fromBase,
           alertOnModelMatchScope,
+          watchCenterEnabled: nextWatchCenterEnabled,
+          watchCenterLat: nextWatchCenterLat,
+          watchCenterLng: nextWatchCenterLng,
+          watchCenterLabel: nextWatchCenterLabel,
+          watchCenterRadiusKm: nextWatchCenterRadiusKm,
         },
         nowFn().toISOString(),
       );
 
-      if (saved.emailAlertsEnabled || saved.whatsappAlertsEnabled) {
+      if (saved.emailAlertsEnabled || saved.whatsappAlertsEnabled || saved.watchCenterEnabled) {
         void dispatchPendingOpenRidesForDriver(session.driverId, { ignoreCooldown: true });
       }
 
@@ -573,6 +654,82 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         whatsappProvider: whatsappAlertNotifier.providerName,
         emailProvider: emailAlertNotifier.providerName,
       });
+    });
+
+  router.get("/api/me/partner-contacts", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      return res.json({
+        ok: true,
+        contacts: auth.listPartnerContacts(session.driverId),
+      });
+    });
+
+  router.post("/api/me/partner-contacts", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const rateKey = `pcontact:${session.driverId}`;
+      const rate = openRequestRateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitos cadastros de contatos em sequência. Aguarde ${rate.retryAfterSeconds}s.`,
+        });
+      }
+      openRequestRateLimiter.recordFailure(rateKey);
+
+      const displayName = String(req.body?.displayName ?? "").trim();
+      if (displayName.length < 2 || displayName.length > 80) {
+        return res.status(422).json({
+          error: "Informe o nome do parceiro (entre 2 e 80 caracteres).",
+        });
+      }
+      const rawPhone = String(req.body?.phone ?? req.body?.phoneE164 ?? "").trim();
+      const phoneE164 = normalizeBrazilWhatsAppE164(rawPhone);
+      if (!phoneE164) {
+        return res.status(422).json({
+          error: "Telefone/WhatsApp inválido. Informe DDD + número (ex.: (11) 99999-8888).",
+        });
+      }
+      const rawCategory =
+        typeof req.body?.category === "string" ? req.body.category.trim().slice(0, 64) : undefined;
+      const rawNotes =
+        typeof req.body?.notes === "string" ? req.body.notes.trim().slice(0, 240) : undefined;
+      const rawLinked =
+        typeof req.body?.linkedDriverId === "string" ? req.body.linkedDriverId.trim() : "";
+      const linkedDriverId = rawLinked
+        ? (auth.resolveDriverIdBySlugOrId(rawLinked) ?? rawLinked).slice(0, 80)
+        : undefined;
+
+      try {
+        const contact = auth.createPartnerContact(
+          session.driverId,
+          {
+            displayName,
+            phoneE164,
+            category: rawCategory || undefined,
+            notes: rawNotes || undefined,
+            linkedDriverId,
+          },
+          nowFn().toISOString(),
+        );
+        return res.status(201).json({ ok: true, contact });
+      } catch (err) {
+        return res.status(422).json({
+          error: err instanceof Error ? err.message : "Não foi possível salvar o contato parceiro.",
+        });
+      }
+    });
+
+  router.delete("/api/me/partner-contacts/:contactId", requireOwnDriverSession, (req, res) => {
+      const session = getDriverSession(req);
+      const contactId = String(req.params.contactId ?? "").trim();
+      if (!contactId) {
+        return res.status(400).json({ error: "Identificador do contato ausente." });
+      }
+      const removed = auth.deletePartnerContact(session.driverId, contactId);
+      if (!removed) {
+        return res.status(404).json({ error: "Contato parceiro não encontrado." });
+      }
+      return res.json({ ok: true, removedContactId: contactId });
     });
 
   router.post("/api/me/alerts/test", requireOwnDriverSession, async (req, res) => {
@@ -745,9 +902,15 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
           alertRadiusKm: prefs.alertRadiusKm,
           alertFromBaseWhenOffline: prefs.alertFromBaseWhenOffline,
           alertOnModelMatchScope: prefs.alertOnModelMatchScope,
+          watchCenterEnabled: prefs.watchCenterEnabled,
+          watchCenterLat: prefs.watchCenterLat ?? null,
+          watchCenterLng: prefs.watchCenterLng ?? null,
+          watchCenterLabel: prefs.watchCenterLabel ?? null,
+          watchCenterRadiusKm: prefs.watchCenterRadiusKm,
           minAlertCooldownSec: prefs.minAlertCooldownSec,
           updatedAtIso: prefs.updatedAtIso ?? null,
         },
+        partnerContacts: auth.listPartnerContacts(session.driverId),
         alertDeliveryLogs: openRideBoard.listAlertsForDriver(session.driverId),
         chatMessages: rideChat.listByDriver(session.driverId),
         recommendations: recommendations.listByDriverForExport(session.driverId),
@@ -1620,17 +1783,40 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
       if (!srv) return res.status(404).json({ error: "Agente não encontrado." });
 
       const existingIds = new Set(srv.policy.trustedPeers.map((p) => p.agentId));
+      const myRoles = new Set(
+        srv.policy.serviceRoles && srv.policy.serviceRoles.length > 0
+          ? srv.policy.serviceRoles
+          : [srv.policy.primaryRole ?? "mobility.passenger.private"],
+      );
       const candidates = directory
         .discover()
         .filter((a) => a.driverId !== session.driverId && !existingIds.has(a.driverId))
-        .map((a) => ({
-          driverId: a.driverId,
-          displayName: a.displayName,
-          city: a.city,
-          state: a.state,
-          vehicleClass: a.vehicleClass,
-          url: a.url,
-        }));
+        .map((a) => {
+          const peerSrv = drivers.get(a.driverId);
+          const peerPrimaryRole = peerSrv?.policy.primaryRole ?? a.primaryRole ?? "mobility.passenger.private";
+          const peerRoles =
+            peerSrv?.policy.serviceRoles && peerSrv.policy.serviceRoles.length > 0
+              ? peerSrv.policy.serviceRoles
+              : a.serviceRoles && a.serviceRoles.length > 0
+                ? a.serviceRoles
+                : [peerPrimaryRole];
+          const peerJobTitle =
+            peerSrv?.policy.jobTitle?.trim() || a.jobTitle || resolveDefaultJobTitle(peerPrimaryRole);
+          const sameCategory = peerRoles.some((r) => myRoles.has(r));
+          return {
+            driverId: a.driverId,
+            displayName: a.displayName,
+            city: a.city,
+            state: a.state,
+            vehicleClass: a.vehicleClass,
+            primaryRole: peerPrimaryRole,
+            serviceRoles: peerRoles,
+            jobTitle: peerJobTitle,
+            sameCategory,
+            url: a.url,
+          };
+        })
+        .sort((a, b) => Number(b.sameCategory) - Number(a.sameCategory) || a.displayName.localeCompare(b.displayName));
 
       return res.json({
         trustedPeers: srv.policy.trustedPeers,
@@ -3242,7 +3428,7 @@ export function createDriverOpsRouter(ctx: GatewayRouteContext): express.Router 
         }
       }
       broadcastTelemetrySnapshot();
-      void dispatchPendingOpenRidesForDriver(session.driverId, { ignoreCooldown: false });
+      void dispatchPendingOpenRidesForDriver(session.driverId, { ignoreCooldown: !wasOnlineBefore });
 
       return res.json({
         ok: true,

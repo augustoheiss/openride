@@ -34,13 +34,19 @@ export interface OpenRideDispatchSummary {
   dispatchedAtIso?: string;
 }
 
-export type AlertDeliveryChannel = "whatsapp" | "email";
+export type AlertDeliveryChannel = "whatsapp" | "email" | "live_central";
+
+export type OpenRideAlertAnchorSource =
+  | "active_ride_dropoff"
+  | "live_gps"
+  | "custom_center"
+  | "base_location";
 
 export interface OpenRideAlertLogEntry {
   requestId: string;
   driverId: string;
   channel: AlertDeliveryChannel;
-  anchorSource: "active_ride_dropoff" | "live_gps" | "base_location";
+  anchorSource: OpenRideAlertAnchorSource;
   distanceKm: number;
   provider: string;
   deliveryStatus: "pending" | "sent" | "failed" | "skipped_disabled";
@@ -144,6 +150,14 @@ export type DeclineDirectRequestResult =
   | {
       ok: false;
       code: "NOT_FOUND" | "FORBIDDEN_DIRECT_TARGET" | "ALREADY_CLOSED";
+      reason: string;
+    };
+
+export type HandoffOpenRequestResult =
+  | { ok: true; request: OpenRideRequestPublic }
+  | {
+      ok: false;
+      code: "NOT_FOUND" | "FORBIDDEN_DIRECT_TARGET" | "ALREADY_CLOSED" | "SAME_DRIVER";
       reason: string;
     };
 
@@ -1499,6 +1513,170 @@ export class OpenRideBoardService {
     return new Set(rows.map((r) => r.driver_id));
   }
 
+  /**
+   * LGPD-safe read-only snapshot of an OPEN request accessible to a specific driver.
+   * NEVER exposes passengerContact (contact is only released after atomic claim/accept).
+   */
+  getOpenRequestSnapshotForDriver(
+    requestId: string,
+    driverId: string,
+    nowIso: string = new Date().toISOString(),
+  ): OpenRideRequestPublic | null {
+    const now = new Date(nowIso).toISOString();
+    return this.withImmediateTx(() => {
+      this.expireStale(now);
+      const row = this.db
+        .prepare(`SELECT * FROM open_ride_requests WHERE request_id = ?`)
+        .get(requestId) as OpenRequestRow | undefined;
+      if (!row || row.status !== "OPEN") return null;
+
+      const declined = this.db
+        .prepare(
+          `SELECT 1 AS ok FROM open_request_driver_responses WHERE request_id = ? AND driver_id = ? LIMIT 1`,
+        )
+        .get(requestId, driverId) as { ok?: number } | undefined;
+      if (declined?.ok) return null;
+
+      const pub = rowToPublic(row);
+      const inPriorityForOther =
+        Boolean(pub.priorityUntilIso && pub.priorityUntilIso > now) &&
+        Boolean(pub.targetDriverId) &&
+        pub.targetDriverId !== driverId;
+      if (inPriorityForOther) return null;
+
+      if (pub.visibility === "direct_only" && pub.targetDriverId !== driverId) {
+        return null;
+      }
+      if (pub.visibility === "trusted_network") {
+        const allowed = pub.allowedDriverIds ?? [];
+        if (!allowed.includes(driverId) && pub.targetDriverId !== driverId) {
+          return null;
+        }
+      }
+      return pub;
+    });
+  }
+
+  /**
+   * Atomically hands off an OPEN request from one driver to another OpenRide partner.
+   * - For direct_only: transfers exclusive target ownership to targetDriverId.
+   * - For trusted_network: grants targetDriverId access in allowed_driver_ids_json + targets them.
+   * - For open: highlights/targets targetDriverId while keeping board visibility intact.
+   * Removes the request from fromDriverId's board via open_request_driver_responses.
+   */
+  handoffOpenRequestToDriver(input: {
+    requestId: string;
+    fromDriverId: string;
+    targetDriverId: string;
+    targetDriverDisplayName: string;
+    nowIso?: string;
+  }): HandoffOpenRequestResult {
+    const now = new Date(input.nowIso ?? new Date().toISOString()).toISOString();
+    if (input.fromDriverId === input.targetDriverId) {
+      return {
+        ok: false,
+        code: "SAME_DRIVER",
+        reason: "Não é possível repassar um pedido para a sua própria conta.",
+      };
+    }
+
+    return this.withImmediateTx<HandoffOpenRequestResult>(() => {
+      this.expireStale(now);
+      const row = this.db
+        .prepare(`SELECT * FROM open_ride_requests WHERE request_id = ?`)
+        .get(input.requestId) as OpenRequestRow | undefined;
+      if (!row) {
+        return { ok: false, code: "NOT_FOUND", reason: "Pedido aberto não encontrado." };
+      }
+      if (row.status !== "OPEN") {
+        return {
+          ok: false,
+          code: "ALREADY_CLOSED",
+          reason: `Este pedido não está mais aberto (${row.status}).`,
+        };
+      }
+
+      const existingAllowed = parseAllowedDriverIds(row.allowed_driver_ids_json) ?? [];
+      if (row.visibility === "direct_only" && row.target_driver_id !== input.fromDriverId) {
+        return {
+          ok: false,
+          code: "FORBIDDEN_DIRECT_TARGET",
+          reason: "Apenas o motorista destinatário pode repassar uma proposta direta exclusiva.",
+        };
+      }
+      if (
+        row.visibility === "trusted_network" &&
+        !existingAllowed.includes(input.fromDriverId) &&
+        row.target_driver_id !== input.fromDriverId
+      ) {
+        return {
+          ok: false,
+          code: "FORBIDDEN_DIRECT_TARGET",
+          reason: "Este pedido está restrito ao motorista convidado e à rede de indicação dele.",
+        };
+      }
+
+      const nextAllowed =
+        row.visibility === "direct_only"
+          ? [input.targetDriverId]
+          : Array.from(new Set([...existingAllowed, input.targetDriverId]));
+      const cleanTargetName = input.targetDriverDisplayName.trim().slice(0, 80) || input.targetDriverId;
+
+      this.db
+        .prepare(
+          `UPDATE open_ride_requests
+           SET target_driver_id = ?,
+               target_driver_display_name = ?,
+               allowed_driver_ids_json = ?,
+               priority_until_iso = NULL,
+               updated_at_iso = ?
+           WHERE request_id = ? AND status = 'OPEN'`,
+        )
+        .run(
+          input.targetDriverId,
+          cleanTargetName,
+          JSON.stringify(nextAllowed),
+          now,
+          input.requestId,
+        );
+
+      // Clear any previous decline for the target partner so the request appears on their board immediately
+      this.db
+        .prepare(
+          `DELETE FROM open_request_driver_responses WHERE request_id = ? AND driver_id = ?`,
+        )
+        .run(input.requestId, input.targetDriverId);
+
+      // Mark handed-off request off the sender's board (uses 'declined' to keep strict backward-compat with existing CHECK constraint)
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO open_request_driver_responses (
+             request_id, driver_id, response, reason, responded_at_iso
+           ) VALUES (?, ?, 'declined', ?, ?)`,
+        )
+        .run(
+          input.requestId,
+          input.fromDriverId,
+          `Repassado manualmente para ${cleanTargetName}`,
+          now,
+        );
+
+      const updated = this.db
+        .prepare(`SELECT * FROM open_ride_requests WHERE request_id = ?`)
+        .get(input.requestId) as unknown as OpenRequestRow;
+      const declinedCntRow = this.db
+        .prepare(`SELECT COUNT(*) AS cnt FROM open_request_driver_responses WHERE request_id = ?`)
+        .get(input.requestId) as { cnt: number } | undefined;
+      const pub = rowToPublic(updated);
+      pub.dispatchSummary = buildDefaultDispatchSummaryFromRow(
+        updated,
+        Number(declinedCntRow?.cnt ?? 0),
+        Date.parse(now),
+      );
+      return { ok: true, request: pub };
+    });
+  }
+
   revertClaim(
     requestId: string,
     driverId: string,
@@ -1597,7 +1775,7 @@ export class OpenRideBoardService {
     requestId: string;
     driverId: string;
     channel?: AlertDeliveryChannel;
-    anchorSource: "active_ride_dropoff" | "live_gps" | "base_location";
+    anchorSource: OpenRideAlertAnchorSource;
     distanceKm: number;
     provider: string;
     nowIso?: string;
@@ -1669,7 +1847,9 @@ export class OpenRideBoardService {
     const row = this.db
       .prepare(
         `SELECT sent_at_iso FROM open_request_alert_log
-         WHERE driver_id = ? AND delivery_status IN ('pending', 'sent')
+         WHERE driver_id = ?
+           AND channel IN ('whatsapp', 'email')
+           AND delivery_status IN ('pending', 'sent')
          ORDER BY sent_at_iso DESC LIMIT 1`,
       )
       .get(driverId) as { sent_at_iso: string } | undefined;
@@ -1704,7 +1884,7 @@ export class OpenRideBoardService {
       request_id: string;
       driver_id: string;
       channel: AlertDeliveryChannel;
-      anchor_source: "active_ride_dropoff" | "live_gps" | "base_location";
+      anchor_source: OpenRideAlertAnchorSource;
       distance_km: number;
       provider: string;
       delivery_status: "pending" | "sent" | "failed" | "skipped_disabled";
@@ -1742,7 +1922,7 @@ export class OpenRideBoardService {
       request_id: string;
       driver_id: string;
       channel: AlertDeliveryChannel;
-      anchor_source: "active_ride_dropoff" | "live_gps" | "base_location";
+      anchor_source: OpenRideAlertAnchorSource;
       distance_km: number;
       provider: string;
       delivery_status: "pending" | "sent" | "failed" | "skipped_disabled";

@@ -31,6 +31,8 @@ export const TowRescueQuoteInputSchema = z.object({
   inUndergroundGarage: z.boolean().default(false),
   garageHeightCm: z.number().int().min(120).max(600).optional(),
   isNightEmergency: z.boolean().default(false),
+  extraWaitMinutes: z.number().int().min(0).max(1440).default(0),
+  estimatedTollsCents: z.number().int().min(0).max(500_000).default(0),
   pickupZone: z.string().min(2).max(120),
   dropoffZone: z.string().min(2).max(120),
   tripKm: z.number().positive(),
@@ -38,7 +40,8 @@ export const TowRescueQuoteInputSchema = z.object({
   maxBudgetCents: z.number().int().positive().optional(),
   referralCreditCents: z.number().int().min(0).default(0),
 });
-export type TowRescueQuoteInput = z.infer<typeof TowRescueQuoteInputSchema>;
+export type TowRescueQuoteInput = z.input<typeof TowRescueQuoteInputSchema>;
+export type TowRescueQuoteParsed = z.infer<typeof TowRescueQuoteInputSchema>;
 
 export interface TowRescuePricingBreakdown {
   calloutBaseCents: number;
@@ -48,6 +51,9 @@ export interface TowRescuePricingBreakdown {
   winchAddonCents: number;
   nightEmergencyAddonCents: number;
   undergroundGarageAddonCents: number;
+  extraWaitFeeCents: number;
+  tollsFeeCents: number;
+  floorAdjustmentCents: number;
   rawFareCents: number;
   fareCents: number;
   fareBrl: number;
@@ -55,6 +61,81 @@ export interface TowRescuePricingBreakdown {
   operatingCostCents: number;
   netProfitCents: number;
   netPerKmCents: number;
+}
+
+export interface TowTruckCapabilityMatchResult {
+  compatible: boolean;
+  violations: Array<{ code: RejectionCode; reason: string }>;
+}
+
+/**
+ * Pure physical compatibility check between a tow truck's capabilities and a rescue request payload.
+ * Shared by PolicyGuard (direct quotes) and Open Request dispatch/board matching (Single Source of Truth).
+ */
+export function checkTowTruckCapabilityMatch(
+  rawCaps: Partial<TowTruckCapabilities> | Record<string, unknown> | undefined,
+  rolePayload: Record<string, unknown> | undefined,
+): TowTruckCapabilityMatchResult {
+  if (!rolePayload || Object.keys(rolePayload).length === 0) {
+    return { compatible: true, violations: [] };
+  }
+  const caps = TowTruckCapabilitiesSchema.parse(rawCaps ?? {});
+  const violations: Array<{ code: RejectionCode; reason: string }> = [];
+
+  const rawType =
+    typeof rolePayload.targetVehicleType === "string" &&
+    TowTargetVehicleTypeSchema.safeParse(rolePayload.targetVehicleType).success
+      ? (rolePayload.targetVehicleType as TowTargetVehicleType)
+      : "carro_passeio";
+  const rawWeight =
+    typeof rolePayload.targetVehicleWeightKg === "number"
+      ? rolePayload.targetVehicleWeightKg
+      : typeof rolePayload.vehicleWeightKg === "number"
+        ? rolePayload.vehicleWeightKg
+        : undefined;
+  const effectiveWeightKg =
+    rawWeight !== undefined && Number.isFinite(rawWeight) && rawWeight >= 80
+      ? Math.round(rawWeight)
+      : DEFAULT_VEHICLE_WEIGHT_KG[rawType];
+
+  if (effectiveWeightKg > caps.maxVehicleWeightKg) {
+    violations.push({
+      code: "CAPABILITY_MISMATCH",
+      reason: `Veículo de ${effectiveWeightKg} kg excede a capacidade máxima do guincho (${caps.maxVehicleWeightKg} kg).`,
+    });
+  }
+
+  const wheelsLocked =
+    rolePayload.wheelsLocked === true || rolePayload.requiresWheelSkates === true;
+  if (wheelsLocked && !caps.hasWheelSkates) {
+    violations.push({
+      code: "CAPABILITY_MISMATCH",
+      reason: "Veículo com roda travada exige patins (não disponíveis neste guincho).",
+    });
+  }
+
+  const needsWinch = rolePayload.needsWinch === true || rolePayload.requiresWinch === true;
+  if (needsWinch && !caps.hasWinch) {
+    violations.push({
+      code: "CAPABILITY_MISMATCH",
+      reason: "Resgate exige guincho de cabo/arraste (não disponível neste equipamento).",
+    });
+  }
+
+  const rawGarage =
+    typeof rolePayload.garageHeightCm === "number" && Number.isFinite(rolePayload.garageHeightCm)
+      ? Math.round(rolePayload.garageHeightCm)
+      : undefined;
+  const inUndergroundGarage =
+    rolePayload.inUndergroundGarage === true || (rawGarage !== undefined && rawGarage >= 120);
+  if (inUndergroundGarage && rawGarage !== undefined && rawGarage < caps.maxGarageHeightCm) {
+    violations.push({
+      code: "CAPABILITY_MISMATCH",
+      reason: `Garagem com altura ${rawGarage} cm é inferior à altura mínima operacional do guincho (${caps.maxGarageHeightCm} cm).`,
+    });
+  }
+
+  return { compatible: violations.length === 0, violations };
 }
 
 export interface TowTruckPolicyEvaluation {
@@ -100,36 +181,15 @@ export function evaluateTowTruckPolicy(
   }
 
   // 3. Physical equipment compatibility checks (CAPABILITY_MISMATCH)
-  const effectiveWeightKg =
-    input.targetVehicleWeightKg ?? DEFAULT_VEHICLE_WEIGHT_KG[input.targetVehicleType];
-  if (effectiveWeightKg > caps.maxVehicleWeightKg) {
-    violations.push({
-      code: "CAPABILITY_MISMATCH",
-      reason: `Veículo de ${effectiveWeightKg} kg excede a capacidade máxima do guincho (${caps.maxVehicleWeightKg} kg).`,
-    });
-  }
-  if (input.wheelsLocked && !caps.hasWheelSkates) {
-    violations.push({
-      code: "CAPABILITY_MISMATCH",
-      reason: "Veículo com roda travada exige patins (não disponíveis neste guincho).",
-    });
-  }
-  if (input.needsWinch && !caps.hasWinch) {
-    violations.push({
-      code: "CAPABILITY_MISMATCH",
-      reason: "Resgate exige guincho de cabo/arraste (não disponível neste equipamento).",
-    });
-  }
-  if (
-    input.inUndergroundGarage &&
-    input.garageHeightCm !== undefined &&
-    input.garageHeightCm < caps.maxGarageHeightCm
-  ) {
-    violations.push({
-      code: "CAPABILITY_MISMATCH",
-      reason: `Garagem com altura ${input.garageHeightCm} cm é inferior à altura mínima operacional do guincho (${caps.maxGarageHeightCm} cm).`,
-    });
-  }
+  const capMatch = checkTowTruckCapabilityMatch(caps, {
+    targetVehicleType: input.targetVehicleType,
+    targetVehicleWeightKg: input.targetVehicleWeightKg,
+    wheelsLocked: input.wheelsLocked,
+    needsWinch: input.needsWinch,
+    inUndergroundGarage: input.inUndergroundGarage,
+    garageHeightCm: input.garageHeightCm,
+  });
+  violations.push(...capMatch.violations);
 
   // 4. Deterministic integer-cents pricing & profitability floor
   const totalKm = Math.max(0.1, Number((input.tripKm + input.deadheadKm).toFixed(3)));
@@ -142,6 +202,8 @@ export function evaluateTowTruckPolicy(
   const undergroundGarageAddonCents = input.inUndergroundGarage
     ? caps.undergroundGarageAddonCents
     : 0;
+  const extraWaitFeeCents = Math.round(input.extraWaitMinutes * policy.extraWaitPerMinCents);
+  const tollsFeeCents = input.estimatedTollsCents;
 
   const rawFareCents =
     calloutBaseCents +
@@ -150,16 +212,20 @@ export function evaluateTowTruckPolicy(
     wheelSkatesAddonCents +
     winchAddonCents +
     nightEmergencyAddonCents +
-    undergroundGarageAddonCents;
+    undergroundGarageAddonCents +
+    extraWaitFeeCents +
+    tollsFeeCents;
 
   const operatingCostCents = Math.round(totalKm * policy.operatingCostPerKmCents);
   const minFareForNetPerKmCents =
     operatingCostCents +
     input.referralCreditCents +
+    tollsFeeCents +
     Math.ceil(totalKm * policy.minNetPerKmCents);
 
   const fareCents = Math.max(rawFareCents, policy.minFareCents, minFareForNetPerKmCents);
-  const netProfitCents = fareCents - operatingCostCents - input.referralCreditCents;
+  const floorAdjustmentCents = Math.max(0, fareCents - rawFareCents);
+  const netProfitCents = fareCents - operatingCostCents - input.referralCreditCents - tollsFeeCents;
   const netPerKmCents = Math.floor(netProfitCents / totalKm);
 
   if (fareCents < policy.minFareCents) {
@@ -192,6 +258,9 @@ export function evaluateTowTruckPolicy(
       winchAddonCents,
       nightEmergencyAddonCents,
       undergroundGarageAddonCents,
+      extraWaitFeeCents,
+      tollsFeeCents,
+      floorAdjustmentCents,
       rawFareCents,
       fareCents,
       fareBrl: centsToBrl(fareCents),

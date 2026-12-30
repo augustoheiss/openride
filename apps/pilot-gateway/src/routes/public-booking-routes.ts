@@ -874,7 +874,11 @@ export function createPublicBookingRouter(ctx: GatewayRouteContext): express.Rou
         const targetSrv = drivers.get(offer.providerDriverId);
         if (targetSrv) {
           const confirmVehReadiness = getDriverVehicleReadiness(targetSrv.driverId, targetSrv.policy);
-          if (!confirmVehReadiness.complete) {
+          const confirmVehInfo = auth.getVehicleInfo(targetSrv.driverId);
+          if (
+            !confirmVehReadiness.complete ||
+            (confirmVehReadiness.required && !confirmVehInfo.plate)
+          ) {
             return res.status(403).json({
               code: "DRIVER_VEHICLE_INCOMPLETE",
               missingVehicleFields: confirmVehReadiness.missingFields,

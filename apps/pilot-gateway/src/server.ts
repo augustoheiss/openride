@@ -1177,6 +1177,7 @@ export async function startPilotGateway(
     dispatchPendingOpenRidesForDriver,
     enrichOpenRequestWithDispatchSummary,
     dispatchOpenRideAlerts,
+    dispatchManualHandoffAlert,
     notifyDriverBooking,
   } = createOpenRequestDispatcher({
     drivers,
@@ -2412,6 +2413,7 @@ export async function startPilotGateway(
     findActiveRideForDriver,
     dispatchPendingOpenRidesForDriver,
     dispatchOpenRideAlerts,
+    dispatchManualHandoffAlert,
     enrichOpenRequestWithDispatchSummary,
     notifyDriverBooking,
     broadcastOpenRequestEvent,

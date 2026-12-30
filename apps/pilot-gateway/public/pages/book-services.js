@@ -142,6 +142,14 @@
         document.getElementById("scheduledAt")?.value;
       const schedHour = schedVal ? new Date(schedVal).getHours() : new Date().getHours();
       const isNightEmergency = Number.isFinite(schedHour) && (schedHour >= 22 || schedHour < 6);
+      const rawTollsBrl = Number(document.getElementById("towReqTollsBrl")?.value || 0);
+      const estimatedTollsCents =
+        Number.isFinite(rawTollsBrl) && rawTollsBrl > 0 && rawTollsBrl <= 5000
+          ? Math.round(rawTollsBrl * 100)
+          : 0;
+      const rawWaitMin = Math.round(Number(document.getElementById("towReqWaitMin")?.value || 0));
+      const extraWaitMinutes =
+        Number.isFinite(rawWaitMin) && rawWaitMin > 0 && rawWaitMin <= 1440 ? rawWaitMin : 0;
       return {
         targetVehicleType: inferTowVehicleType(targetVehicleWeightKg),
         targetVehicleWeightKg,
@@ -150,6 +158,8 @@
         inUndergroundGarage: hasGarageHeight,
         garageHeightCm: hasGarageHeight ? rawGarage : undefined,
         isNightEmergency,
+        extraWaitMinutes,
+        estimatedTollsCents,
         vehicleCondition: condition,
       };
     }
@@ -426,6 +436,14 @@
         }
       }
       const totalBrl = (b.totalCostShareCents / 100).toFixed(2).replace(".", ",");
+      const veh = data.driverVehicle;
+      const vehParts = [];
+      if (veh?.model) vehParts.push(esc(veh.model));
+      if (veh?.color) vehParts.push(esc(veh.color));
+      if (veh?.year) vehParts.push(esc(veh.year));
+      const vehHtml = veh?.plate
+        ? `<div style="margin-top:6px;font-size:0.86rem;">🚗 <strong>Veículo confirmado para embarque:</strong> ${vehParts.join(" · ")}${vehParts.length ? " · " : ""}Placa <strong><code>${esc(veh.plate)}</code></strong></div>`
+        : "";
       const pixHtml = b.pixPayload
         ? `<div style="margin-top:6px;"><strong>Pix Direto (Copia e Cola):</strong><pre class="or-json-viewer" style="max-height:90px;margin-top:4px;">${esc(b.pixPayload)}</pre><button type="button" class="secondary small" style="width:auto;margin-top:6px;" data-cp-copy-pix="${esc(b.pixPayload)}">📋 Copiar Pix Copia e Cola</button></div>`
         : `<div class="muted" style="margin-top:4px;">Acerte o rateio diretamente com o motorista no embarque (0% taxa de plataforma).</div>`;
@@ -433,6 +451,7 @@
         msgEl.innerHTML = `
           <div class="notice-box" style="margin-top:6px;border-color:var(--green);">
             <strong style="color:var(--green);">✓ Vaga reservada!</strong> Reserva <code>${esc(b.bookingId)}</code> · ${esc(b.seatsReserved)} ${b.seatsReserved === 1 ? "assento" : "assentos"} · Total rateio: <strong>R$ ${totalBrl}</strong> (Taxa R$ 0,00).
+            ${vehHtml}
             ${pixHtml}
           </div>`;
       }

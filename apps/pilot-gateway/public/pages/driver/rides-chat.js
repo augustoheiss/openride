@@ -1,5 +1,5 @@
 import { escapeHtml, formatLocalPtBr, runLockedAction, state } from "./state.js";
-import { loadDashboard } from "./account.js";
+import { loadDashboard, loadPartnerContacts, loadPeers } from "./account.js";
 import { loadWalletSummary } from "./wallet.js";
 
 let driverSafetyCtrl = null;
@@ -447,6 +447,7 @@ export async function loadOpenRequests() {
     if (!res.ok) return;
     const data = await res.json();
     const items = data.openRequests || [];
+    state.openRequestsById = new Map(items.map((r) => [r.requestId, r]));
     if (items.length === 0) {
       list.innerHTML = highlightedReqId
         ? "Nenhum pedido aberto no momento (o pedido do link pode já ter sido fechado)."
@@ -456,6 +457,7 @@ export async function loadOpenRequests() {
     const anchorSourceLabels = {
       active_ride_dropoff: "ponto final da sua corrida atual",
       live_gps: "seu GPS atual",
+      custom_center: "seu ponto central",
       base_location: "sua região base",
     };
     list.innerHTML = items
@@ -465,7 +467,11 @@ export async function loadOpenRequests() {
         const minBrl = (r.minPriceCents / 100).toFixed(2);
         const maxBrl = (r.maxPriceCents / 100).toFixed(2);
         const floorBrl = (r.driverMinFloorCents / 100).toFixed(2).replace(".", ",");
-        const anchorDesc = anchorSourceLabels[r.anchorSource] || "sua posição";
+        const anchorDesc =
+          r.anchorSource === "custom_center" && r.anchorLabel
+            ? `ponto central (${r.anchorLabel})`
+            : anchorSourceLabels[r.anchorSource] || "sua posição";
+        const radarBadgePrefix = r.anchorSource === "custom_center" ? "🎯 " : "✓ ";
         const directPill = isDirect
           ? `<span class="or-direct-badge">⭐ Proposta Direta Exclusiva</span>`
           : isTrustedNet
@@ -505,7 +511,7 @@ export async function loadOpenRequests() {
                 .join("")}</div></details>`
             : "";
         const radiusPill = r.withinAlertRadius
-          ? `<span class="pill" style="font-size:0.72rem;">✓ No seu raio (${r.deadheadKm.toFixed(1).replace(".", ",")} km de ${escapeHtml(anchorDesc)})</span>`
+          ? `<span class="pill" style="font-size:0.72rem;">${radarBadgePrefix}No seu raio (${r.deadheadKm.toFixed(1).replace(".", ",")} km de ${escapeHtml(anchorDesc)})</span>`
           : `<span class="pill demo" style="font-size:0.72rem;">${r.deadheadKm.toFixed(1).replace(".", ",")} km de ${escapeHtml(anchorDesc)}</span>`;
         const marginBadge = r.belowFloor
           ? `<div style="margin-top:4px;color:var(--amber);font-size:0.82rem;font-weight:600;">⚠ ${escapeHtml(r.floorWarning || `Abaixo do seu piso estimado (R$ ${floorBrl}) — você decide se aceita.`)}</div>`
@@ -581,6 +587,7 @@ export async function loadOpenRequests() {
               <label for="acceptFare-${reqIdEsc}" style="margin:0;font-size:0.82rem;">Aceitar por (R$):</label>
               <input id="acceptFare-${reqIdEsc}" type="number" step="0.50" min="${minBrl}" max="${maxBrl}" value="${maxBrl}" style="width:120px;margin:0;" />
               <button type="button" class="green small" data-openreq-action="accept" data-req-id="${reqIdEsc}">${isDirect ? "Aceitar Proposta Direta" : "Aceitar Corrida Primeiro"}</button>
+              <button type="button" class="secondary small" data-openreq-action="handoff" data-req-id="${reqIdEsc}">🤝 Repassar</button>
               ${declineBtn}
             </div>
           </div>
@@ -667,7 +674,175 @@ export async function unblockWindow(slotId, triggerBtn) {
   });
 }
 
+export function renderManualHandoffList(queryText = "") {
+  const listEl = document.getElementById("manualHandoffContactsList");
+  if (!listEl) return;
+  const q = String(queryText || "").trim().toLowerCase();
+  const peers = (state.trustedPeers || []).filter((p) => {
+    if (!q) return true;
+    return `${p.displayName || ""} ${p.agentId || ""}`.toLowerCase().includes(q);
+  });
+  const contacts = (state.partnerContacts || []).filter((c) => {
+    if (!q) return true;
+    return `${c.displayName || ""} ${c.category || ""} ${c.notes || ""} ${c.phoneMasked || ""} ${c.phoneE164 || ""}`
+      .toLowerCase()
+      .includes(q);
+  });
+
+  if (peers.length === 0 && contacts.length === 0) {
+    listEl.innerHTML = q
+      ? `<div class="muted" style="font-size:0.84rem;">Nenhum parceiro ou contato encontrado para "<strong>${escapeHtml(queryText)}</strong>".</div>`
+      : `<div class="notice-box" style="font-size:0.84rem;">Você ainda não cadastrou parceiros de confiança nem contatos privados. Clique em <strong>+ Gerenciar Meus Contatos Parceiros</strong> abaixo para cadastrar colegas no seu cofre privado cifrado.</div>`;
+    return;
+  }
+
+  const parts = [];
+  if (peers.length > 0) {
+    parts.push(`<div class="muted" style="font-size:0.75rem;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;">Parceiros na Rede OpenRide</div>`);
+    for (const p of peers) {
+      parts.push(`
+        <div class="slot" style="margin:0;">
+          <div>
+            <strong>${escapeHtml(p.displayName)}</strong>
+            <div class="muted" style="font-size:0.76rem;">Rede OpenRide · <code>${escapeHtml(p.agentId)}</code></div>
+          </div>
+          <button type="button" class="green small" style="margin:0;width:auto;" data-handoff-action="network" data-driver-id="${escapeHtml(p.agentId)}">🤝 Repassar no App</button>
+        </div>`);
+    }
+  }
+  if (contacts.length > 0) {
+    parts.push(`<div class="muted" style="font-size:0.75rem;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;margin-top:4px;">Meus Contatos Privados (Banco Cifrado)</div>`);
+    for (const c of contacts) {
+      const cat = c.category ? ` · ${escapeHtml(c.category)}` : "";
+      const notes = c.notes ? `<div class="muted" style="font-size:0.74rem;">${escapeHtml(c.notes)}</div>` : "";
+      parts.push(`
+        <div class="slot" style="margin:0;">
+          <div>
+            <strong>${escapeHtml(c.displayName)}</strong>
+            <div class="muted" style="font-size:0.76rem;"><code>${escapeHtml(c.phoneMasked || c.phoneE164)}</code>${cat}</div>
+            ${notes}
+          </div>
+          <button type="button" class="secondary small" style="margin:0;width:auto;" data-handoff-action="contact" data-contact-id="${escapeHtml(c.contactId)}">📲 Repassar WhatsApp</button>
+        </div>`);
+    }
+  }
+  listEl.innerHTML = parts.join("");
+}
+
+export async function openManualHandoffModal(requestId) {
+  state.activeHandoffRequestId = requestId;
+  const req = state.openRequestsById.get(requestId);
+  const summaryEl = document.getElementById("manualHandoffSummary");
+  const searchEl = document.getElementById("manualHandoffSearchInput");
+  const resBox = document.getElementById("manualHandoffResultBox");
+  const msgEl = document.getElementById("manualHandoffMsg");
+  if (searchEl) searchEl.value = "";
+  if (resBox) {
+    resBox.classList.add("hidden");
+    resBox.innerHTML = "";
+  }
+  if (msgEl) msgEl.textContent = "";
+  if (summaryEl) {
+    if (req) {
+      const minBrl = (req.minPriceCents / 100).toFixed(2).replace(".", ",");
+      const maxBrl = (req.maxPriceCents / 100).toFixed(2).replace(".", ",");
+      summaryEl.innerHTML = `<strong>${escapeHtml(req.pickup.zoneLabel)} → ${escapeHtml(req.dropoff.zoneLabel)}</strong> · Faixa: <strong>R$ ${minBrl} – R$ ${maxBrl}</strong><div class="muted" style="font-size:0.76rem;margin-top:3px;">🔒 Proteção LGPD: o telefone do cliente nunca é exposto antes do aceite formal (com placa obrigatória).</div>`;
+    } else {
+      summaryEl.textContent = `Pedido ${requestId}`;
+    }
+  }
+
+  const dlg = document.getElementById("manualHandoffDialog");
+  if (dlg && typeof dlg.showModal === "function") dlg.showModal();
+  await Promise.allSettled([
+    (state.trustedPeers || []).length === 0 ? loadPeers() : Promise.resolve(),
+    (state.partnerContacts || []).length === 0 ? loadPartnerContacts() : Promise.resolve(),
+  ]);
+  renderManualHandoffList("");
+  searchEl?.focus();
+}
+
+export function closeManualHandoffModal() {
+  const dlg = document.getElementById("manualHandoffDialog");
+  if (dlg && dlg.open) dlg.close();
+  state.activeHandoffRequestId = null;
+}
+
+export async function executeManualHandoffToDriver(targetDriverId, triggerBtn) {
+  const requestId = state.activeHandoffRequestId;
+  if (!requestId || !targetDriverId) return;
+  return runLockedAction(`handoff-net:${requestId}:${targetDriverId}`, triggerBtn, async () => {
+    const msgEl = document.getElementById("manualHandoffMsg");
+    if (msgEl) msgEl.textContent = "Repassando pedido para o parceiro na rede OpenRide...";
+    const res = await fetch(`/api/me/open-requests/${encodeURIComponent(requestId)}/handoff`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ targetDriverId }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      if (msgEl) msgEl.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível repassar.")}</span>`;
+      return;
+    }
+    if (window.openrideToast) {
+      window.openrideToast(`Pedido repassado para ${data.targetDisplayName}!`, "success");
+    }
+    const boardMsg = document.getElementById("openRequestsMsg");
+    if (boardMsg) {
+      boardMsg.innerHTML = `<span class="ok">🤝 Pedido repassado para <strong>${escapeHtml(data.targetDisplayName)}</strong> (notificado imediatamente).</span>`;
+    }
+    closeManualHandoffModal();
+    await loadOpenRequests();
+  });
+}
+
+let lastPrivateHandoffShareText = "";
+
+export function copyLastPrivateHandoffText() {
+  if (!lastPrivateHandoffShareText) return;
+  if (window.openrideCopyText) {
+    window.openrideCopyText(lastPrivateHandoffShareText, "Texto de repasse copiado!");
+  }
+}
+
+export async function executeManualHandoffToContact(contactId, triggerBtn) {
+  const requestId = state.activeHandoffRequestId;
+  if (!requestId || !contactId) return;
+  return runLockedAction(`handoff-contact:${requestId}:${contactId}`, triggerBtn, async () => {
+    const msgEl = document.getElementById("manualHandoffMsg");
+    const resBox = document.getElementById("manualHandoffResultBox");
+    if (msgEl) msgEl.textContent = "Preparando repasse seguro (LGPD)...";
+    const res = await fetch(`/api/me/open-requests/${encodeURIComponent(requestId)}/handoff`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ contactId }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      if (msgEl) msgEl.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível gerar repasse.")}</span>`;
+      return;
+    }
+    lastPrivateHandoffShareText = String(data.shareText || "");
+    if (msgEl) msgEl.innerHTML = `<span class="ok">✓ Repasse pronto para <strong>${escapeHtml(data.contact?.displayName || "contato")}</strong>!</span>`;
+    if (resBox) {
+      resBox.innerHTML = `
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <a class="btn green small" style="margin:0;width:auto;" href="${escapeHtml(data.whatsappUrl)}" target="_blank" rel="noopener">📲 Abrir no WhatsApp para ${escapeHtml(data.contact?.displayName || "Parceiro")} ↗</a>
+          <button type="button" class="secondary small" style="margin:0;width:auto;" data-action="copyLastPrivateHandoffText">📋 Copiar Mensagem</button>
+        </div>
+        <pre class="or-json-viewer" style="max-height:140px;white-space:pre-wrap;font-size:0.78rem;margin:0;">${escapeHtml(lastPrivateHandoffShareText)}</pre>
+      `;
+      resBox.classList.remove("hidden");
+    }
+  });
+}
+
 export function initRidesChatListeners() {
+  document.getElementById("manualHandoffSearchInput")?.addEventListener("input", (ev) => {
+    renderManualHandoffList(ev.target?.value || "");
+  });
   document.getElementById("driverChatForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!state.activeChatBookingId) return;

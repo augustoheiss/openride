@@ -1,12 +1,46 @@
 import { escapeHtml } from "./state.js";
 import { loadDashboard } from "./account.js";
 
-export function renderKycCard(v, docs, agentActive, missingRequiredKinds = [], vehicleReadiness = null) {
+export function renderKycCard(
+  v,
+  docs,
+  agentActive,
+  missingRequiredKinds = [],
+  vehicleReadiness = null,
+  roleCompliance = null,
+) {
   const card = document.getElementById("kycCard");
   const pill = document.getElementById("kycStatusPill");
   const details = document.getElementById("kycStatusDetails");
   const uploadWrap = document.getElementById("kycUploadWrap");
   card.classList.remove("hidden");
+
+  const earRequired = roleCompliance ? Boolean(roleCompliance.earRequired) : true;
+  const cnhShortLabel = earRequired ? "CNH + EAR" : "CNH Válida";
+  const cnhDocLabel = earRequired ? "CNH Digital com EAR" : "CNH Digital válida (sem EAR)";
+
+  const titleEl = document.getElementById("kycCardTitle");
+  if (titleEl) {
+    titleEl.textContent = earRequired
+      ? "🛡️ Verificação Obrigatória de Motorista (CNH + EAR e CRLV-e)"
+      : "🛡️ Verificação Obrigatória do Prestador (CNH Válida e CRLV-e — sem EAR)";
+  }
+  const step2Hint = document.getElementById("kycCdtStep2Hint");
+  if (step2Hint) {
+    step2Hint.innerHTML = earRequired
+      ? "Toque em <em>Exportar</em> na sua <strong>CNH Digital (com EAR)</strong> e no <strong>CRLV Digital</strong> do veículo."
+      : "Toque em <em>Exportar</em> na sua <strong>CNH Digital válida</strong> (não exige EAR nesta categoria) e no <strong>CRLV Digital</strong> do veículo.";
+  }
+  const slot1Label = document.getElementById("kycSlot1Label");
+  if (slot1Label) {
+    slot1Label.innerHTML = earRequired
+      ? `1. CNH Digital (CDT) com EAR <span style="color:var(--amber);">(Obrigatório)</span>`
+      : `1. CNH Digital (CDT) Válida — sem necessidade de EAR <span style="color:var(--amber);">(Obrigatório)</span>`;
+  }
+  const slot1Btn = document.getElementById("kycSlot1Btn");
+  if (slot1Btn) {
+    slot1Btn.textContent = earRequired ? "Enviar CNH + EAR" : "Enviar CNH";
+  }
 
   const activeByKind = new Map((docs || []).map((d) => [d.kind, d]));
   const hasCnh = activeByKind.has("cnh_ear");
@@ -29,9 +63,9 @@ export function renderKycCard(v, docs, agentActive, missingRequiredKinds = [], v
   setSlotBadge("app_insurance", hasApp, true);
 
   const labels = {
-    PENDING_DOCUMENTS: "Aguardando CNH+EAR e CRLV-e",
+    PENDING_DOCUMENTS: `Aguardando ${cnhShortLabel} e CRLV-e`,
     UNDER_REVIEW: "Em Análise pelo Revisor (2/2 enviados)",
-    APPROVED: "✓ Aprovado — CNH EAR + CRLV-e Verificados",
+    APPROVED: `✓ Aprovado — ${cnhShortLabel} + CRLV-e Verificados`,
     REJECTED: "Rejeitado — Reenvie a Documentação",
     SUSPENDED: "Suspenso — Documento Vencido ou Revisão Necessária",
   };
@@ -42,7 +76,7 @@ export function renderKycCard(v, docs, agentActive, missingRequiredKinds = [], v
     ? vehicleReadiness.missingFields
     : [];
   const vehicleIncomplete = Boolean(vehicleReadiness?.required && !vehicleReadiness?.complete);
-  const vehLabels = { model: "modelo do carro", color: "cor do carro", plate: "placa do carro" };
+  const vehLabels = { model: "modelo do veículo", color: "cor do veículo", plate: "placa do veículo" };
   const missingVehText = missingVehFields.map((f) => vehLabels[f] || f).join(", ");
 
   if (v.status === "APPROVED" && agentActive) {
@@ -51,7 +85,7 @@ export function renderKycCard(v, docs, agentActive, missingRequiredKinds = [], v
       ? ` · CRLV-e: <strong>${escapeHtml(v.crlvExerciseYear)}</strong>`
       : "";
     details.innerHTML =
-      `<span class="tag-ok">Seu perfil está ativo e pronto para receber passageiros!</span> ` +
+      `<span class="tag-ok">Seu perfil está ativo e pronto para receber chamados!</span> ` +
       `Categoria: <strong>${escapeHtml(v.cnhCategory || "-")}</strong> · Validade CNH: <strong>${escapeHtml(expStr)}</strong>${crlvStr} · ` +
       `${v.docsPurgedAtIso ? "Documentos originais já apagados do servidor (LGPD)." : ""}`;
     uploadWrap.classList.add("hidden");
@@ -61,15 +95,15 @@ export function renderKycCard(v, docs, agentActive, missingRequiredKinds = [], v
       ? ` · CRLV-e: <strong>${escapeHtml(v.crlvExerciseYear)}</strong>`
       : "";
     details.innerHTML =
-      `<span class="tag-ok">Sua documentação (CNH + EAR e CRLV-e) já está APROVADA!</span> ` +
+      `<span class="tag-ok">Sua documentação (${escapeHtml(cnhShortLabel)} e CRLV-e) já está APROVADA!</span> ` +
       `Categoria: <strong>${escapeHtml(v.cnhCategory || "-")}</strong> · Validade CNH: <strong>${escapeHtml(expStr)}</strong>${crlvStr}. ` +
-      `<div style="margin-top:6px;color:var(--amber);">⚠️ <strong>Falta 1 passo obrigatório para aparecer aos passageiros e receber cotações:</strong> cadastre <strong>${escapeHtml(missingVehText || "modelo, cor e placa do carro")}</strong> em <em>Configurações → Veículo</em>.</div>`;
+      `<div style="margin-top:6px;color:var(--amber);">⚠️ <strong>Falta 1 passo obrigatório para aparecer aos clientes e receber cotações:</strong> cadastre <strong>${escapeHtml(missingVehText || "modelo, cor e placa do veículo")}</strong> em <em>Configurações → Veículo</em>.</div>`;
     uploadWrap.classList.add("hidden");
   } else {
     const missingList = Array.isArray(missingRequiredKinds) ? missingRequiredKinds : [];
     const uploadedReqCount = 2 - missingList.length;
     const missingNames = missingList.map((k) =>
-      k === "cnh_ear" ? "CNH Digital com EAR" : "CRLV-e do Veículo",
+      k === "cnh_ear" ? cnhDocLabel : "CRLV-e do Veículo",
     );
     const progressLine =
       missingList.length === 0
@@ -79,7 +113,7 @@ export function renderKycCard(v, docs, agentActive, missingRequiredKinds = [], v
       ? `<div class="err" style="margin-top:4px;">Motivo: ${escapeHtml(v.reviewerNote)}</div>`
       : "";
     details.innerHTML =
-      `<strong>Seu perfil ainda NÃO aparece para passageiros.</strong> ${progressLine}${noteHtml}`;
+      `<strong>Seu perfil ainda NÃO aparece para clientes.</strong> ${progressLine}${noteHtml}`;
     uploadWrap.classList.remove("hidden");
   }
 }

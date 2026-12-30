@@ -102,6 +102,17 @@ function syncRoleFields(isUserChange = false) {
   document.getElementById("towComplianceHint")?.classList.toggle("hidden", !isTow);
   document.getElementById("carpoolComplianceHint")?.classList.toggle("hidden", !isCarpool);
   document.getElementById("vehicleSectionWrap")?.classList.toggle("hidden", !needsVehicle);
+  document.getElementById("vehicleClassWrap")?.classList.toggle("hidden", isTow);
+  if (isTow) {
+    const vc = document.getElementById("vehicleClass");
+    if (vc) vc.value = "van";
+  }
+  const modelLbl = document.getElementById("vehicleModelLabel");
+  const colorLbl = document.getElementById("vehicleColorLabel");
+  const modelEl = document.getElementById("vehicleModel");
+  if (modelLbl) modelLbl.textContent = isTow ? "Modelo do caminhão / guincho *" : "Modelo do carro *";
+  if (colorLbl) colorLbl.textContent = isTow ? "Cor do caminhão *" : "Cor do carro *";
+  if (modelEl) modelEl.placeholder = isTow ? "Ex.: VW Delivery Express Plataforma" : "Ex.: Toyota Corolla";
   const earInput = document.getElementById("hasEar");
   if (earInput) {
     earInput.required = needsEar;
@@ -116,6 +127,10 @@ function syncRoleFields(isUserChange = false) {
   const nameEl = document.getElementById("displayName");
   if (jobEl) jobEl.placeholder = hints.jobTitle;
   if (nameEl) nameEl.placeholder = hints.displayName;
+  const optHint = document.getElementById("optionalSetupHint");
+  if (optHint) {
+    optHint.textContent = `Você pode pular esta parte agora e editar tudo depois no seu painel. Já deixamos valores padrão (R$ ${hints.pricePerKm.replace(".", ",")}/km · mínima R$ ${hints.minFare.replace(".", ",")}).`;
+  }
   if (isUserChange) {
     document.getElementById("pricePerKm").value = hints.pricePerKm;
     document.getElementById("minFare").value = hints.minFare;
@@ -298,6 +313,11 @@ document.getElementById("registerForm").addEventListener("submit", async (e) => 
     const isTowRole = selectedRole === "roadside.tow_truck";
     const isCarpoolRole = selectedRole === "mobility.carpool.cost_share";
     const jobTitleVal = document.getElementById("jobTitle")?.value.trim() || undefined;
+    const readTowCents = (id, fallbackBrl) => {
+      const raw = document.getElementById(id)?.value;
+      const n = raw !== undefined && raw !== "" ? Number(raw) : fallbackBrl;
+      return Math.max(0, Math.round((Number.isFinite(n) ? n : fallbackBrl) * 100));
+    };
     const towTruckCapabilities = isTowRole
       ? {
           towBedType: document.getElementById("towBedType")?.value || "flatbed_plataforma",
@@ -305,7 +325,12 @@ document.getElementById("registerForm").addEventListener("submit", async (e) => 
           maxGarageHeightCm: Number(document.getElementById("towGarageHeightCm")?.value || 240),
           hasWheelSkates: Boolean(document.getElementById("towHasWheelSkates")?.checked),
           hasWinch: Boolean(document.getElementById("towHasWinch")?.checked),
-          calloutBaseCents: Math.round(Number(document.getElementById("towCalloutBase")?.value || 150) * 100),
+          calloutBaseCents: readTowCents("towCalloutBase", 150),
+          deadheadPerKmCents: readTowCents("towDeadheadPerKm", 4.5),
+          wheelSkatesAddonCents: readTowCents("towWheelSkatesAddon", 80),
+          winchAddonCents: readTowCents("towWinchAddon", 100),
+          nightEmergencyAddonCents: readTowCents("towNightAddon", 50),
+          undergroundGarageAddonCents: readTowCents("towGarageAddon", 70),
           operates24h: true,
         }
       : undefined;

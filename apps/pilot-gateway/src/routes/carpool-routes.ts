@@ -289,8 +289,22 @@ export function createCarpoolRouter(ctx: GatewayRouteContext): express.Router {
       const passengerName = paxSession ? paxSession.displayName : parsed.passengerName;
 
       const targetRoute = carpoolStore.getRoute(routeId);
-      if (!targetRoute || !drivers.has(targetRoute.driverId)) {
+      const targetSrv = targetRoute ? drivers.get(targetRoute.driverId) : undefined;
+      if (!targetRoute || !targetSrv) {
         return res.status(404).json({ code: "NOT_FOUND", error: "Rota de carona indisponível." });
+      }
+      // Wave-35 mandatory plate & vehicle check on carpool reservation (100% of motorized rides)
+      const carpoolVehReadiness = getDriverVehicleReadiness(targetRoute.driverId, targetSrv.policy);
+      const carpoolVehInfo = auth.getVehicleInfo(targetRoute.driverId);
+      if (
+        !carpoolVehReadiness.complete ||
+        (carpoolVehReadiness.required && !carpoolVehInfo.plate)
+      ) {
+        return res.status(403).json({
+          code: "DRIVER_VEHICLE_INCOMPLETE",
+          missingVehicleFields: carpoolVehReadiness.missingFields,
+          error: `Não é possível reservar: o condutor precisa manter ${formatMissingVehicleFieldsPtBr(carpoolVehReadiness.missingFields)} cadastrados para conferência no embarque.`,
+        });
       }
       // Wave-29 anti-self-farming: block driver reserving seats on their own carpool route
       if (paxSession && auth.isSameIdentityAsDriver(targetRoute.driverId, paxSession.passengerId)) {
@@ -336,11 +350,22 @@ export function createCarpoolRouter(ctx: GatewayRouteContext): express.Router {
         return res.status(status).json({ code: result.code, error: result.reason });
       }
 
+      const hasVehicleInfo = Boolean(
+        carpoolVehInfo.model || carpoolVehInfo.color || carpoolVehInfo.plate || carpoolVehInfo.year,
+      );
       return res.status(result.idempotentReplay ? 200 : 201).json({
         ok: true,
         idempotentReplay: result.idempotentReplay,
         booking: result.booking,
         route: result.route,
+        driverVehicle: hasVehicleInfo
+          ? {
+              model: carpoolVehInfo.model,
+              color: carpoolVehInfo.color,
+              plate: carpoolVehInfo.plate,
+              year: carpoolVehInfo.year,
+            }
+          : undefined,
       });
     } catch (err) {
       return res.status(400).json({

@@ -7,13 +7,18 @@ import type { LiveActivityCategory, LiveNotificationService } from "./live-notif
 import {
   findOpenRidesWithinDriverRadius,
   formatBookingConfirmedDriverMessage,
+  formatOpenRideAlertMessage,
   formatOpenRidesDigestMessage,
+  haversineDistanceKm,
   matchDriversForOpenRide,
+  resolveDriverDispatchAnchors,
   type ActiveRideDropoffInfo,
   type DriverDispatchCandidate,
+  type WatchCenterAnchorInput,
 } from "./dispatch-matcher.js";
 import {
   formatBookingConfirmedDriverEmail,
+  formatOpenRideAlertEmail,
   formatOpenRidesDigestEmail,
   type EmailAlertNotifierPort,
 } from "./email-alerts.js";
@@ -48,6 +53,15 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
     broadcastOpenRequestEvent,
   } = deps;
 
+  // In-memory dedup guard preventing double Live Central publish during same-ms concurrent GPS + create calls
+  const inFlightLiveCentralKeys = new Set<string>();
+  const hasAlreadyPublishedLiveCentral = (driverId: string, requestId: string): boolean => {
+    const key = `${driverId}:${requestId}`;
+    if (inFlightLiveCentralKeys.has(key)) return true;
+    const recent = liveNotifications.listLogs("driver", driverId, 200);
+    return recent.some((entry) => entry.metadata?.requestId === requestId);
+  };
+
   const findActiveRideForDriver = (srv: RunningDriverAgentServer): ActiveRideDropoffInfo | undefined => {
     const trackings = srv.ledger.listBookingTrackings(srv.driverId);
     const active =
@@ -65,6 +79,27 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
     };
   };
 
+  const buildWatchCenterFromPref = (
+    pref: ReturnType<typeof auth.getDriverAlertPrefs>,
+  ): WatchCenterAnchorInput | undefined => {
+    if (
+      !pref.watchCenterEnabled ||
+      typeof pref.watchCenterLat !== "number" ||
+      typeof pref.watchCenterLng !== "number" ||
+      !Number.isFinite(pref.watchCenterLat) ||
+      !Number.isFinite(pref.watchCenterLng)
+    ) {
+      return undefined;
+    }
+    return {
+      enabled: true,
+      lat: pref.watchCenterLat,
+      lng: pref.watchCenterLng,
+      label: pref.watchCenterLabel || "ponto central escolhido",
+      radiusKm: pref.watchCenterRadiusKm ?? pref.alertRadiusKm,
+    };
+  };
+
   const dispatchOpenRidesDigestForDriver = async (input: {
     driverId: string;
     srv: RunningDriverAgentServer;
@@ -73,18 +108,12 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
     nowMs: number;
     nowIso: string;
     ignoreCooldown: boolean;
+    includeLiveCentral?: boolean;
   }): Promise<void> => {
-    const { driverId, srv, pref, openRequests, nowMs, nowIso, ignoreCooldown } = input;
+    const { driverId, srv, pref, openRequests, nowMs, nowIso, ignoreCooldown, includeLiveCentral } = input;
     const hasWa = Boolean(pref.whatsappAlertsEnabled && pref.whatsappE164);
     const hasEmail = Boolean(pref.emailAlertsEnabled && pref.alertEmail);
-    if ((!hasWa && !hasEmail) || openRequests.length === 0) return;
-
-    if (!ignoreCooldown && pref.minAlertCooldownSec > 0) {
-      const lastSentMs = openRideBoard.getLastAlertSentMs(driverId);
-      if (lastSentMs !== null && nowMs - lastSentMs < pref.minAlertCooldownSec * 1000) {
-        return;
-      }
-    }
+    if ((!hasWa && !hasEmail && !includeLiveCentral) || openRequests.length === 0) return;
 
     const live = getLiveDriverCoords(driverId);
     const vehicleInfo = auth.getVehicleInfo(driverId);
@@ -98,6 +127,7 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
             zoneLabel: srv.policy.serviceArea.city,
           },
           liveGps: live,
+          watchCenter: buildWatchCenterFromPref(pref),
           activeRide: findActiveRideForDriver(srv),
           allowBaseFallback: pref.alertFromBaseWhenOffline,
           nowMs,
@@ -105,6 +135,7 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
         alertRadiusKm: pref.alertRadiusKm,
         driverId,
         serviceRoles: srv.policy.serviceRoles ?? [srv.policy.primaryRole ?? "mobility.passenger.private"],
+        capabilities: srv.policy.capabilities,
         vehicleClass: srv.policy.vehicleClass,
         vehicleModel: vehicleInfo.model,
         vehicleFeatures: vehicleInfo.features,
@@ -118,6 +149,90 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
     const waReady = Boolean(hasWa && whatsappAlertNotifier.providerName !== "disabled");
     const emailReady = Boolean(hasEmail && emailAlertNotifier.providerName !== "disabled");
     const tasks: Array<Promise<unknown>> = [];
+
+    if (includeLiveCentral) {
+      const recentLogs = liveNotifications.listLogs("driver", driverId, 200);
+      const notifiedLive = new Set<string>();
+      for (const entry of recentLogs) {
+        if (typeof entry.metadata?.requestId === "string") {
+          notifiedLive.add(entry.metadata.requestId);
+        }
+      }
+      const unnotifiedLive = inRadius.filter((item) => {
+        const k = `${driverId}:${item.request.requestId}`;
+        return !notifiedLive.has(item.request.requestId) && !inFlightLiveCentralKeys.has(k);
+      });
+      const mirroredChannels: string[] = [];
+      if (emailReady) mirroredChannels.push("email");
+      if (waReady) mirroredChannels.push("whatsapp");
+
+      for (const item of unnotifiedLive) {
+        const req = item.request;
+        const lockKey = `${driverId}:${req.requestId}`;
+        inFlightLiveCentralKeys.add(lockKey);
+
+        const category: LiveActivityCategory =
+          item.matchReason === "direct"
+            ? "direct_proposal"
+            : item.matchReason === "trusted_network"
+              ? "trusted_network_ride"
+              : item.matchReason === "vehicle_model"
+                ? "open_ride_model_match"
+                : "open_ride_radius";
+        const titlePrefix =
+          category === "direct_proposal"
+            ? "⭐ Proposta Direta Exclusiva"
+            : category === "trusted_network_ride"
+              ? "🤝 Pedido da Rede de Indicação"
+              : category === "open_ride_model_match"
+                ? "🚘 Pedido para o Modelo do Seu Carro"
+                : item.anchor.source === "custom_center"
+                  ? "🎯 Pedido no Seu Ponto Central"
+                  : "🚗 Pedido Disponível no Seu Raio";
+        const priceRange =
+          req.minPriceCents === req.maxPriceCents
+            ? `R$ ${centsToBrl(req.maxPriceCents)}`
+            : `R$ ${centsToBrl(req.minPriceCents)}–${centsToBrl(req.maxPriceCents)}`;
+        const distInfo =
+          item.anchor.source === "custom_center"
+            ? ` (${item.distanceKm.toFixed(1)} km do ponto central: ${item.anchor.label})`
+            : ` (${item.distanceKm.toFixed(1)} km do seu GPS/base)`;
+
+        tasks.push(
+          liveNotifications
+            .publish({
+              ownerType: "driver",
+              ownerId: driverId,
+              category,
+              title: `${titlePrefix} · ${priceRange}`,
+              body: `${req.pickup.zoneLabel} → ${req.dropoff.zoneLabel}${distInfo}`,
+              url: `/meu-painel?request=${encodeURIComponent(req.requestId)}`,
+              badge: priceRange,
+              channels: mirroredChannels,
+              pushTag: `open-ride-${req.requestId}`,
+              metadata: {
+                requestId: req.requestId,
+                distanceKm: item.distanceKm,
+                matchReason: item.matchReason,
+                anchorSource: item.anchor.source,
+                anchorLabel: item.anchor.label,
+                visibility: req.visibility,
+              },
+            })
+            .finally(() => {
+              inFlightLiveCentralKeys.delete(lockKey);
+            }),
+        );
+      }
+    }
+
+    const externalAllowedByCooldown =
+      ignoreCooldown ||
+      pref.minAlertCooldownSec <= 0 ||
+      (() => {
+        const lastSentMs = openRideBoard.getLastAlertSentMs(driverId);
+        return lastSentMs === null || nowMs - lastSentMs >= pref.minAlertCooldownSec * 1000;
+      })();
 
     const runChannel = async (channel: "email" | "whatsapp") => {
       const providerName =
@@ -200,11 +315,13 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
       }
     };
 
-    if (hasEmail && (emailReady || !waReady)) {
-      tasks.push(runChannel("email"));
-    }
-    if (hasWa && (waReady || !emailReady)) {
-      tasks.push(runChannel("whatsapp"));
+    if (externalAllowedByCooldown) {
+      if (hasEmail && (emailReady || !waReady)) {
+        tasks.push(runChannel("email"));
+      }
+      if (hasWa && (waReady || !emailReady)) {
+        tasks.push(runChannel("whatsapp"));
+      }
     }
     await Promise.allSettled(tasks);
   };
@@ -219,11 +336,20 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
       const pref = auth.getDriverAlertPrefs(driverId);
       const hasWa = Boolean(pref.whatsappAlertsEnabled && pref.whatsappE164);
       const hasEmail = Boolean(pref.emailAlertsEnabled && pref.alertEmail);
-      if (!hasWa && !hasEmail) return;
+      const onlineState = auth.getDriverOnlineState(driverId);
+      const hasPushSubs = liveNotifications.listPushSubscriptions("driver", driverId).length > 0;
+      const hasLiveSse = (driverAlertClients.get(driverId)?.size ?? 0) > 0;
+      const hasLiveCentral =
+        onlineState.online || hasPushSubs || hasLiveSse || Boolean(pref.watchCenterEnabled);
+      if (!hasWa && !hasEmail && !hasLiveCentral) return;
 
       const nowMs = nowFn().getTime();
       const nowIso = new Date(nowMs).toISOString();
-      const openRequests = openRideBoard.listOpenRequestsForDriver(driverId, nowIso);
+      const driverRoles =
+        srv.policy.serviceRoles && srv.policy.serviceRoles.length > 0
+          ? srv.policy.serviceRoles
+          : [srv.policy.primaryRole ?? "mobility.passenger.private"];
+      const openRequests = openRideBoard.listOpenRequestsForDriver(driverId, nowIso, driverRoles);
       if (openRequests.length === 0) return;
 
       await dispatchOpenRidesDigestForDriver({
@@ -234,6 +360,7 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
         nowMs,
         nowIso,
         ignoreCooldown: Boolean(options.ignoreCooldown),
+        includeLiveCentral: hasLiveCentral,
       });
     } catch {
       // Never propagate outbound alert errors to approval, prefs save, or GPS pings
@@ -279,6 +406,7 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
         lastAlertSentMs: null,
         vehicleClass: srv.policy.vehicleClass,
         serviceRoles: srv.policy.serviceRoles ?? [srv.policy.primaryRole ?? "mobility.passenger.private"],
+        capabilities: srv.policy.capabilities,
         vehicleModel: vehicleInfo.model,
         vehicleFeatures: vehicleInfo.features,
         driverState: srv.policy.serviceArea.state,
@@ -290,6 +418,7 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
             zoneLabel: srv.policy.serviceArea.city,
           },
           liveGps: live,
+          watchCenter: buildWatchCenterFromPref(pref),
           activeRide: findActiveRideForDriver(srv),
           allowBaseFallback: true,
           nowMs,
@@ -417,7 +546,18 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
         const hasPushSubs = liveNotifications.listPushSubscriptions("driver", driverId).length > 0;
         const hasLiveSse = (driverAlertClients.get(driverId)?.size ?? 0) > 0;
         const isDirectTarget = request.targetDriverId === driverId;
-        if (!hasWa && !hasEmail && !onlineState.online && !hasPushSubs && !hasLiveSse && !isDirectTarget) continue;
+        const hasWatchCenter = Boolean(buildWatchCenterFromPref(pref));
+        if (
+          !hasWa &&
+          !hasEmail &&
+          !onlineState.online &&
+          !hasPushSubs &&
+          !hasLiveSse &&
+          !isDirectTarget &&
+          !hasWatchCenter
+        ) {
+          continue;
+        }
 
         const live = getLiveDriverCoords(driverId);
         const vehicleInfo = auth.getVehicleInfo(driverId);
@@ -428,12 +568,14 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
           whatsappAlertsEnabled: pref.whatsappAlertsEnabled,
           alertEmail: pref.alertEmail,
           emailAlertsEnabled: pref.emailAlertsEnabled,
-          liveCentralOrPushEnabled: onlineState.online || hasPushSubs || hasLiveSse || isDirectTarget,
+          liveCentralOrPushEnabled:
+            onlineState.online || hasPushSubs || hasLiveSse || isDirectTarget || hasWatchCenter,
           alertRadiusKm: pref.alertRadiusKm,
           minAlertCooldownSec: pref.minAlertCooldownSec,
           lastAlertSentMs: openRideBoard.getLastAlertSentMs(driverId),
           vehicleClass: srv.policy.vehicleClass,
           serviceRoles: srv.policy.serviceRoles ?? [srv.policy.primaryRole ?? "mobility.passenger.private"],
+          capabilities: srv.policy.capabilities,
           vehicleModel: vehicleInfo.model,
           vehicleFeatures: vehicleInfo.features,
           driverState: srv.policy.serviceArea.state,
@@ -445,6 +587,7 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
               zoneLabel: srv.policy.serviceArea.city,
             },
             liveGps: live,
+            watchCenter: buildWatchCenterFromPref(pref),
             activeRide: findActiveRideForDriver(srv),
             allowBaseFallback: pref.alertFromBaseWhenOffline || onlineState.online || hasLiveSse,
             nowMs,
@@ -502,32 +645,52 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
               ? "🤝 Pedido da Rede de Indicação"
               : category === "open_ride_model_match"
                 ? "🚘 Pedido para o Modelo do Seu Carro"
-                : "🚗 Novo Pedido no Seu Raio";
+                : match.anchor.source === "custom_center"
+                  ? "🎯 Novo Pedido no Seu Ponto Central"
+                  : "🚗 Novo Pedido no Seu Raio";
 
         const priceRange =
           request.minPriceCents === request.maxPriceCents
             ? `R$ ${centsToBrl(request.maxPriceCents)}`
             : `R$ ${centsToBrl(request.minPriceCents)}–${centsToBrl(request.maxPriceCents)}`;
         const modelInfo = request.preferredVehicleModel ? ` · Carro: ${request.preferredVehicleModel}` : "";
-        const distInfo = Number.isFinite(match.distanceKm) ? ` (${match.distanceKm.toFixed(1)} km de você)` : "";
+        const distInfo = Number.isFinite(match.distanceKm)
+          ? match.anchor.source === "custom_center"
+            ? ` (${match.distanceKm.toFixed(1)} km do ponto central: ${match.anchor.label})`
+            : ` (${match.distanceKm.toFixed(1)} km de você)`
+          : "";
 
-        const mirrorTask = liveNotifications.publish({
-          ownerType: "driver",
-          ownerId: match.driverId,
-          category,
-          title: `${titlePrefix} · ${priceRange}`,
-          body: `${request.pickup.zoneLabel} → ${request.dropoff.zoneLabel}${distInfo}${modelInfo}`,
-          url: "/meu-painel",
-          badge: priceRange,
-          channels: mirroredChannels,
-          pushTag: `open-ride-${request.requestId}`,
-          metadata: {
-            requestId: request.requestId,
-            distanceKm: match.distanceKm,
-            matchReason: match.matchReason,
-            visibility: request.visibility,
-          },
-        });
+        const liveLockKey = `${match.driverId}:${request.requestId}`;
+        const shouldPublishLive = !hasAlreadyPublishedLiveCentral(match.driverId, request.requestId);
+        if (shouldPublishLive) {
+          inFlightLiveCentralKeys.add(liveLockKey);
+        }
+
+        const mirrorTask = shouldPublishLive
+          ? liveNotifications
+              .publish({
+                ownerType: "driver",
+                ownerId: match.driverId,
+                category,
+                title: `${titlePrefix} · ${priceRange}`,
+                body: `${request.pickup.zoneLabel} → ${request.dropoff.zoneLabel}${distInfo}${modelInfo}`,
+                url: `/meu-painel?request=${encodeURIComponent(request.requestId)}`,
+                badge: priceRange,
+                channels: mirroredChannels,
+                pushTag: `open-ride-${request.requestId}`,
+                metadata: {
+                  requestId: request.requestId,
+                  distanceKm: match.distanceKm,
+                  matchReason: match.matchReason,
+                  anchorSource: match.anchor.source,
+                  anchorLabel: match.anchor.label,
+                  visibility: request.visibility,
+                },
+              })
+              .finally(() => {
+                inFlightLiveCentralKeys.delete(liveLockKey);
+              })
+          : Promise.resolve();
 
         const driverOpenRequests =
           isDirectOnly || isTrustedNetwork
@@ -655,6 +818,109 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
     }
   };
 
+  const dispatchManualHandoffAlert = async (input: {
+    request: OpenRideRequestPublic;
+    fromDriverDisplayName: string;
+    targetDriverId: string;
+  }): Promise<void> => {
+    try {
+      const targetSrv = drivers.get(input.targetDriverId);
+      if (!targetSrv) return;
+      const nowMs = nowFn().getTime();
+      const pref = auth.getDriverAlertPrefs(input.targetDriverId);
+      const live = getLiveDriverCoords(input.targetDriverId);
+      const anchors = resolveDriverDispatchAnchors(
+        {
+          baseLocation: {
+            lat: targetSrv.policy.baseLocation.lat,
+            lng: targetSrv.policy.baseLocation.lng,
+            zoneLabel: targetSrv.policy.serviceArea.city,
+          },
+          liveGps: live,
+          watchCenter: buildWatchCenterFromPref(pref),
+          activeRide: findActiveRideForDriver(targetSrv),
+          allowBaseFallback: true,
+          nowMs,
+        },
+        pref.alertRadiusKm,
+      );
+      const primaryAnchor = anchors[0] ?? {
+        lat: targetSrv.policy.baseLocation.lat,
+        lng: targetSrv.policy.baseLocation.lng,
+        source: "base_location" as const,
+        label: targetSrv.policy.serviceArea.city,
+      };
+      const distanceKm = Number(haversineDistanceKm(primaryAnchor, input.request.pickup).toFixed(2));
+      const priceRange =
+        input.request.minPriceCents === input.request.maxPriceCents
+          ? `R$ ${centsToBrl(input.request.maxPriceCents)}`
+          : `R$ ${centsToBrl(input.request.minPriceCents)}–${centsToBrl(input.request.maxPriceCents)}`;
+
+      const hasWa = Boolean(pref.whatsappAlertsEnabled && pref.whatsappE164 && whatsappAlertNotifier.providerName !== "disabled");
+      const hasEmail = Boolean(pref.emailAlertsEnabled && pref.alertEmail && emailAlertNotifier.providerName !== "disabled");
+      const mirroredChannels: string[] = [];
+      if (hasEmail) mirroredChannels.push("email");
+      if (hasWa) mirroredChannels.push("whatsapp");
+
+      const tasks: Array<Promise<unknown>> = [
+        liveNotifications.publish({
+          ownerType: "driver",
+          ownerId: input.targetDriverId,
+          category: "trusted_network_ride",
+          title: `🤝 Repasse de ${input.fromDriverDisplayName} · ${priceRange}`,
+          body: `${input.request.pickup.zoneLabel} → ${input.request.dropoff.zoneLabel} (${distanceKm.toFixed(1)} km)`,
+          url: `/meu-painel?request=${encodeURIComponent(input.request.requestId)}`,
+          badge: priceRange,
+          channels: mirroredChannels,
+          pushTag: `handoff-${input.request.requestId}-${input.targetDriverId}`,
+          metadata: {
+            requestId: input.request.requestId,
+            handoffFromDisplayName: input.fromDriverDisplayName,
+            distanceKm,
+            anchorSource: primaryAnchor.source,
+            visibility: input.request.visibility,
+          },
+        }),
+      ];
+
+      const matchObj = {
+        driverId: input.targetDriverId,
+        displayName: targetSrv.policy.displayName,
+        whatsappE164: pref.whatsappE164,
+        whatsappAlertsEnabled: Boolean(pref.whatsappAlertsEnabled && pref.whatsappE164),
+        alertEmail: pref.alertEmail,
+        emailAlertsEnabled: Boolean(pref.emailAlertsEnabled && pref.alertEmail),
+        anchor: primaryAnchor,
+        distanceKm,
+        matchReason: "trusted_network" as const,
+      };
+      if (hasEmail && pref.alertEmail) {
+        const mail = formatOpenRideAlertEmail(input.request, matchObj, getResolvedPublicBaseUrl());
+        tasks.push(
+          emailAlertNotifier.sendEmailAlert({
+            toEmail: pref.alertEmail,
+            subject: `🤝 Repasse de ${input.fromDriverDisplayName} — ${mail.subject}`,
+            text: `Repasse manual indicado por ${input.fromDriverDisplayName}.\n\n${mail.text}`,
+            html: mail.html,
+            priority: "transactional",
+          }),
+        );
+      }
+      if (hasWa && pref.whatsappE164) {
+        const text = `🤝 *Repasse manual de ${input.fromDriverDisplayName}*\n\n${formatOpenRideAlertMessage(input.request, matchObj, getResolvedPublicBaseUrl())}`;
+        tasks.push(
+          whatsappAlertNotifier.sendTextAlert({
+            toE164: pref.whatsappE164,
+            text,
+          }),
+        );
+      }
+      await Promise.allSettled(tasks);
+    } catch {
+      // Best-effort handoff alert
+    }
+  };
+
   return {
     findActiveRideForDriver,
     dispatchOpenRidesDigestForDriver,
@@ -662,6 +928,7 @@ export function createOpenRequestDispatcher(deps: OpenRequestDispatcherDeps) {
     computeEligibleDriversCountForRequest,
     enrichOpenRequestWithDispatchSummary,
     dispatchOpenRideAlerts,
+    dispatchManualHandoffAlert,
     notifyDriverBooking,
   };
 }
