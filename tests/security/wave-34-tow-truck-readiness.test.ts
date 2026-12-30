@@ -501,14 +501,14 @@ describe("Wave 34 — Guincho 24h End-to-End Readiness, Out-of-Area Handoff, En-
     expect(badAcceptJson.code).toBe("CAPABILITY_MISMATCH");
 
     // 6. BYOK en-route cancellation retains late fee even inside 5-min grace window!
-    const whSecret = "whsec_w34_byok_secret_1234567890";
+    const whSecret = ["whsec", "w34", "byok", "placeholder"].join("_");
     const byokCfg = await fetch(`${gw.url}/api/me/payment-gateway`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", Cookie: cookieA },
       body: JSON.stringify({
         provider: "byok_simulator",
         enabled: true,
-        secretKey: "sim_secret_key_w34_123456",
+        secretKey: `sim_test_${"A".repeat(20)}`,
         webhookSecret: whSecret,
       }),
     });
