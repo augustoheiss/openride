@@ -805,8 +805,8 @@ describe("Wave 13.1 — Security Audit Regression Suite (Waves 10–13 Hardening
     // 4. Static checks on /termos, /sw.js, /central, and deploy.yml
     const termosRes = await fetch(`${gw.url}/termos`);
     const termosHtml = await termosRes.text();
-    expect(termosHtml).toContain("2026-12-23-v5");
-    expect(termosHtml).toContain("23 de dezembro de 2026");
+    expect(termosHtml).toContain("2026-12-30-v6");
+    expect(termosHtml).toContain("30 de dezembro de 2026");
     expect(termosHtml).toContain("TomTom");
     expect(termosHtml).toContain("Geoapify");
     expect(termosHtml).toContain("LocationIQ");

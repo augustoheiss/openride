@@ -96,12 +96,17 @@ describe("Onda 8.2 — Termos de Uso, Política LGPD (/termos & /privacidade) & 
       expect(html).toContain("id=\"privacidade\"");
       expect(html).toContain("id=\"mapa-dados\"");
       expect(html).toContain("id=\"direitos-lgpd\"");
-      // Wave 31 (v5): consistent version/date & driver ongoing duties (CNH, CRLV, insurance, vehicle, payments)
-      expect(html).toContain("2026-12-23-v5");
-      expect(html).toContain("23 de dezembro de 2026");
+      // Wave 36 (v6): consistent version/date, ongoing duties, tow/freight coverage, en-route cancel & Wave 35 LGPD inventory
+      expect(html).toContain("2026-12-30-v6");
+      expect(html).toContain("30 de dezembro de 2026");
       expect(html).not.toContain("2026-12-19-v3");
+      expect(html).not.toContain("2026-12-23-v5");
       expect(html).toContain("RCF-V");
+      expect(html).toContain("RCF-DC");
       expect(html).toContain("Seguro APP");
+      expect(html).toContain("driver_partner_contacts");
+      expect(html).toContain("Ponto Central Fixo");
+      expect(html).toContain("EN_ROUTE_PICKUP");
       expect(html).toContain("NÃO se responsabiliza pela manutenção contínua das licenças");
       expect(html).toContain("Art. 934 do Código Civil");
     }
