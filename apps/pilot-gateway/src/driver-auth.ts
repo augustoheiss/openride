@@ -39,7 +39,7 @@ export const PASSENGER_SESSION_COOKIE_NAME = "openride_pax_session" as const;
 export const OAUTH_STATE_COOKIE_NAME = "openride_oauth_state" as const;
 export const GOOGLE_SIGNUP_COOKIE_NAME = "openride_google_signup" as const;
 export const GOOGLE_SIGNUP_TTL_SECONDS = 900 as const;
-export const CURRENT_TERMS_VERSION = "2026-12-23-v5" as const;
+export const CURRENT_TERMS_VERSION = "2026-12-30-v6" as const;
 
 export const DriverRegisterInputSchema = z.object({
   email: z.string().email().max(120),
