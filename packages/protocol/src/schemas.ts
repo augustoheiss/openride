@@ -317,6 +317,20 @@ export const PolicyAuditSchema = z.object({
 });
 export type PolicyAudit = z.infer<typeof PolicyAuditSchema>;
 
+export const QuotePricingBreakdownSchema = z.object({
+  calloutBaseCents: z.number().int().min(0).optional(),
+  deadheadFeeCents: z.number().int().min(0).optional(),
+  loadedDistanceFeeCents: z.number().int().min(0).optional(),
+  wheelSkatesAddonCents: z.number().int().min(0).optional(),
+  winchAddonCents: z.number().int().min(0).optional(),
+  nightEmergencyAddonCents: z.number().int().min(0).optional(),
+  undergroundGarageAddonCents: z.number().int().min(0).optional(),
+  extraWaitFeeCents: z.number().int().min(0).optional(),
+  tollsFeeCents: z.number().int().min(0).optional(),
+  floorAdjustmentCents: z.number().int().min(0).optional(),
+});
+export type QuotePricingBreakdown = z.infer<typeof QuotePricingBreakdownSchema>;
+
 export const RideQuoteOfferSchema = z.object({
   kind: z.literal("openride.quote_offer"),
   quoteId: z.string().min(3).max(128),
@@ -336,6 +350,7 @@ export const RideQuoteOfferSchema = z.object({
   estimatedEndAtIso: z.string().datetime({ offset: true }),
   expiresAtIso: z.string().datetime({ offset: true }),
   policyAudit: PolicyAuditSchema,
+  pricingBreakdown: QuotePricingBreakdownSchema.optional(),
 });
 export type RideQuoteOffer = z.infer<typeof RideQuoteOfferSchema>;
 

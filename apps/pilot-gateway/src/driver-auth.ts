@@ -207,6 +207,12 @@ export interface DriverAlertPreferences {
   alertFromBaseWhenOffline: boolean;
   minAlertCooldownSec: number;
   alertOnModelMatchScope: ModelMatchAlertScope;
+  /** Wave 35: Always-on custom watch center chosen by the driver (runs simultaneously with live GPS radius!) */
+  watchCenterEnabled: boolean;
+  watchCenterLat?: number;
+  watchCenterLng?: number;
+  watchCenterLabel?: string;
+  watchCenterRadiusKm: number;
   updatedAtIso?: string;
 }
 
@@ -219,6 +225,32 @@ export interface UpsertDriverAlertPrefsInput {
   alertFromBaseWhenOffline?: boolean;
   minAlertCooldownSec?: number;
   alertOnModelMatchScope?: ModelMatchAlertScope;
+  watchCenterEnabled?: boolean;
+  watchCenterLat?: number | null;
+  watchCenterLng?: number | null;
+  watchCenterLabel?: string | null;
+  watchCenterRadiusKm?: number;
+}
+
+export interface DriverPartnerContact {
+  contactId: string;
+  driverId: string;
+  displayName: string;
+  phoneE164: string;
+  phoneMasked?: string;
+  category?: string;
+  notes?: string;
+  linkedDriverId?: string;
+  createdAtIso: string;
+  updatedAtIso: string;
+}
+
+export interface CreateDriverPartnerContactInput {
+  displayName: string;
+  phoneE164: string;
+  category?: string;
+  notes?: string;
+  linkedDriverId?: string;
 }
 
 function maskPhoneE164(e164?: string): string | undefined {
@@ -923,6 +955,22 @@ export class DriverAuthService {
         FOREIGN KEY (passenger_id) REFERENCES passenger_accounts(passenger_id) ON DELETE CASCADE
       );
 
+      CREATE TABLE IF NOT EXISTS driver_partner_contacts (
+        contact_id TEXT PRIMARY KEY,
+        driver_id TEXT NOT NULL,
+        display_name_enc TEXT NOT NULL,
+        phone_e164_enc TEXT NOT NULL,
+        category TEXT,
+        notes_enc TEXT,
+        linked_driver_id TEXT,
+        created_at_iso TEXT NOT NULL,
+        updated_at_iso TEXT NOT NULL,
+        FOREIGN KEY (driver_id) REFERENCES driver_accounts(driver_id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_partner_contacts_driver
+        ON driver_partner_contacts (driver_id, updated_at_iso);
+
       CREATE INDEX IF NOT EXISTS idx_trusted_devices_driver ON driver_trusted_devices (driver_id, expires_at_iso);
       CREATE INDEX IF NOT EXISTS idx_twofa_challenges_expiry ON driver_twofa_challenges (expires_at_iso);
       CREATE INDEX IF NOT EXISTS idx_passenger_sessions_expiry ON passenger_sessions (passenger_id, expires_at_iso);
@@ -948,6 +996,25 @@ export class DriverAuthService {
       if (!alertColNames.has("alert_on_model_match_scope")) {
         this.db.exec(
           `ALTER TABLE driver_alert_prefs ADD COLUMN alert_on_model_match_scope TEXT NOT NULL DEFAULT 'off';`,
+        );
+      }
+      if (!alertColNames.has("watch_center_enabled")) {
+        this.db.exec(
+          `ALTER TABLE driver_alert_prefs ADD COLUMN watch_center_enabled INTEGER NOT NULL DEFAULT 0;`,
+        );
+      }
+      if (!alertColNames.has("watch_center_lat")) {
+        this.db.exec(`ALTER TABLE driver_alert_prefs ADD COLUMN watch_center_lat REAL;`);
+      }
+      if (!alertColNames.has("watch_center_lng")) {
+        this.db.exec(`ALTER TABLE driver_alert_prefs ADD COLUMN watch_center_lng REAL;`);
+      }
+      if (!alertColNames.has("watch_center_label")) {
+        this.db.exec(`ALTER TABLE driver_alert_prefs ADD COLUMN watch_center_label TEXT;`);
+      }
+      if (!alertColNames.has("watch_center_radius_km")) {
+        this.db.exec(
+          `ALTER TABLE driver_alert_prefs ADD COLUMN watch_center_radius_km REAL NOT NULL DEFAULT 15;`,
         );
       }
 
@@ -2531,6 +2598,11 @@ export class DriverAuthService {
     alert_from_base_when_offline: number;
     min_alert_cooldown_sec: number;
     alert_on_model_match_scope?: string | null;
+    watch_center_enabled?: number | null;
+    watch_center_lat?: number | null;
+    watch_center_lng?: number | null;
+    watch_center_label?: string | null;
+    watch_center_radius_km?: number | null;
     updated_at_iso: string;
     account_email?: string | null;
   }): DriverAlertPreferences {
@@ -2549,6 +2621,26 @@ export class DriverAuthService {
     const scopeRaw = row.alert_on_model_match_scope;
     const alertOnModelMatchScope: ModelMatchAlertScope =
       scopeRaw === "anywhere" || scopeRaw === "state" ? scopeRaw : "off";
+    const watchLat =
+      row.watch_center_lat !== null &&
+      row.watch_center_lat !== undefined &&
+      Number.isFinite(Number(row.watch_center_lat))
+        ? Number(row.watch_center_lat)
+        : undefined;
+    const watchLng =
+      row.watch_center_lng !== null &&
+      row.watch_center_lng !== undefined &&
+      Number.isFinite(Number(row.watch_center_lng))
+        ? Number(row.watch_center_lng)
+        : undefined;
+    const watchEnabled =
+      row.watch_center_enabled === 1 && watchLat !== undefined && watchLng !== undefined;
+    const watchRadiusKm =
+      row.watch_center_radius_km !== null &&
+      row.watch_center_radius_km !== undefined &&
+      Number.isFinite(Number(row.watch_center_radius_km))
+        ? Math.max(1, Math.min(80, Number(row.watch_center_radius_km)))
+        : Math.max(1, Math.min(80, Number(row.alert_radius_km) || 15));
     return {
       driverId: row.driver_id,
       whatsappE164: plainPhone || undefined,
@@ -2564,6 +2656,11 @@ export class DriverAuthService {
         ? Math.max(0, Number(row.min_alert_cooldown_sec))
         : 60,
       alertOnModelMatchScope,
+      watchCenterEnabled: watchEnabled,
+      watchCenterLat: watchLat,
+      watchCenterLng: watchLng,
+      watchCenterLabel: row.watch_center_label?.trim() || undefined,
+      watchCenterRadiusKm: watchRadiusKm,
       updatedAtIso: row.updated_at_iso,
     };
   }
@@ -2575,7 +2672,10 @@ export class DriverAuthService {
         `SELECT driver_id, whatsapp_e164_enc, whatsapp_alerts_enabled,
                 alert_email_enc, email_alerts_enabled, alert_radius_km,
                 alert_from_base_when_offline, min_alert_cooldown_sec,
-                alert_on_model_match_scope, updated_at_iso
+                alert_on_model_match_scope,
+                watch_center_enabled, watch_center_lat, watch_center_lng,
+                watch_center_label, watch_center_radius_km,
+                updated_at_iso
          FROM driver_alert_prefs WHERE driver_id = ?`,
       )
       .get(driverId) as
@@ -2589,6 +2689,11 @@ export class DriverAuthService {
           alert_from_base_when_offline: number;
           min_alert_cooldown_sec: number;
           alert_on_model_match_scope: string | null;
+          watch_center_enabled: number | null;
+          watch_center_lat: number | null;
+          watch_center_lng: number | null;
+          watch_center_label: string | null;
+          watch_center_radius_km: number | null;
           updated_at_iso: string;
         }
       | undefined;
@@ -2604,6 +2709,8 @@ export class DriverAuthService {
         alertFromBaseWhenOffline: true,
         minAlertCooldownSec: 60,
         alertOnModelMatchScope: "off",
+        watchCenterEnabled: false,
+        watchCenterRadiusKm: 15,
       };
     }
     return this.decodeAlertPrefRow({ ...row, account_email: accountEmail });
@@ -2658,14 +2765,44 @@ export class DriverAuthService {
         ? input.alertOnModelMatchScope
         : existing.alertOnModelMatchScope;
 
+    const nextWatchLat =
+      input.watchCenterLat === undefined
+        ? existing.watchCenterLat
+        : input.watchCenterLat === null || !Number.isFinite(input.watchCenterLat)
+          ? undefined
+          : Number(input.watchCenterLat);
+    const nextWatchLng =
+      input.watchCenterLng === undefined
+        ? existing.watchCenterLng
+        : input.watchCenterLng === null || !Number.isFinite(input.watchCenterLng)
+          ? undefined
+          : Number(input.watchCenterLng);
+    const nextWatchLabel =
+      input.watchCenterLabel === undefined
+        ? existing.watchCenterLabel
+        : input.watchCenterLabel === null || input.watchCenterLabel.trim() === ""
+          ? undefined
+          : input.watchCenterLabel.trim().slice(0, 120);
+    const nextWatchEnabled =
+      (input.watchCenterEnabled ?? existing.watchCenterEnabled) &&
+      nextWatchLat !== undefined &&
+      nextWatchLng !== undefined;
+    const nextWatchRadiusKm = Math.max(
+      1,
+      Math.min(80, Number(input.watchCenterRadiusKm ?? existing.watchCenterRadiusKm) || 15),
+    );
+
     this.db
       .prepare(
         `INSERT INTO driver_alert_prefs (
            driver_id, whatsapp_e164_enc, whatsapp_alerts_enabled,
            alert_email_enc, email_alerts_enabled, alert_radius_km,
            alert_from_base_when_offline, min_alert_cooldown_sec,
-           alert_on_model_match_scope, updated_at_iso
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           alert_on_model_match_scope,
+           watch_center_enabled, watch_center_lat, watch_center_lng,
+           watch_center_label, watch_center_radius_km,
+           updated_at_iso
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(driver_id) DO UPDATE SET
            whatsapp_e164_enc = excluded.whatsapp_e164_enc,
            whatsapp_alerts_enabled = excluded.whatsapp_alerts_enabled,
@@ -2675,6 +2812,11 @@ export class DriverAuthService {
            alert_from_base_when_offline = excluded.alert_from_base_when_offline,
            min_alert_cooldown_sec = excluded.min_alert_cooldown_sec,
            alert_on_model_match_scope = excluded.alert_on_model_match_scope,
+           watch_center_enabled = excluded.watch_center_enabled,
+           watch_center_lat = excluded.watch_center_lat,
+           watch_center_lng = excluded.watch_center_lng,
+           watch_center_label = excluded.watch_center_label,
+           watch_center_radius_km = excluded.watch_center_radius_km,
            updated_at_iso = excluded.updated_at_iso`,
       )
       .run(
@@ -2687,6 +2829,11 @@ export class DriverAuthService {
         fromBase ? 1 : 0,
         cooldownSec,
         nextModelScope,
+        nextWatchEnabled ? 1 : 0,
+        nextWatchLat ?? null,
+        nextWatchLng ?? null,
+        nextWatchLabel ?? null,
+        nextWatchRadiusKm,
         nowIso,
       );
 
@@ -2699,7 +2846,10 @@ export class DriverAuthService {
         `SELECT p.driver_id, p.whatsapp_e164_enc, p.whatsapp_alerts_enabled,
                 p.alert_email_enc, p.email_alerts_enabled, p.alert_radius_km,
                 p.alert_from_base_when_offline, p.min_alert_cooldown_sec,
-                p.alert_on_model_match_scope, p.updated_at_iso,
+                p.alert_on_model_match_scope,
+                p.watch_center_enabled, p.watch_center_lat, p.watch_center_lng,
+                p.watch_center_label, p.watch_center_radius_km,
+                p.updated_at_iso,
                 a.email AS account_email
          FROM driver_alert_prefs p
          JOIN driver_accounts a ON a.driver_id = p.driver_id
@@ -2716,6 +2866,11 @@ export class DriverAuthService {
       alert_from_base_when_offline: number;
       min_alert_cooldown_sec: number;
       alert_on_model_match_scope: string | null;
+      watch_center_enabled: number | null;
+      watch_center_lat: number | null;
+      watch_center_lng: number | null;
+      watch_center_label: string | null;
+      watch_center_radius_km: number | null;
       updated_at_iso: string;
       account_email: string | null;
     }>;
@@ -2727,6 +2882,148 @@ export class DriverAuthService {
           Boolean(p.whatsappE164 && p.whatsappAlertsEnabled) ||
           Boolean(p.alertEmail && p.emailAlertsEnabled),
       );
+  }
+
+  // ------------------------------------------------------------------
+  // Wave 35 — Encrypted Partner Contacts Vault (Manual Handoff Contacts)
+  // Stored in auth.sqlite with AES-256-GCM enc:v2 + HKDF + AAD per driver_id,
+  // isolated by owner and cascaded automatically on DELETE /api/me/account.
+  // ------------------------------------------------------------------
+  listPartnerContacts(driverId: string): DriverPartnerContact[] {
+    const rows = this.db
+      .prepare(
+        `SELECT contact_id, driver_id, display_name_enc, phone_e164_enc,
+                category, notes_enc, linked_driver_id, created_at_iso, updated_at_iso
+         FROM driver_partner_contacts
+         WHERE driver_id = ?
+         ORDER BY updated_at_iso DESC`,
+      )
+      .all(driverId) as Array<{
+      contact_id: string;
+      driver_id: string;
+      display_name_enc: string;
+      phone_e164_enc: string;
+      category: string | null;
+      notes_enc: string | null;
+      linked_driver_id: string | null;
+      created_at_iso: string;
+      updated_at_iso: string;
+    }>;
+
+    const out: DriverPartnerContact[] = [];
+    for (const r of rows) {
+      const displayName = this.decodeFieldSecret(
+        r.display_name_enc,
+        `driver_partner_contacts:display_name_enc:${r.driver_id}`,
+      );
+      const phoneE164 = this.decodeFieldSecret(
+        r.phone_e164_enc,
+        `driver_partner_contacts:phone_e164_enc:${r.driver_id}`,
+      );
+      if (!displayName || !phoneE164) continue;
+      const notes = r.notes_enc
+        ? this.decodeFieldSecret(
+            r.notes_enc,
+            `driver_partner_contacts:notes_enc:${r.driver_id}`,
+          )
+        : undefined;
+      out.push({
+        contactId: r.contact_id,
+        driverId: r.driver_id,
+        displayName,
+        phoneE164,
+        phoneMasked: maskPhoneE164(phoneE164),
+        category: r.category ?? undefined,
+        notes: notes || undefined,
+        linkedDriverId: r.linked_driver_id ?? undefined,
+        createdAtIso: r.created_at_iso,
+        updatedAtIso: r.updated_at_iso,
+      });
+    }
+    return out;
+  }
+
+  getPartnerContact(driverId: string, contactId: string): DriverPartnerContact | null {
+    const cleanId = contactId.trim();
+    if (!cleanId) return null;
+    const found = this.listPartnerContacts(driverId).find((c) => c.contactId === cleanId);
+    return found ?? null;
+  }
+
+  createPartnerContact(
+    driverId: string,
+    input: CreateDriverPartnerContactInput,
+    nowIso: string = new Date().toISOString(),
+  ): DriverPartnerContact {
+    const name = input.displayName.trim().slice(0, 80);
+    if (name.length < 2) {
+      throw new Error("Informe um nome válido para o contato parceiro (mínimo 2 caracteres).");
+    }
+    const rawPhone = input.phoneE164.trim();
+    if (!/^\+?\d{10,15}$/.test(rawPhone)) {
+      throw new Error("Número de WhatsApp/telefone do contato inválido.");
+    }
+    const phone = rawPhone.replace(/^\+/, "");
+    const countRow = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM driver_partner_contacts WHERE driver_id = ?`)
+      .get(driverId) as { cnt: number };
+    if (Number(countRow?.cnt ?? 0) >= 100) {
+      throw new Error("Limite de 100 contatos parceiros atingido. Remova contatos antigos para adicionar novos.");
+    }
+    const contactId = `pc_${crypto.randomBytes(10).toString("hex")}`;
+    const nameEnc = this.encodeFieldSecret(
+      name,
+      `driver_partner_contacts:display_name_enc:${driverId}`,
+    );
+    const phoneEnc = this.encodeFieldSecret(
+      phone,
+      `driver_partner_contacts:phone_e164_enc:${driverId}`,
+    );
+    const cleanNotes = input.notes?.trim().slice(0, 180) || "";
+    const notesEnc = cleanNotes
+      ? this.encodeFieldSecret(cleanNotes, `driver_partner_contacts:notes_enc:${driverId}`)
+      : null;
+    const category = input.category?.trim().slice(0, 60) || null;
+    const linkedDriverId = input.linkedDriverId?.trim().slice(0, 64) || null;
+
+    this.db
+      .prepare(
+        `INSERT INTO driver_partner_contacts (
+           contact_id, driver_id, display_name_enc, phone_e164_enc,
+           category, notes_enc, linked_driver_id, created_at_iso, updated_at_iso
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        contactId,
+        driverId,
+        nameEnc,
+        phoneEnc,
+        category,
+        notesEnc,
+        linkedDriverId,
+        nowIso,
+        nowIso,
+      );
+
+    return {
+      contactId,
+      driverId,
+      displayName: name,
+      phoneE164: phone,
+      phoneMasked: maskPhoneE164(phone),
+      category: category ?? undefined,
+      notes: cleanNotes || undefined,
+      linkedDriverId: linkedDriverId ?? undefined,
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+    };
+  }
+
+  deletePartnerContact(driverId: string, contactId: string): boolean {
+    const res = this.db
+      .prepare(`DELETE FROM driver_partner_contacts WHERE driver_id = ? AND contact_id = ?`)
+      .run(driverId, contactId.trim());
+    return Number(res.changes) > 0;
   }
 
   // ------------------------------------------------------------------

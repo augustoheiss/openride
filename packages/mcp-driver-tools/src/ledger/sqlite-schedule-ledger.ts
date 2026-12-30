@@ -2178,6 +2178,10 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         };
       }
 
+      const driverEnRoute =
+        liveTrack?.live_status === "EN_ROUTE_PICKUP" ||
+        liveTrack?.live_status === "ARRIVED_PICKUP";
+
       const evaluation = calculateCancellationRefund({
         actor: input.actor,
         fareCents: settlement.gross_fare_cents,
@@ -2186,6 +2190,7 @@ export class SqliteScheduleLedger implements ScheduleLedgerPort {
         estimatedEndAtIso: slot.end_at_iso,
         cancelledAtIso: now,
         rideStatus: effectiveRideStatus,
+        driverEnRoute,
         policy: input.policy,
       });
 

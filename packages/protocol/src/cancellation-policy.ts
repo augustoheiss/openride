@@ -51,6 +51,8 @@ export function calculateCancellationRefund(input: {
   estimatedEndAtIso: string;
   cancelledAtIso: string;
   rideStatus: "CONFIRMED" | "COMPLETED" | "CANCELLED";
+  /** True when the provider has already departed toward pickup (EN_ROUTE_PICKUP / ARRIVED_PICKUP). */
+  driverEnRoute?: boolean;
   policy?: CancellationPolicy;
 }): CancellationEvaluationResult {
   const policy = input.policy ?? DEFAULT_CANCELLATION_POLICY;
@@ -117,6 +119,22 @@ export function calculateCancellationRefund(input: {
     };
   }
 
+  // Passenger cancelling after provider already departed to pickup (EN_ROUTE_PICKUP / ARRIVED_PICKUP):
+  // bypass free grace/advance windows and apply configured late cancellation retention rule.
+  if (input.driverEnRoute) {
+    const refundPercent = policy.latePassengerRefundPercent;
+    const refundCents = Math.round((input.fareCents * refundPercent) / 100);
+    const retainedCents = input.fareCents - refundCents;
+    return {
+      allowed: true,
+      refundCents,
+      retainedCents,
+      refundPercent,
+      ruleApplied: "LATE_PASSENGER_CANCELLATION",
+      explanation: `Cancelamento com o prestador já a caminho ou no local: devolução de ${refundPercent}% (R$ ${centsToBrl(refundCents).toFixed(2).replace(".", ",")}) e retenção de R$ ${centsToBrl(retainedCents).toFixed(2).replace(".", ",")}.`,
+    };
+  }
+
   // Passenger cancelling before ride starts
   const elapsedSinceBookingMin = (nowMs - bookedMs) / 60_000;
   if (elapsedSinceBookingMin >= 0 && elapsedSinceBookingMin <= policy.freeGraceMinutesAfterBooking) {
@@ -174,9 +192,9 @@ export function formatCancellationPolicySummary(
 
   return (
     `${modeLabel}. ` +
-    `Cancelamento grátis até ${policy.freeCancelMinHoursBeforePickup}h antes do embarque ou em até ${policy.freeGraceMinutesAfterBooking} min após reservar; ` +
-    `cancelamento pelo motorista = ${policy.driverCancelRefundPercent}% estornado; ` +
-    `cancelamento tardio pelo passageiro = ${policy.latePassengerRefundPercent}% estornado. ` +
-    `Após o início/conclusão da corrida, cancelamento e estorno automático ficam bloqueados.`
+    `Cancelamento grátis até ${policy.freeCancelMinHoursBeforePickup}h antes do embarque ou em até ${policy.freeGraceMinutesAfterBooking} min após reservar (antes do deslocamento do prestador); ` +
+    `cancelamento pelo prestador = ${policy.driverCancelRefundPercent}% estornado; ` +
+    `cancelamento tardio ou com deslocamento já iniciado = ${policy.latePassengerRefundPercent}% estornado. ` +
+    `Após o início/conclusão do serviço, cancelamento e estorno automático ficam bloqueados.`
   );
 }

@@ -1,4 +1,5 @@
 import {
+  checkTowTruckCapabilityMatch,
   matchesServiceRoleFilter,
   type ServiceRole,
   type VehicleClass,
@@ -8,7 +9,11 @@ import { normalizeVehicleModelKey, type VehicleFeatureCode } from "./vehicle-cat
 import type { ModelMatchAlertScope } from "./driver-auth.js";
 import { sanitizeExternalAlertField } from "./gateway-helpers.js";
 
-export type DispatchAnchorSource = "active_ride_dropoff" | "live_gps" | "base_location";
+export type DispatchAnchorSource =
+  | "active_ride_dropoff"
+  | "live_gps"
+  | "custom_center"
+  | "base_location";
 
 export interface DispatchAnchor {
   lat: number;
@@ -16,6 +21,15 @@ export interface DispatchAnchor {
   source: DispatchAnchorSource;
   label: string;
   activeBookingId?: string;
+  radiusKm?: number;
+}
+
+export interface WatchCenterAnchorInput {
+  enabled: boolean;
+  lat?: number;
+  lng?: number;
+  label?: string;
+  radiusKm: number;
 }
 
 export interface ActiveRideDropoffInfo {
@@ -30,6 +44,7 @@ export interface ActiveRideDropoffInfo {
 export interface DriverAnchorInput {
   baseLocation: { lat: number; lng: number; zoneLabel?: string };
   liveGps?: { lat: number; lng: number; updatedAtMs: number };
+  watchCenter?: WatchCenterAnchorInput;
   activeRide?: ActiveRideDropoffInfo;
   allowBaseFallback: boolean;
   nowMs?: number;
@@ -50,6 +65,7 @@ export interface DriverDispatchCandidate {
   lastAlertSentMs: number | null;
   anchorInput: DriverAnchorInput;
   serviceRoles?: ReadonlyArray<ServiceRole | string>;
+  capabilities?: Record<string, unknown>;
   vehicleClass?: VehicleClass;
   vehicleModel?: string;
   vehicleFeatures?: VehicleFeatureCode[];
@@ -122,15 +138,29 @@ export function buildRideNavigationLinks(
 }
 
 /**
- * Resolves the smartest geographic anchor for a driver:
- * 1. If currently executing a ride (EN_ROUTE_PICKUP / IN_PROGRESS) with a known dropoff:
- *    use the ACTIVE RIDE'S DROPOFF point (back-to-back chained dispatch!).
- * 2. Else if live GPS was updated recently (<= 15 min): use LIVE GPS.
- * 3. Else if offline alerts at base are enabled: use BASE LOCATION.
+ * Resolves ALL simultaneously active geographic radar anchors for a driver (Wave 35 Dual Radar):
+ * 1. Dynamic anchor:
+ *    - If currently executing a ride (EN_ROUTE_PICKUP / IN_PROGRESS) with a known dropoff:
+ *      uses ACTIVE RIDE'S DROPOFF (back-to-back chained dispatch, radius = defaultRadiusKm).
+ *    - Else if live GPS was updated recently (<= 15 min):
+ *      uses LIVE GPS (the driver is the central point, radius = defaultRadiusKm).
+ * 2. Always-on Custom Central Point (independent & simultaneous):
+ *    - Whenever watchCenter.enabled is true with valid coordinates, ALWAYS adds `custom_center`
+ *      with its own `watchCenter.radiusKm` — works simultaneously with live GPS OR even when offline!
+ * 3. Base location fallback:
+ *    - If neither active ride nor live GPS is active and allowBaseFallback is true, adds `base_location`.
  */
-export function resolveDriverDispatchAnchor(input: DriverAnchorInput): DispatchAnchor | null {
+export function resolveDriverDispatchAnchors(
+  input: DriverAnchorInput,
+  defaultRadiusKm = 10,
+): Array<DispatchAnchor & { radiusKm: number }> {
   const nowMs = input.nowMs ?? Date.now();
   const maxLiveGpsAgeMs = input.maxLiveGpsAgeMs ?? 15 * 60_000;
+  const safeDefaultRadius =
+    Number.isFinite(defaultRadiusKm) && defaultRadiusKm > 0 ? defaultRadiusKm : 10;
+
+  const anchors: Array<DispatchAnchor & { radiusKm: number }> = [];
+  let hasDynamicLiveAnchor = false;
 
   if (
     input.activeRide &&
@@ -139,43 +169,76 @@ export function resolveDriverDispatchAnchor(input: DriverAnchorInput): DispatchA
     Number.isFinite(input.activeRide.dropoffLat) &&
     Number.isFinite(input.activeRide.dropoffLng)
   ) {
-    return {
+    anchors.push({
       lat: input.activeRide.dropoffLat!,
       lng: input.activeRide.dropoffLng!,
       source: "active_ride_dropoff",
       label: input.activeRide.dropoffLabel || "ponto final da corrida atual",
       activeBookingId: input.activeRide.bookingId,
-    };
-  }
-
-  if (
+      radiusKm: safeDefaultRadius,
+    });
+    hasDynamicLiveAnchor = true;
+  } else if (
     input.liveGps &&
     Number.isFinite(input.liveGps.lat) &&
     Number.isFinite(input.liveGps.lng) &&
     nowMs - input.liveGps.updatedAtMs <= maxLiveGpsAgeMs
   ) {
-    return {
+    anchors.push({
       lat: input.liveGps.lat,
       lng: input.liveGps.lng,
       source: "live_gps",
       label: "seu GPS atual",
-    };
+      radiusKm: safeDefaultRadius,
+    });
+    hasDynamicLiveAnchor = true;
   }
 
   if (
+    input.watchCenter?.enabled &&
+    typeof input.watchCenter.lat === "number" &&
+    typeof input.watchCenter.lng === "number" &&
+    Number.isFinite(input.watchCenter.lat) &&
+    Number.isFinite(input.watchCenter.lng)
+  ) {
+    const watchRadius =
+      Number.isFinite(input.watchCenter.radiusKm) && input.watchCenter.radiusKm > 0
+        ? input.watchCenter.radiusKm
+        : safeDefaultRadius;
+    anchors.push({
+      lat: input.watchCenter.lat,
+      lng: input.watchCenter.lng,
+      source: "custom_center",
+      label: input.watchCenter.label?.trim() || "ponto central escolhido",
+      radiusKm: watchRadius,
+    });
+  }
+
+  if (
+    !hasDynamicLiveAnchor &&
     input.allowBaseFallback &&
     Number.isFinite(input.baseLocation.lat) &&
     Number.isFinite(input.baseLocation.lng)
   ) {
-    return {
+    anchors.push({
       lat: input.baseLocation.lat,
       lng: input.baseLocation.lng,
       source: "base_location",
       label: input.baseLocation.zoneLabel || "sua região base",
-    };
+      radiusKm: safeDefaultRadius,
+    });
   }
 
-  return null;
+  return anchors;
+}
+
+/**
+ * Resolves the primary geographic anchor for a driver (backward-compatible helper).
+ * Prefers active ride dropoff > live GPS > always-on custom central point > base location.
+ */
+export function resolveDriverDispatchAnchor(input: DriverAnchorInput): DispatchAnchor | null {
+  const anchors = resolveDriverDispatchAnchors(input);
+  return anchors[0] ?? null;
 }
 
 const BRAZIL_STATE_NAMES_BY_UF: Record<string, string> = {
@@ -289,9 +352,81 @@ function evaluateVehiclePreferenceMatch(
   return { allowed: true, bypassRadiusByVehicleMatch };
 }
 
+function selectBestAnchorForRequest(input: {
+  anchors: Array<DispatchAnchor & { radiusKm: number }>;
+  baseLocation: { lat: number; lng: number; zoneLabel?: string };
+  activeRide?: ActiveRideDropoffInfo;
+  alertRadiusKm: number;
+  pickup: { lat: number; lng: number };
+  reqScheduledMs: number;
+  isDirectOnly: boolean;
+  isPersonalTarget: boolean;
+  isTrustedNetwork: boolean;
+  allowAnywhereFallback: boolean;
+}): { anchor: DispatchAnchor & { radiusKm: number }; distanceKm: number; withinRadius: boolean } | null {
+  let effectiveAnchors = input.anchors;
+  if (
+    effectiveAnchors.length === 0 &&
+    (input.isDirectOnly ||
+      input.isPersonalTarget ||
+      input.isTrustedNetwork ||
+      input.allowAnywhereFallback)
+  ) {
+    effectiveAnchors = [
+      {
+        lat: input.baseLocation.lat,
+        lng: input.baseLocation.lng,
+        source: "base_location",
+        label: input.baseLocation.zoneLabel || "sua região base",
+        radiusKm: input.alertRadiusKm,
+      },
+    ];
+  }
+  if (effectiveAnchors.length === 0) return null;
+
+  let bestWithin: { anchor: DispatchAnchor & { radiusKm: number }; distanceKm: number } | null = null;
+  let bestAny: { anchor: DispatchAnchor & { radiusKm: number }; distanceKm: number } | null = null;
+
+  for (const anchor of effectiveAnchors) {
+    // If chaining after an active ride with known end time, skip the active_ride_dropoff anchor
+    // when the request starts >20 min before the active ride ends (without blocking custom_center).
+    if (
+      !input.isDirectOnly &&
+      !input.isPersonalTarget &&
+      anchor.source === "active_ride_dropoff" &&
+      input.activeRide?.estimatedEndAtIso &&
+      Number.isFinite(input.reqScheduledMs)
+    ) {
+      const activeEndMs = Date.parse(input.activeRide.estimatedEndAtIso);
+      if (Number.isFinite(activeEndMs) && activeEndMs > input.reqScheduledMs + 20 * 60_000) {
+        continue;
+      }
+    }
+
+    const distanceKm = Number(haversineDistanceKm(anchor, input.pickup).toFixed(2));
+    if (!bestAny || distanceKm < bestAny.distanceKm) {
+      bestAny = { anchor, distanceKm };
+    }
+    if (distanceKm <= anchor.radiusKm) {
+      if (!bestWithin || distanceKm < bestWithin.distanceKm) {
+        bestWithin = { anchor, distanceKm };
+      }
+    }
+  }
+
+  if (bestWithin) {
+    return { anchor: bestWithin.anchor, distanceKm: bestWithin.distanceKm, withinRadius: true };
+  }
+  if (bestAny) {
+    return { anchor: bestAny.anchor, distanceKm: bestAny.distanceKm, withinRadius: false };
+  }
+  return null;
+}
+
 export function matchDriversForOpenRide(
   request: Pick<OpenRideRequestPublic, "pickup" | "scheduledAtIso"> & {
     serviceRole?: ServiceRole;
+    rolePayload?: Record<string, unknown>;
     visibility?: OpenRideVisibility;
     targetDriverId?: string;
     allowedDriverIds?: string[];
@@ -327,6 +462,17 @@ export function matchDriversForOpenRide(
     if (!matchesServiceRoleFilter(candidateRoles, reqRole)) {
       continue;
     }
+    if (
+      reqRole === "roadside.tow_truck" &&
+      !isDirectOnly &&
+      request.rolePayload &&
+      !checkTowTruckCapabilityMatch(
+        c.capabilities?.["roadside.tow_truck"] as Record<string, unknown> | undefined,
+        request.rolePayload,
+      ).compatible
+    ) {
+      continue;
+    }
     if (isDirectOnly && c.driverId !== request.targetDriverId) {
       continue;
     }
@@ -356,39 +502,27 @@ export function matchDriversForOpenRide(
       continue;
     }
 
-    const anchor =
-      resolveDriverDispatchAnchor({ ...c.anchorInput, nowMs }) ??
-      (isDirectOnly || isPersonalTarget || isTrustedNetwork || c.alertOnModelMatchScope === "anywhere"
-        ? {
-            lat: c.anchorInput.baseLocation.lat,
-            lng: c.anchorInput.baseLocation.lng,
-            source: "base_location" as const,
-            label: c.anchorInput.baseLocation.zoneLabel || "sua região base",
-          }
-        : null);
-    if (!anchor) continue;
+    const anchors = resolveDriverDispatchAnchors({ ...c.anchorInput, nowMs }, c.alertRadiusKm);
+    const picked = selectBestAnchorForRequest({
+      anchors,
+      baseLocation: c.anchorInput.baseLocation,
+      activeRide: c.anchorInput.activeRide,
+      alertRadiusKm: c.alertRadiusKm,
+      pickup: request.pickup,
+      reqScheduledMs,
+      isDirectOnly,
+      isPersonalTarget,
+      isTrustedNetwork,
+      allowAnywhereFallback: c.alertOnModelMatchScope === "anywhere",
+    });
+    if (!picked) continue;
 
-    // If chaining after an active ride with known end time, skip rides starting >20 min before current ride ends
-    if (
-      !isDirectOnly &&
-      !isPersonalTarget &&
-      anchor.source === "active_ride_dropoff" &&
-      c.anchorInput.activeRide?.estimatedEndAtIso &&
-      Number.isFinite(reqScheduledMs)
-    ) {
-      const activeEndMs = Date.parse(c.anchorInput.activeRide.estimatedEndAtIso);
-      if (Number.isFinite(activeEndMs) && activeEndMs > reqScheduledMs + 20 * 60_000) {
-        continue;
-      }
-    }
-
-    const distanceKm = Number(haversineDistanceKm(anchor, request.pickup).toFixed(2));
+    const { anchor, distanceKm, withinRadius } = picked;
     const vehEval = evaluateVehiclePreferenceMatch(request, c, distanceKm);
     if (!isDirectOnly && !isPersonalTarget && !vehEval.allowed) {
       continue;
     }
 
-    const withinRadius = distanceKm <= c.alertRadiusKm;
     const canBypassRadius =
       isDirectOnly ||
       isPersonalTarget ||
@@ -423,8 +557,9 @@ export function matchDriversForOpenRide(
 }
 
 /**
- * Finds ALL currently open rides eligible for a driver (within radius OR matching extended vehicle-model alerts,
- * plus direct/trusted_network invites), anchored at active ride dropoff > live GPS > base location.
+ * Finds ALL currently open rides eligible for a driver (within any active radar radius — live GPS,
+ * active dropoff, always-on custom central point, or base fallback — OR matching extended vehicle-model
+ * alerts, plus direct/trusted_network invites).
  */
 export function findOpenRidesWithinDriverRadius(
   requests: OpenRideRequestPublic[],
@@ -433,6 +568,7 @@ export function findOpenRidesWithinDriverRadius(
     alertRadiusKm: number;
     driverId?: string;
     serviceRoles?: ReadonlyArray<ServiceRole | string>;
+    capabilities?: Record<string, unknown>;
     vehicleClass?: VehicleClass;
     vehicleModel?: string;
     vehicleFeatures?: VehicleFeatureCode[];
@@ -441,13 +577,7 @@ export function findOpenRidesWithinDriverRadius(
   },
   nowMs: number = Date.now(),
 ): OpenRideInDriverRadius[] {
-  const resolvedAnchor = resolveDriverDispatchAnchor({ ...input.anchorInput, nowMs });
-  const baseFallbackAnchor: DispatchAnchor = {
-    lat: input.anchorInput.baseLocation.lat,
-    lng: input.anchorInput.baseLocation.lng,
-    source: "base_location",
-    label: input.anchorInput.baseLocation.zoneLabel || "sua região base",
-  };
+  const anchors = resolveDriverDispatchAnchors({ ...input.anchorInput, nowMs }, input.alertRadiusKm);
 
   const matches: OpenRideInDriverRadius[] = [];
   for (const req of requests) {
@@ -463,6 +593,18 @@ export function findOpenRidesWithinDriverRadius(
     const isDirectOnly =
       req.visibility === "direct_only" &&
       (!input.driverId || req.targetDriverId === input.driverId);
+
+    if (
+      reqRole === "roadside.tow_truck" &&
+      !isDirectOnly &&
+      req.rolePayload &&
+      !checkTowTruckCapabilityMatch(
+        input.capabilities?.["roadside.tow_truck"] as Record<string, unknown> | undefined,
+        req.rolePayload,
+      ).compatible
+    ) {
+      continue;
+    }
 
     // Non-direct requests targeted at another driver must never match
     if (req.visibility === "direct_only" && input.driverId && req.targetDriverId !== input.driverId) {
@@ -486,32 +628,25 @@ export function findOpenRidesWithinDriverRadius(
     }
 
     const isPersonalTarget = Boolean(input.driverId && req.targetDriverId === input.driverId);
-    const anchor =
-      resolvedAnchor ??
-      (isDirectOnly || isPersonalTarget || isTrustedNetwork || input.alertOnModelMatchScope === "anywhere"
-        ? baseFallbackAnchor
-        : null);
-    if (!anchor) continue;
-
     const reqScheduledMs = Date.parse(req.scheduledAtIso);
-    if (
-      !isDirectOnly &&
-      !isPersonalTarget &&
-      anchor.source === "active_ride_dropoff" &&
-      input.anchorInput.activeRide?.estimatedEndAtIso &&
-      Number.isFinite(reqScheduledMs)
-    ) {
-      const activeEndMs = Date.parse(input.anchorInput.activeRide.estimatedEndAtIso);
-      if (Number.isFinite(activeEndMs) && activeEndMs > reqScheduledMs + 20 * 60_000) {
-        continue;
-      }
-    }
+    const picked = selectBestAnchorForRequest({
+      anchors,
+      baseLocation: input.anchorInput.baseLocation,
+      activeRide: input.anchorInput.activeRide,
+      alertRadiusKm: input.alertRadiusKm,
+      pickup: req.pickup,
+      reqScheduledMs,
+      isDirectOnly,
+      isPersonalTarget,
+      isTrustedNetwork,
+      allowAnywhereFallback: input.alertOnModelMatchScope === "anywhere",
+    });
+    if (!picked) continue;
 
-    const distanceKm = Number(haversineDistanceKm(anchor, req.pickup).toFixed(2));
+    const { anchor, distanceKm, withinRadius } = picked;
     const vehEval = evaluateVehiclePreferenceMatch(req, input, distanceKm);
     if (!isDirectOnly && !isPersonalTarget && !vehEval.allowed) continue;
 
-    const withinRadius = distanceKm <= input.alertRadiusKm;
     const canBypass =
       isDirectOnly || isPersonalTarget || isTrustedNetwork || vehEval.bypassRadiusByVehicleMatch;
     if (!withinRadius && !canBypass) continue;
@@ -549,6 +684,9 @@ export function describeAnchorSourcePtBr(anchor: DispatchAnchor, distanceKm: num
   }
   if (anchor.source === "live_gps") {
     return `${kmTxt} km do seu GPS atual`;
+  }
+  if (anchor.source === "custom_center") {
+    return `${kmTxt} km do seu ponto central (${anchor.label})`;
   }
   return `${kmTxt} km da sua região base (${anchor.label})`;
 }

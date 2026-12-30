@@ -144,7 +144,12 @@ export function renderAgentIdentitySection(data) {
       setVal("meTowBedType", towCaps.towBedType);
       setVal("meTowMaxWeightKg", towCaps.maxVehicleWeightKg);
       setVal("meTowGarageHeightCm", towCaps.maxGarageHeightCm);
-      setVal("meTowCalloutBase", Math.round((towCaps.calloutBaseCents || 0) / 100));
+      setVal("meTowCalloutBase", ((towCaps.calloutBaseCents ?? 15000) / 100).toFixed(2));
+      setVal("meTowDeadheadPerKm", ((towCaps.deadheadPerKmCents ?? 450) / 100).toFixed(2));
+      setVal("meTowWheelSkatesAddon", ((towCaps.wheelSkatesAddonCents ?? 8000) / 100).toFixed(2));
+      setVal("meTowWinchAddon", ((towCaps.winchAddonCents ?? 10000) / 100).toFixed(2));
+      setVal("meTowNightAddon", ((towCaps.nightEmergencyAddonCents ?? 5000) / 100).toFixed(2));
+      setVal("meTowGarageAddon", ((towCaps.undergroundGarageAddonCents ?? 7000) / 100).toFixed(2));
       const sk = document.getElementById("meTowHasSkates");
       const wn = document.getElementById("meTowHasWinch");
       if (sk) sk.checked = Boolean(towCaps.hasWheelSkates);
@@ -221,11 +226,21 @@ export async function saveAgentIdentityProfile(triggerBtn) {
     };
 
     if (checked.includes("roadside.tow_truck")) {
+      const readCents = (id, fallbackBrl) => {
+        const raw = document.getElementById(id)?.value;
+        const n = raw !== undefined && raw !== "" ? Number(raw) : fallbackBrl;
+        return Math.max(0, Math.round((Number.isFinite(n) ? n : fallbackBrl) * 100));
+      };
       body.towTruckCapabilities = {
         towBedType: document.getElementById("meTowBedType")?.value || "flatbed_plataforma",
         maxVehicleWeightKg: Number(document.getElementById("meTowMaxWeightKg")?.value || 3500),
         maxGarageHeightCm: Number(document.getElementById("meTowGarageHeightCm")?.value || 240),
-        calloutBaseCents: Math.round(Number(document.getElementById("meTowCalloutBase")?.value || 150) * 100),
+        calloutBaseCents: readCents("meTowCalloutBase", 150),
+        deadheadPerKmCents: readCents("meTowDeadheadPerKm", 4.5),
+        wheelSkatesAddonCents: readCents("meTowWheelSkatesAddon", 80),
+        winchAddonCents: readCents("meTowWinchAddon", 100),
+        nightEmergencyAddonCents: readCents("meTowNightAddon", 50),
+        undergroundGarageAddonCents: readCents("meTowGarageAddon", 70),
         hasWheelSkates: Boolean(document.getElementById("meTowHasSkates")?.checked),
         hasWinch: Boolean(document.getElementById("meTowHasWinch")?.checked),
         operates24h: true,

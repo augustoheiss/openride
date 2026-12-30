@@ -38,6 +38,10 @@ export const state = {
   driverGoogleOAuthEnabled: false,
   lastGoogleLinkedState: false,
   lastGoogleDriveConnected: false,
+  trustedPeers: [],
+  partnerContacts: [],
+  openRequestsById: new Map(),
+  activeHandoffRequestId: null,
 };
 
 export async function runLockedAction(lockKey, triggerBtn, fn) {

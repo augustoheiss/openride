@@ -981,11 +981,35 @@ function renderActiveDriver(drv) {
   activeDriverId = drv.driverId;
   document.getElementById("driverTitle").textContent = drv.displayName;
   const isVerified = drv.compliance?.verificationLevel === "kyc_verified";
-  const kycBadge = isVerified ? " · ✓ CNH EAR & CRLV Verificados" : "";
+  const roles = Array.isArray(drv.serviceRoles) && drv.serviceRoles.length > 0
+    ? drv.serviceRoles
+    : [drv.primaryRole || "mobility.passenger.private"];
+  const isTowPrimary = drv.primaryRole === "roadside.tow_truck";
+  const hasVerifiedEar = Boolean(drv.compliance?.hasEarDeclaration);
+  const kycBadge = isVerified
+    ? hasVerifiedEar
+      ? " · ✓ CNH EAR & CRLV Verificados"
+      : " · ✓ CNH & CRLV-e Verificados"
+    : "";
   const completedCount = Number(drv.completedRidesCount || 0);
-  const ridesTxt = `${completedCount} ${completedCount === 1 ? "viagem concluída" : "viagens concluídas"}`;
+  const ridesTxt = isTowPrimary
+    ? `${completedCount} ${completedCount === 1 ? "atendimento concluído" : "atendimentos concluídos"}`
+    : `${completedCount} ${completedCount === 1 ? "viagem concluída" : "viagens concluídas"}`;
+  const towCaps = drv.capabilities?.["roadside.tow_truck"];
+  const towBedLabels = {
+    flatbed_plataforma: "Plataforma (Prancha)",
+    wheel_lift_asa_delta: "Asa Delta",
+    heavy_lanca: "Lança / Pesado",
+    moto_trailer: "Reboque Moto",
+  };
+  const unitSummary =
+    isTowPrimary && towCaps
+      ? `${towBedLabels[towCaps.towBedType] || "Guincho Plataforma"} · até ${Number(towCaps.maxVehicleWeightKg || 3500)} kg${towCaps.operates24h !== false ? " · 24h" : ""}`
+      : drv.jobTitle && roles[0] !== "mobility.passenger.private"
+        ? drv.jobTitle
+        : `Classe ${drv.vehicleClass}`;
   document.getElementById("driverMeta").textContent =
-    `${drv.serviceArea.city}/${drv.serviceArea.state} · Classe ${drv.vehicleClass} · ${ridesTxt}${kycBadge}`;
+    `${drv.serviceArea.city}/${drv.serviceArea.state} · ${unitSummary} · ${ridesTxt}${kycBadge}`;
 
   const extraEl = document.getElementById("driverPublicExtraMeta");
   if (extraEl) {
@@ -1027,11 +1051,18 @@ function renderActiveDriver(drv) {
 
   const badgesEl = document.getElementById("driverTrustBadges");
   if (badgesEl) {
+    const verifyChip = isVerified
+      ? hasVerifiedEar
+        ? "✓ CNH+EAR & CRLV Verificados"
+        : "✓ CNH & CRLV-e Verificados"
+      : drv.compliance?.hasEarDeclaration
+        ? "✓ EAR Declarado"
+        : "Em validação";
     const items = [
-      isVerified ? "✓ CNH+EAR & CRLV Verificados" : drv.compliance?.hasEarDeclaration ? "✓ EAR Declarado" : "Em validação",
+      verifyChip,
       `✓ ${ridesTxt}`,
       "✓ Taxa Plataforma R$ 0,00",
-      drv.supportsHandoff ? `✓ Rede de Indicação (${drv.trustedPeersCount || 0} colegas)` : "✓ Atendimento Direto",
+      drv.supportsHandoff ? `✓ Rede de Indicação (${drv.trustedPeersCount || 0} parceiros)` : "✓ Atendimento Direto",
     ];
     badgesEl.innerHTML = items.map((t) => `<span class="trust-badge">${escapeHtml(t)}</span>`).join("");
   }
@@ -3386,6 +3417,10 @@ async function requestQuote() {
         .slice(0, 12) || "web";
     currentPassengerId = loggedInPassenger?.passengerId || `guest_${cleanName}_${getPassengerSessionId()}`;
 
+    const svcApi = window.openrideBookServices;
+    const effectiveServiceRole = svcApi ? svcApi.getEffectiveServiceRole() : undefined;
+    const effectiveRolePayload = svcApi ? svcApi.getRolePayload() : undefined;
+
     const res = await fetch("/api/public/quote", {
       method: "POST",
       credentials: "same-origin",
@@ -3407,6 +3442,8 @@ async function requestQuote() {
         },
         scheduledAtIso: document.getElementById("scheduledAt").value.trim(),
         allowHandoff: true,
+        serviceRole: effectiveServiceRole,
+        rolePayload: effectiveRolePayload,
       }),
     });
     const data = await res.json();
@@ -3418,13 +3455,39 @@ async function requestQuote() {
       currentOffer = data.response;
       const o = currentOffer;
       const handoffBadge = o.viaHandoffFromDriverId
-        ? `<div style="margin-bottom:10px;"><span class="pill handoff">Indicação de motorista parceiro: ${escapeHtml(o.handoffChain.join(" → "))}</span></div>`
+        ? `<div style="margin-bottom:10px;"><span class="pill handoff">Indicação de prestador parceiro: ${escapeHtml(o.handoffChain.join(" → "))}</span></div>`
         : "";
+      const bd = o.pricingBreakdown && typeof o.pricingBreakdown === "object" ? o.pricingBreakdown : null;
+      const bdRows = [];
+      const addRow = (label, cents) => {
+        if (typeof cents === "number" && cents > 0) {
+          bdRows.push(`<div style="display:flex;justify-content:space-between;gap:8px;"><span>${escapeHtml(label)}</span><strong>R$ ${formatBrl(cents / 100)}</strong></div>`);
+        }
+      };
+      if (bd) {
+        addRow("Taxa de saída / acionamento", bd.calloutBaseCents);
+        addRow(`Deslocamento até o local (${formatBrl(o.deadheadKm || 0)} km)`, bd.deadheadFeeCents);
+        addRow(`Reboque / trajeto (${formatBrl(o.estimatedDistanceKm)} km)`, bd.loadedDistanceFeeCents);
+        addRow("Adicional de patins (roda travada)", bd.wheelSkatesAddonCents);
+        addRow("Adicional de guincho de cabo / rampa", bd.winchAddonCents);
+        addRow("Adicional de emergência noturna", bd.nightEmergencyAddonCents);
+        addRow("Adicional de garagem / subsolo", bd.undergroundGarageAddonCents);
+        addRow("Tempo de espera / hora parada", bd.extraWaitFeeCents);
+        addRow("Pedágios estimados na rota", bd.tollsFeeCents);
+        addRow("Ajuste ao valor mínimo do prestador", bd.floorAdjustmentCents);
+      }
+      const breakdownHtml =
+        bdRows.length > 0
+          ? `<div style="margin:10px 0;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);font-size:0.82rem;display:grid;gap:4px;">
+              <div style="font-weight:700;color:var(--text);margin-bottom:2px;">🧾 Composição transparente do orçamento:</div>
+              ${bdRows.join("")}
+            </div>`
+          : "";
       document.getElementById("quoteDetails").innerHTML = `
         ${handoffBadge}
         <div class="quote-highlight">
           <div class="quote-metric">
-            <div class="q-label">Motorista</div>
+            <div class="q-label">Prestador</div>
             <div class="q-val" style="font-size:1.02rem;">${escapeHtml(o.providerDisplayName)}</div>
           </div>
           <div class="quote-metric" style="border-color:var(--border-accent);background:var(--green-soft);">
@@ -3436,7 +3499,8 @@ async function requestQuote() {
             <div class="q-val" style="font-size:1.02rem;">${formatBrl(o.estimatedDistanceKm)} km · ${o.estimatedDurationMin} min</div>
           </div>
         </div>
-        <div class="muted" style="font-size:0.82rem;">Taxa da plataforma: <strong>R$ 0,00</strong> · Preço fechado antes do embarque</div>
+        ${breakdownHtml}
+        <div class="muted" style="font-size:0.82rem;">Taxa da plataforma: <strong>R$ 0,00</strong> · Preço fechado antes do início do atendimento</div>
       `;
       const paySel = document.getElementById("quotePaymentMethodSelect");
       if (paySel) {

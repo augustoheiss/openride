@@ -160,13 +160,17 @@ describe("Onda 4 — Travinhas de Produção: Rate-Limit 429, Colegas Handoff no
     });
     expect(addPeer.status).toBe(201);
 
-    // 4. Block Alpha's schedule at 2026-12-28T11:00..12:00Z, then request quote on Alpha -> live A2A handoff to Beta!
+    // 4. Block Alpha's schedule on a future 1h window, then request quote on Alpha -> live A2A handoff to Beta!
+    const blockStartMs = Date.now() + 48 * 3_600_000;
+    const blockStartIso = new Date(blockStartMs).toISOString();
+    const blockEndIso = new Date(blockStartMs + 60 * 60_000).toISOString();
+    const quoteScheduledIso = new Date(blockStartMs + 15 * 60_000).toISOString();
     const blk = await fetch(`${gw.url}/api/me/block`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Cookie: cookieAlpha },
       body: JSON.stringify({
-        startAtIso: "2026-12-28T11:00:00Z",
-        endAtIso: "2026-12-28T12:00:00Z",
+        startAtIso: blockStartIso,
+        endAtIso: blockEndIso,
         reason: "busy_test",
       }),
     });
@@ -180,7 +184,7 @@ describe("Onda 4 — Travinhas de Produção: Rate-Limit 429, Colegas Handoff no
         passengerId: "pax-handoff-ui",
         pickup: { lat: -23.5614, lng: -46.6559, zoneLabel: "Avenida Paulista, São Paulo" },
         dropoff: { lat: -23.6261, lng: -46.6564, zoneLabel: "Aeroporto de Congonhas (CGH)" },
-        scheduledAtIso: "2026-12-28T11:15:00Z",
+        scheduledAtIso: quoteScheduledIso,
         allowHandoff: true,
       }),
     });

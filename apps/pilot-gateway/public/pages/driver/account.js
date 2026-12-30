@@ -4,23 +4,26 @@ import { stopDriverLiveGps } from "./gps-push.js";
 import { loadOpenRequests } from "./rides-chat.js";
 import { renderWalletPrivacyBanner, waitForLocalWallet } from "./wallet.js";
 
+let watchCenterSearchResults = [];
+
 export async function loadPeers() {
   if (state.authMode !== "cookie") return;
   const res = await fetch("/api/me/peers", { credentials: "same-origin" });
   if (!res.ok) return;
   const data = await res.json();
+  state.trustedPeers = Array.isArray(data.trustedPeers) ? data.trustedPeers : [];
 
   const peersEl = document.getElementById("peersList");
   const peersDot = document.getElementById("netDotPeers");
   if (peersDot) {
-    const hasPeers = Boolean(data.trustedPeers && data.trustedPeers.length > 0);
+    const hasPeers = state.trustedPeers.length > 0 || (state.partnerContacts || []).length > 0;
     peersDot.classList.toggle("is-ok", hasPeers);
     peersDot.classList.remove("is-warn");
   }
-  if (!data.trustedPeers || data.trustedPeers.length === 0) {
+  if (state.trustedPeers.length === 0) {
     peersEl.textContent = "Nenhum colega de handoff cadastrado ainda.";
   } else {
-    peersEl.innerHTML = data.trustedPeers
+    peersEl.innerHTML = state.trustedPeers
       .map(
         (p) => `
         <div class="slot">
@@ -35,14 +38,110 @@ export async function loadPeers() {
   sel.innerHTML = "";
   const candidates = data.availablePeers || [];
   if (candidates.length === 0) {
-    sel.add(new Option("-- Nenhum outro motorista disponível nesta rede --", ""));
+    sel.add(new Option("-- Nenhum outro prestador disponível nesta rede --", ""));
   } else {
-    sel.add(new Option("-- Selecione um colega da rede --", ""));
+    sel.add(new Option("-- Selecione um parceiro da rede --", ""));
     for (const c of candidates) {
+      const roleLabel = c.jobTitle || c.vehicleClass || "";
+      const matchPrefix = c.sameCategory ? "★ " : "";
       sel.add(
-        new Option(`${c.displayName} (${c.city}/${c.state} · ${c.vehicleClass})`, c.driverId),
+        new Option(`${matchPrefix}${c.displayName} (${c.city}/${c.state} · ${roleLabel})`, c.driverId),
       );
     }
+  }
+}
+
+export function renderPartnerContacts(contacts) {
+  state.partnerContacts = Array.isArray(contacts) ? contacts : [];
+  const listEl = document.getElementById("partnerContactsList");
+  const peersDot = document.getElementById("netDotPeers");
+  if (peersDot) {
+    const hasAny = (state.trustedPeers || []).length > 0 || state.partnerContacts.length > 0;
+    peersDot.classList.toggle("is-ok", hasAny);
+  }
+  if (!listEl) return;
+  if (state.partnerContacts.length === 0) {
+    listEl.textContent = "Nenhum contato parceiro salvo no seu cofre privado ainda.";
+    return;
+  }
+  listEl.innerHTML = state.partnerContacts
+    .map((c) => {
+      const catBadge = c.category
+        ? ` <span class="pill" style="font-size:0.7rem;">${escapeHtml(c.category)}</span>`
+        : "";
+      const notesTxt = c.notes ? `<div class="muted" style="font-size:0.78rem;">${escapeHtml(c.notes)}</div>` : "";
+      return `
+        <div class="slot">
+          <div>
+            <strong>${escapeHtml(c.displayName)}</strong>${catBadge} · <code>${escapeHtml(c.phoneMasked || c.phoneE164)}</code>
+            ${notesTxt}
+          </div>
+          <button type="button" class="danger small" data-partner-contact-action="delete" data-contact-id="${escapeHtml(c.contactId)}">Remover</button>
+        </div>`;
+    })
+    .join("");
+}
+
+export async function loadPartnerContacts() {
+  if (state.authMode !== "cookie") return;
+  try {
+    const res = await fetch("/api/me/partner-contacts", { credentials: "same-origin" });
+    if (!res.ok) return;
+    const data = await res.json();
+    renderPartnerContacts(data.contacts || []);
+  } catch {
+    // ignore transient error
+  }
+}
+
+export async function addPartnerContact() {
+  const msg = document.getElementById("partnerContactMsg");
+  const nameEl = document.getElementById("partnerContactName");
+  const phoneEl = document.getElementById("partnerContactPhone");
+  const catEl = document.getElementById("partnerContactCategory");
+  const notesEl = document.getElementById("partnerContactNotes");
+  const displayName = (nameEl?.value || "").trim();
+  const phone = (phoneEl?.value || "").trim();
+  const category = (catEl?.value || "").trim();
+  const notes = (notesEl?.value || "").trim();
+  if (displayName.length < 2 || !phone) {
+    if (msg) msg.innerHTML = `<span class="err">Informe o nome do parceiro e um telefone/WhatsApp com DDD.</span>`;
+    return;
+  }
+  if (msg) msg.textContent = "Cifrando e salvando contato parceiro...";
+  try {
+    const res = await fetch("/api/me/partner-contacts", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ displayName, phone, category: category || undefined, notes: notes || undefined }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (msg) msg.innerHTML = `<span class="err">${escapeHtml(data.error || "Não foi possível salvar contato.")}</span>`;
+      return;
+    }
+    if (nameEl) nameEl.value = "";
+    if (phoneEl) phoneEl.value = "";
+    if (catEl) catEl.value = "";
+    if (notesEl) notesEl.value = "";
+    if (msg) msg.innerHTML = `<span class="ok">Contato salvo com criptografia AES-256-GCM na sua conta!</span>`;
+    if (window.openrideToast) window.openrideToast("Contato parceiro salvo!", "success");
+    await loadPartnerContacts();
+  } catch {
+    if (msg) msg.innerHTML = `<span class="err">Erro de rede ao salvar contato parceiro.</span>`;
+  }
+}
+
+export async function deletePartnerContact(contactId) {
+  const msg = document.getElementById("partnerContactMsg");
+  const res = await fetch(`/api/me/partner-contacts/${encodeURIComponent(contactId)}`, {
+    method: "DELETE",
+    credentials: "same-origin",
+  });
+  if (res.ok) {
+    if (msg) msg.innerHTML = `<span class="ok">Contato removido da sua agenda privada.</span>`;
+    await loadPartnerContacts();
   }
 }
 
@@ -800,14 +899,19 @@ export async function saveByokGateway(clearSecrets = false) {
 
 export async function savePolicy() {
   return runLockedAction("savePolicy", null, async () => {
+    const rawMaxDeadhead = Number(document.getElementById("maxDeadheadKm")?.value || 25);
+    const rawExtraWaitBrl = Number(document.getElementById("extraWaitPerMin")?.value ?? 1);
+    const rawFreeGrace = Number(document.getElementById("freeGraceMin")?.value ?? 5);
     const payload = {
       pricePerKmCents: Math.round(Number(document.getElementById("pricePerKm").value) * 100),
       minFareCents: Math.round(Number(document.getElementById("minFare").value) * 100),
       operatingCostPerKmCents: Math.round(Number(document.getElementById("operatingCost").value) * 100),
       minNetPerKmCents: Math.round(Number(document.getElementById("minNetPerKm").value) * 100),
+      maxDeadheadKm: Math.max(1, Math.min(100, Number.isFinite(rawMaxDeadhead) ? rawMaxDeadhead : 25)),
+      extraWaitPerMinCents: Math.max(0, Math.min(5000, Math.round((Number.isFinite(rawExtraWaitBrl) ? rawExtraWaitBrl : 1) * 100))),
       defaultPaymentMode: document.getElementById("paymentModeSelect").value,
       cancellationPolicy: {
-        freeGraceMinutesAfterBooking: 5,
+        freeGraceMinutesAfterBooking: Math.max(0, Math.min(60, Math.round(Number.isFinite(rawFreeGrace) ? rawFreeGrace : 5))),
         freeCancelMinHoursBeforePickup: Number(document.getElementById("freeCancelHours").value || 1),
         latePassengerRefundPercent: Math.round(Number(document.getElementById("lateRefundPercent").value || 80)),
         driverCancelRefundPercent: 100,
@@ -837,6 +941,108 @@ export async function savePolicy() {
   });
 }
 
+function updateWatchCenterResolvedUi(lat, lng, label) {
+  const resEl = document.getElementById("watchCenterResolved");
+  if (!resEl) return;
+  if (Number.isFinite(lat) && Number.isFinite(lng)) {
+    const safeLabel = label || "Ponto central personalizado";
+    resEl.innerHTML = `<span class="ok">🎯 Selecionado: <strong>${escapeHtml(safeLabel)}</strong> (${lat.toFixed(5)}, ${lng.toFixed(5)})</span>`;
+  } else {
+    resEl.textContent = "Nenhum ponto central fixo selecionado ainda.";
+  }
+}
+
+export async function searchWatchCenter() {
+  const qEl = document.getElementById("watchCenterQuery");
+  const sugEl = document.getElementById("watchCenterSuggestions");
+  const q = (qEl?.value || "").trim();
+  if (q.length < 2) {
+    if (sugEl) sugEl.innerHTML = `<div class="muted" style="font-size:0.8rem;">Digite ao menos 2 caracteres para buscar um endereço ou bairro.</div>`;
+    return;
+  }
+  if (sugEl) sugEl.innerHTML = `<div class="muted" style="font-size:0.8rem;">Buscando local...</div>`;
+  try {
+    const res = await fetch(`/api/public/geocode?q=${encodeURIComponent(q)}`);
+    const data = await res.json().catch(() => ({}));
+    const places = Array.isArray(data.places) ? data.places : [];
+    watchCenterSearchResults = places;
+    if (!sugEl) return;
+    if (places.length === 0) {
+      sugEl.innerHTML = `<div class="muted" style="font-size:0.8rem;">Nenhum local encontrado. Tente incluir a cidade (ex.: "Centro, Santo André").</div>`;
+      return;
+    }
+    sugEl.innerHTML = places
+      .map(
+        (p, idx) =>
+          `<button type="button" class="secondary small" style="text-align:left;justify-content:flex-start;margin:0;" data-watch-pick-idx="${idx}">📍 ${escapeHtml(p.label || p.zoneLabel || `${p.lat}, ${p.lng}`)}</button>`,
+      )
+      .join("");
+  } catch {
+    if (sugEl) sugEl.innerHTML = `<span class="err">Erro ao buscar endereço.</span>`;
+  }
+}
+
+export function pickWatchCenterSuggestion(idx) {
+  const p = watchCenterSearchResults[idx];
+  if (!p) return;
+  const lat = Number(p.lat);
+  const lng = Number(p.lng);
+  const label = String(p.zoneLabel || p.label || "Ponto central escolhido").slice(0, 120);
+  const latEl = document.getElementById("watchCenterLat");
+  const lngEl = document.getElementById("watchCenterLng");
+  const lblEl = document.getElementById("watchCenterLabel");
+  const enEl = document.getElementById("watchCenterEnabled");
+  const sugEl = document.getElementById("watchCenterSuggestions");
+  if (latEl) latEl.value = String(lat);
+  if (lngEl) lngEl.value = String(lng);
+  if (lblEl) lblEl.value = label;
+  if (enEl) enEl.checked = true;
+  if (sugEl) sugEl.innerHTML = "";
+  updateWatchCenterResolvedUi(lat, lng, label);
+}
+
+export function useGpsForWatchCenter() {
+  const msg = document.getElementById("waAlertMsg");
+  const applyCoords = (lat, lng) => {
+    const label = "Ponto fixado via GPS";
+    document.getElementById("watchCenterLat").value = String(lat);
+    document.getElementById("watchCenterLng").value = String(lng);
+    document.getElementById("watchCenterLabel").value = label;
+    document.getElementById("watchCenterEnabled").checked = true;
+    updateWatchCenterResolvedUi(lat, lng, label);
+  };
+  if (state.lastDriverCoords && Number.isFinite(state.lastDriverCoords.lat)) {
+    applyCoords(state.lastDriverCoords.lat, state.lastDriverCoords.lng);
+    return;
+  }
+  if (!("geolocation" in navigator)) {
+    if (msg) msg.innerHTML = `<span class="err">Navegador sem suporte a GPS. Use a busca de endereço.</span>`;
+    return;
+  }
+  if (msg) msg.textContent = "Capturando sua posição GPS para o ponto central...";
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      applyCoords(pos.coords.latitude, pos.coords.longitude);
+      if (msg) msg.textContent = "Posição capturada! Clique em 'Salvar Preferências de Alerta' para ativar.";
+    },
+    () => {
+      if (msg) msg.innerHTML = `<span class="err">Permissão de GPS negada. Use a busca de endereço.</span>`;
+    },
+    { enableHighAccuracy: true, timeout: 7000 },
+  );
+}
+
+export function useBaseForWatchCenter() {
+  const base = state.currentPolicy?.baseLocation;
+  const city = state.currentPolicy?.serviceArea?.city || "Minha Região Base";
+  if (!base || !Number.isFinite(base.lat) || !Number.isFinite(base.lng)) return;
+  document.getElementById("watchCenterLat").value = String(base.lat);
+  document.getElementById("watchCenterLng").value = String(base.lng);
+  document.getElementById("watchCenterLabel").value = city;
+  document.getElementById("watchCenterEnabled").checked = true;
+  updateWatchCenterResolvedUi(base.lat, base.lng, city);
+}
+
 export function renderWhatsAppAlertPrefs(prefs, waProvider, emailProvider) {
   const emailInput = document.getElementById("emailAlertAddress");
   const emailEnabledCheck = document.getElementById("emailAlertsEnabled");
@@ -858,6 +1064,23 @@ export function renderWhatsAppAlertPrefs(prefs, waProvider, emailProvider) {
   if (modelScopeSel) modelScopeSel.value = prefs.alertOnModelMatchScope || "off";
   if (enabledCheck) enabledCheck.checked = Boolean(prefs.whatsappAlertsEnabled);
   if (fromBaseCheck) fromBaseCheck.checked = prefs.alertFromBaseWhenOffline !== false;
+
+  const wcEnabledEl = document.getElementById("watchCenterEnabled");
+  const wcLatEl = document.getElementById("watchCenterLat");
+  const wcLngEl = document.getElementById("watchCenterLng");
+  const wcLblEl = document.getElementById("watchCenterLabel");
+  const wcRadEl = document.getElementById("watchCenterRadiusKm");
+  if (wcEnabledEl) wcEnabledEl.checked = Boolean(prefs.watchCenterEnabled);
+  if (wcLatEl) wcLatEl.value = typeof prefs.watchCenterLat === "number" ? String(prefs.watchCenterLat) : "";
+  if (wcLngEl) wcLngEl.value = typeof prefs.watchCenterLng === "number" ? String(prefs.watchCenterLng) : "";
+  if (wcLblEl) wcLblEl.value = prefs.watchCenterLabel || "";
+  if (wcRadEl) wcRadEl.value = String(prefs.watchCenterRadiusKm ?? 15);
+  updateWatchCenterResolvedUi(
+    typeof prefs.watchCenterLat === "number" ? prefs.watchCenterLat : Number.NaN,
+    typeof prefs.watchCenterLng === "number" ? prefs.watchCenterLng : Number.NaN,
+    prefs.watchCenterLabel || "",
+  );
+
   if (emailPill) {
     if (emailProvider === "resend" || emailProvider === "brevo" || emailProvider === "smtp") {
       emailPill.className = "pill";
@@ -885,6 +1108,11 @@ export async function saveWhatsAppAlertPrefs() {
   const msg = document.getElementById("waAlertMsg");
   msg.className = "muted";
   msg.textContent = "Salvando preferências de alerta...";
+  const watchCenterEnabled = Boolean(document.getElementById("watchCenterEnabled")?.checked);
+  const rawWcLat = (document.getElementById("watchCenterLat")?.value || "").trim();
+  const rawWcLng = (document.getElementById("watchCenterLng")?.value || "").trim();
+  const watchCenterLabel = (document.getElementById("watchCenterLabel")?.value || "").trim();
+  const watchCenterRadiusKm = Number(document.getElementById("watchCenterRadiusKm")?.value || 15);
   const res = await fetch("/api/me/alerts", {
     method: "PUT",
     credentials: "same-origin",
@@ -897,12 +1125,20 @@ export async function saveWhatsAppAlertPrefs() {
       alertOnModelMatchScope: document.getElementById("alertModelScopeSelect")?.value || "off",
       whatsappAlertsEnabled: document.getElementById("waAlertsEnabled").checked,
       alertFromBaseWhenOffline: document.getElementById("waAlertFromBase").checked,
+      watchCenterEnabled,
+      watchCenterLat: rawWcLat ? Number(rawWcLat) : null,
+      watchCenterLng: rawWcLng ? Number(rawWcLng) : null,
+      watchCenterLabel: watchCenterLabel || null,
+      watchCenterRadiusKm,
     }),
   });
   const data = await res.json();
   if (res.ok && data.prefs) {
     renderWhatsAppAlertPrefs(data.prefs, data.whatsappProvider, data.emailProvider);
-    msg.innerHTML = `<span class="ok">Preferências salvas! Raio de ${escapeHtml(data.prefs.alertRadiusKm)} km.</span>`;
+    const wcNote = data.prefs.watchCenterEnabled
+      ? ` + Ponto Central Fixo (${escapeHtml(data.prefs.watchCenterLabel || "personalizado")} · ${escapeHtml(data.prefs.watchCenterRadiusKm)} km sempre ativo)`
+      : "";
+    msg.innerHTML = `<span class="ok">Preferências salvas! Raio GPS de ${escapeHtml(data.prefs.alertRadiusKm)} km${wcNote}.</span>`;
     if (window.openrideToast) window.openrideToast("Preferências de alerta salvas!", "success");
     await loadOpenRequests();
   } else {

@@ -244,20 +244,45 @@
           </div>
           <div class="grid-2" style="margin-top:8px;">
             <div>
-              <label for="towCalloutBase">Saída Mínima / Chamado (R$)</label>
-              <input id="towCalloutBase" type="number" min="0" step="10" value="150" />
+              <label for="towCalloutBase">Taxa de saída / acionamento (R$)</label>
+              <input id="towCalloutBase" type="number" min="0" step="5" value="150" />
             </div>
-            <div style="display:flex;flex-direction:column;justify-content:center;gap:6px;padding-top:14px;">
-              <label class="check-row" style="margin:0;">
-                <input id="towHasWheelSkates" type="checkbox" checked />
-                <span>Possuo patins (para roda travada)</span>
-              </label>
-              <label class="check-row" style="margin:0;">
-                <input id="towHasWinch" type="checkbox" checked />
-                <span>Possuo guincho de cabo / arraste</span>
-              </label>
+            <div>
+              <label for="towDeadheadPerKm">Deslocamento vazio até o local (R$/km)</label>
+              <input id="towDeadheadPerKm" type="number" min="0" max="500" step="0.50" value="4.50" />
             </div>
           </div>
+          <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;">
+            <label class="check-row" style="margin:0;">
+              <input id="towHasWheelSkates" type="checkbox" checked />
+              <span>Possuo patins (para roda travada)</span>
+            </label>
+            <label class="check-row" style="margin:0;">
+              <input id="towHasWinch" type="checkbox" checked />
+              <span>Possuo guincho de cabo / arraste</span>
+            </label>
+          </div>
+          <details style="margin-top:8px;">
+            <summary style="cursor:pointer;font-size:0.82rem;font-weight:700;color:var(--accent);">⚙️ Valores dos adicionais de guincho (opcional — já vêm configurados)</summary>
+            <div class="grid-2" style="margin-top:8px;">
+              <div>
+                <label for="towWheelSkatesAddon">Adicional patins (R$)</label>
+                <input id="towWheelSkatesAddon" type="number" min="0" max="1000" step="5" value="80" />
+              </div>
+              <div>
+                <label for="towWinchAddon">Adicional cabo / rampa (R$)</label>
+                <input id="towWinchAddon" type="number" min="0" max="1000" step="5" value="100" />
+              </div>
+              <div>
+                <label for="towNightAddon">Adicional noturno 22h–06h (R$)</label>
+                <input id="towNightAddon" type="number" min="0" max="1000" step="5" value="50" />
+              </div>
+              <div>
+                <label for="towGarageAddon">Adicional garagem / subsolo (R$)</label>
+                <input id="towGarageAddon" type="number" min="0" max="1000" step="5" value="70" />
+              </div>
+            </div>
+          </details>
         </div>
 
         <div class="grid-2">
@@ -305,7 +330,7 @@
             Informe exatamente o que consta no <strong>CRLV-e</strong>. <strong>Privacidade LGPD:</strong> modelo, cor e placa ficam protegidos na sua conta e <strong>nunca</strong> aparecem no seu Agent ID / cartão público — são revelados ao passageiro apenas após confirmar a corrida, para conferência no embarque antes do Pix.
           </p>
           <div class="grid-3">
-            <div>
+            <div id="vehicleClassWrap">
               <label for="vehicleClass">Categoria</label>
               <select id="vehicleClass">
                 <option value="sedan">Sedan</option>
@@ -315,7 +340,7 @@
               </select>
             </div>
             <div>
-              <label for="vehicleModel">Modelo do carro *</label>
+              <label id="vehicleModelLabel" for="vehicleModel">Modelo do carro *</label>
               <input id="vehicleModel" list="cadastroVehicleDatalist" required minlength="2" maxlength="60" placeholder="Ex.: Toyota Corolla" />
               <datalist id="cadastroVehicleDatalist"></datalist>
             </div>
@@ -326,7 +351,7 @@
           </div>
           <div class="grid-2" style="margin-top:8px;">
             <div>
-              <label for="vehicleColor">Cor do carro *</label>
+              <label id="vehicleColorLabel" for="vehicleColor">Cor do carro *</label>
               <input id="vehicleColor" required minlength="2" maxlength="30" placeholder="Ex.: Prata" />
             </div>
             <div>
@@ -361,7 +386,7 @@
           <summary style="cursor:pointer;font-weight:700;font-size:0.92rem;color:var(--text);">
             ⚙️ Personalizar tarifas e Pix agora (opcional — já vem configurado)
           </summary>
-          <p class="muted" style="margin:8px 0 12px;font-size:0.82rem;">
+          <p id="optionalSetupHint" class="muted" style="margin:8px 0 12px;font-size:0.82rem;">
             Você pode pular esta parte agora e editar tudo depois no seu painel. Já deixamos valores padrão (R$ 3,50/km · mínima R$ 30,00).
           </p>
 

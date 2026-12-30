@@ -293,6 +293,11 @@ export interface GatewayRouteContext {
     options?: { ignoreCooldown?: boolean },
   ) => Promise<void>;
   dispatchOpenRideAlerts: (request: OpenRideRequestPublic) => Promise<void>;
+  dispatchManualHandoffAlert: (input: {
+    request: OpenRideRequestPublic;
+    fromDriverDisplayName: string;
+    targetDriverId: string;
+  }) => Promise<void>;
   enrichOpenRequestWithDispatchSummary: (
     request: OpenRideRequestPublic,
     options?: { persistEligibleCount?: boolean; nowMs?: number },

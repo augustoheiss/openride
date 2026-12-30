@@ -123,7 +123,7 @@ describe("Onda 5 — Gate CNH + EAR, Cofre AES-256-GCM, Expurgo LGPD, Convite Fe
         passengerId: "pax-test",
         pickup: { lat: -23.5614, lng: -46.6559, zoneLabel: "Avenida Paulista, São Paulo" },
         dropoff: { lat: -23.6261, lng: -46.6564, zoneLabel: "Aeroporto de Congonhas (CGH)" },
-        scheduledAtIso: "2026-12-28T14:00:00Z",
+        scheduledAtIso: new Date(Date.now() + 48 * 3_600_000).toISOString(),
       }),
     });
     expect(quoteBlocked.status).toBe(403);
@@ -321,7 +321,7 @@ describe("Onda 5 — Gate CNH + EAR, Cofre AES-256-GCM, Expurgo LGPD, Convite Fe
         passengerId: "pax-verified-ok",
         pickup: { lat: -23.5614, lng: -46.6559, zoneLabel: "Avenida Paulista, São Paulo" },
         dropoff: { lat: -23.6261, lng: -46.6564, zoneLabel: "Aeroporto de Congonhas (CGH)" },
-        scheduledAtIso: "2026-12-28T14:00:00Z",
+        scheduledAtIso: new Date(Date.now() + 48 * 3_600_000).toISOString(),
       }),
     });
     expect(quoteOk.status).toBe(200);
@@ -344,7 +344,7 @@ describe("Onda 5 — Gate CNH + EAR, Cofre AES-256-GCM, Expurgo LGPD, Convite Fe
         passengerId: "pax-after-expiry",
         pickup: { lat: -23.5614, lng: -46.6559, zoneLabel: "Avenida Paulista, São Paulo" },
         dropoff: { lat: -23.6261, lng: -46.6564, zoneLabel: "Aeroporto de Congonhas (CGH)" },
-        scheduledAtIso: "2026-12-29T14:00:00Z",
+        scheduledAtIso: new Date(Date.now() + 72 * 3_600_000).toISOString(),
       }),
     });
     expect(quoteAfterExpiry.status).toBe(403);

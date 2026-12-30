@@ -1,11 +1,17 @@
 import express from "express";
-import { buildRideNavigationLinks, resolveDriverDispatchAnchor } from "../dispatch-matcher.js";
+import {
+  buildRideNavigationLinks,
+  resolveDriverDispatchAnchors,
+} from "../dispatch-matcher.js";
 import { formatMissingVehicleFieldsPtBr } from "../driver-auth.js";
 import {
   calculateProfitability,
   centsToBrl,
+  checkTowTruckCapabilityMatch,
+  evaluateTowTruckPolicy,
   formatCancellationPolicySummary,
   isRoleEnabled,
+  matchesServiceRoleFilter,
   type RideBookingReceipt,
 } from "@openride/protocol";
 import crypto from "node:crypto";
@@ -37,6 +43,7 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
     broadcastOpenRequestEvent,
     buildDriverAvatarUrl,
     carpoolStore,
+    dispatchManualHandoffAlert,
     dispatchOpenRideAlerts,
     driverAlertClients,
     drivers,
@@ -82,56 +89,147 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
       }
       if (!srv) {
         return res.status(403).json({
-          error: "Seu cadastro precisa estar verificado (CNH + EAR aprovada) para acessar o Mural de Pedidos Abertos.",
+          error: "Seu cadastro precisa estar verificado para acessar o Mural de Pedidos Abertos.",
         });
       }
       const nowMs = nowFn().getTime();
       const nowIso = new Date(nowMs).toISOString();
       const alertPrefs = auth.getDriverAlertPrefs(session.driverId);
-      const resolvedAnchor =
-        resolveDriverDispatchAnchor({
+      const watchCenterInput =
+        alertPrefs.watchCenterEnabled &&
+        typeof alertPrefs.watchCenterLat === "number" &&
+        typeof alertPrefs.watchCenterLng === "number" &&
+        Number.isFinite(alertPrefs.watchCenterLat) &&
+        Number.isFinite(alertPrefs.watchCenterLng)
+          ? {
+              enabled: true,
+              lat: alertPrefs.watchCenterLat,
+              lng: alertPrefs.watchCenterLng,
+              label: alertPrefs.watchCenterLabel || "ponto central escolhido",
+              radiusKm: alertPrefs.watchCenterRadiusKm ?? alertPrefs.alertRadiusKm,
+            }
+          : undefined;
+      const baseFallbackAnchor = {
+        lat: srv.policy.baseLocation.lat,
+        lng: srv.policy.baseLocation.lng,
+        source: "base_location" as const,
+        label: srv.policy.serviceArea.city,
+        radiusKm: alertPrefs.alertRadiusKm,
+      };
+      const resolvedAnchors = resolveDriverDispatchAnchors(
+        {
           baseLocation: {
             lat: srv.policy.baseLocation.lat,
             lng: srv.policy.baseLocation.lng,
             zoneLabel: srv.policy.serviceArea.city,
           },
           liveGps: getLiveDriverCoords(session.driverId),
+          watchCenter: watchCenterInput,
           activeRide: findActiveRideForDriver(srv),
           allowBaseFallback: true,
           nowMs,
-        }) ?? {
-          lat: srv.policy.baseLocation.lat,
-          lng: srv.policy.baseLocation.lng,
-          source: "base_location" as const,
-          label: srv.policy.serviceArea.city,
-        };
+        },
+        alertPrefs.alertRadiusKm,
+      );
+      const activeAnchors = resolvedAnchors.length > 0 ? resolvedAnchors : [baseFallbackAnchor];
+      const primaryAnchor = activeAnchors[0]!;
 
       const driverRoles =
         srv.policy.serviceRoles && srv.policy.serviceRoles.length > 0
           ? srv.policy.serviceRoles
           : [srv.policy.primaryRole ?? "mobility.passenger.private"];
-      const maxBoardKm = Math.min(150, Math.max(alertPrefs.alertRadiusKm * 2, 60));
       const openRequests = openRideBoard
         .listOpenRequestsForDriver(session.driverId, nowIso, driverRoles)
-        .map((r) => {
-          const deadheadKm = Number(haversineKm(resolvedAnchor, r.pickup).toFixed(2));
-          return { r, deadheadKm };
+        .filter((r) => {
+          if (r.serviceRole !== "roadside.tow_truck" || r.visibility === "direct_only" || !r.rolePayload) {
+            return true;
+          }
+          return checkTowTruckCapabilityMatch(
+            srv.policy.capabilities?.["roadside.tow_truck"] as Record<string, unknown> | undefined,
+            r.rolePayload,
+          ).compatible;
         })
-        // RT-P1-8: Enforce server-side metro geographic filter on open_board rides (direct_only addressed to this driver always passes)
-        .filter(({ r, deadheadKm }) => r.visibility === "direct_only" || deadheadKm <= maxBoardKm)
-        .map(({ r, deadheadKm }) => {
-        const prof = calculateProfitability(
-          {
-            tripKm: Math.max(0.5, r.estimatedDistanceKm),
-            tripMinutes: Math.max(1, r.estimatedDurationMin),
-            deadheadKm,
-          },
-          srv.policy,
-        );
-        const driverMinFloorCents = Math.max(
-          srv.policy.minFareCents,
-          prof.operatingCostCents + Math.ceil(prof.totalKm * srv.policy.minNetPerKmCents),
-        );
+        .map((r) => {
+          let bestWithin: { anchor: (typeof activeAnchors)[number]; distKm: number } | null = null;
+          let bestAny: { anchor: (typeof activeAnchors)[number]; distKm: number } | null = null;
+          for (const a of activeAnchors) {
+            const distKm = Number(haversineKm(a, r.pickup).toFixed(2));
+            if (!bestAny || distKm < bestAny.distKm) {
+              bestAny = { anchor: a, distKm };
+            }
+            if (distKm <= a.radiusKm) {
+              if (!bestWithin || distKm < bestWithin.distKm) {
+                bestWithin = { anchor: a, distKm };
+              }
+            }
+          }
+          const chosen = bestWithin ?? bestAny ?? { anchor: primaryAnchor, distKm: 0 };
+          const maxBoardKm = Math.min(150, Math.max(chosen.anchor.radiusKm * 2, 60));
+          return {
+            r,
+            deadheadKm: chosen.distKm,
+            matchedAnchor: chosen.anchor,
+            withinAlertRadius: Boolean(bestWithin),
+            withinBoardRange: chosen.distKm <= maxBoardKm,
+          };
+        })
+        // RT-P1-8: Enforce server-side metro geographic filter on open_board rides (direct/trusted/personal target or custom_center radius passes)
+        .filter(
+          ({ r, withinAlertRadius, withinBoardRange }) =>
+            r.visibility === "direct_only" ||
+            r.visibility === "trusted_network" ||
+            r.targetDriverId === session.driverId ||
+            withinAlertRadius ||
+            withinBoardRange,
+        )
+        .map(({ r, deadheadKm, matchedAnchor, withinAlertRadius }) => {
+        let driverMinFloorCents: number;
+        if (r.serviceRole === "roadside.tow_truck") {
+          const rp = r.rolePayload ?? {};
+          const towEval = evaluateTowTruckPolicy(
+            {
+              targetVehicleType:
+                typeof rp.targetVehicleType === "string"
+                  ? (rp.targetVehicleType as "moto" | "carro_passeio" | "suv_4x4" | "utilitario" | "pesado")
+                  : "carro_passeio",
+              targetVehicleWeightKg:
+                typeof rp.targetVehicleWeightKg === "number" ? rp.targetVehicleWeightKg : undefined,
+              wheelsLocked: rp.wheelsLocked === true || rp.requiresWheelSkates === true,
+              needsWinch: rp.needsWinch === true || rp.requiresWinch === true,
+              inUndergroundGarage: rp.inUndergroundGarage === true || typeof rp.garageHeightCm === "number",
+              garageHeightCm: typeof rp.garageHeightCm === "number" ? rp.garageHeightCm : undefined,
+              isNightEmergency: rp.isNightEmergency === true,
+              extraWaitMinutes:
+                typeof rp.extraWaitMinutes === "number" && Number.isFinite(rp.extraWaitMinutes)
+                  ? Math.max(0, Math.min(1440, Math.round(rp.extraWaitMinutes)))
+                  : 0,
+              estimatedTollsCents:
+                typeof rp.estimatedTollsCents === "number" && Number.isFinite(rp.estimatedTollsCents)
+                  ? Math.max(0, Math.min(500_000, Math.round(rp.estimatedTollsCents)))
+                  : 0,
+              pickupZone: r.pickup.zoneLabel,
+              dropoffZone: r.dropoff.zoneLabel,
+              tripKm: Math.max(0.5, r.estimatedDistanceKm),
+              deadheadKm,
+              referralCreditCents: 0,
+            },
+            srv.policy,
+          );
+          driverMinFloorCents = towEval.breakdown.fareCents;
+        } else {
+          const prof = calculateProfitability(
+            {
+              tripKm: Math.max(0.5, r.estimatedDistanceKm),
+              tripMinutes: Math.max(1, r.estimatedDurationMin),
+              deadheadKm,
+            },
+            srv.policy,
+          );
+          driverMinFloorCents = Math.max(
+            srv.policy.minFareCents,
+            prof.operatingCostCents + Math.ceil(prof.totalKm * srv.policy.minNetPerKmCents),
+          );
+        }
         const belowFloor = r.maxPriceCents < driverMinFloorCents;
         const floorWarning = belowFloor
           ? `Abaixo do seu piso estimado (R$ ${(driverMinFloorCents / 100).toFixed(2).replace(".", ",")}) considerando ${deadheadKm.toFixed(1)} km até o embarque — você pode aceitar mesmo assim.`
@@ -189,9 +287,10 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
             anonymousRecommendations: paxProfile.anonymousRecommendations,
           },
           deadheadKm,
-          anchorSource: resolvedAnchor.source,
-          anchorLabel: resolvedAnchor.label,
-          withinAlertRadius: deadheadKm <= alertPrefs.alertRadiusKm,
+          anchorSource: matchedAnchor.source,
+          anchorLabel: matchedAnchor.label,
+          anchorRadiusKm: matchedAnchor.radiusKm,
+          withinAlertRadius,
           driverMinFloorCents,
           belowFloor,
           floorWarning,
@@ -200,8 +299,10 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
       });
       return res.json({
         openRequests,
-        anchor: resolvedAnchor,
+        anchor: primaryAnchor,
+        activeAnchors,
         alertRadiusKm: alertPrefs.alertRadiusKm,
+        watchCenter: watchCenterInput ?? null,
       });
     });
 
@@ -219,9 +320,10 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
       openRequestRateLimiter.recordFailure(acceptRateKey);
       const srv = drivers.get(session.driverId);
       const acceptVehReadiness = getDriverVehicleReadiness(session.driverId, srv?.policy);
+      const acceptVehInfo = auth.getVehicleInfo(session.driverId);
       const acceptVerification = auth.getVerificationRecord(session.driverId);
       const acceptKycReady = !requireKyc || acceptVerification?.status === "APPROVED";
-      if (!acceptVehReadiness.complete && acceptKycReady) {
+      if ((!acceptVehReadiness.complete || (acceptVehReadiness.required && !acceptVehInfo.plate)) && acceptKycReady) {
         return res.status(403).json({
           code: "DRIVER_VEHICLE_INCOMPLETE",
           missingVehicleFields: acceptVehReadiness.missingFields,
@@ -230,7 +332,7 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
       }
       if (!srv) {
         return res.status(403).json({
-          error: "Seu cadastro precisa estar verificado (CNH + EAR aprovada) para aceitar pedidos abertos.",
+          error: "Seu cadastro precisa estar verificado para aceitar pedidos abertos.",
         });
       }
       const requestId = String(req.params.requestId ?? "").trim();
@@ -272,6 +374,19 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
       }
 
       const r = claim.request;
+      if (r.serviceRole === "roadside.tow_truck" && r.rolePayload) {
+        const capMatch = checkTowTruckCapabilityMatch(
+          srv.policy.capabilities?.["roadside.tow_truck"] as Record<string, unknown> | undefined,
+          r.rolePayload,
+        );
+        if (!capMatch.compatible) {
+          openRideBoard.revertClaim(r.requestId, srv.driverId, nowIso);
+          return res.status(409).json({
+            code: "CAPABILITY_MISMATCH",
+            error: capMatch.violations[0]?.reason ?? "Equipamento do guincho incompatível com este chamado.",
+          });
+        }
+      }
       const bookingId = `bk_${srv.driverId}_${crypto.randomBytes(16).toString("hex")}`;
       const quoteId = `q_open_${r.requestId}`;
       const idempotencyKey = `idem_open_${r.requestId}_${srv.driverId}`;
@@ -348,13 +463,18 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
       let finalized: OpenRideRequestPublic | null = null;
       let shareTrackingUrlForDriver: string | undefined;
 
+      const openBoardPaymentMethod =
+        srv.policy.defaultPaymentMode === "tap_to_pay_on_pickup"
+          ? "tap_to_pay_on_pickup"
+          : "pix_on_pickup";
+
       try {
         settlement = await paymentAdapter.prepareSettlement({
           bookingId,
           providerDriverId: srv.driverId,
           grossFareCents: acceptedFareCents,
           referralCreditCents: 0,
-          method: "pix_on_pickup",
+          method: openBoardPaymentMethod,
         });
 
         pixQrSvgDataUri = settlement.pixPayload
@@ -449,7 +569,7 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
         ].join("\n");
         const cancellationPolicySummary = formatCancellationPolicySummary(
           srv.policy.cancellationPolicy,
-          "pix_on_pickup",
+          openBoardPaymentMethod,
         );
 
         confirmedBooking = {
@@ -534,7 +654,254 @@ export function createOpenRequestsRouter(ctx: GatewayRouteContext): express.Rout
         passengerName: r.passengerName,
         passengerContact: claim.passengerContact,
         navigationLinks,
+        driverVehicle: confirmedBooking.driverVehicle,
         booking: receipt,
+      });
+    });
+
+  router.post("/api/me/open-requests/:requestId/handoff", requireOwnDriverSession, async (req, res) => {
+      await enforceAllApprovedCnhValidity();
+      const session = getDriverSession(req);
+      const handoffRateKey = `handoff:${session.driverId}`;
+      const handoffRate = openRequestRateLimiter.check(handoffRateKey);
+      if (!handoffRate.allowed) {
+        res.setHeader("Retry-After", String(handoffRate.retryAfterSeconds));
+        return res.status(429).json({
+          error: `Muitos repasses manuais em sequência. Aguarde ${handoffRate.retryAfterSeconds}s.`,
+        });
+      }
+      openRequestRateLimiter.recordFailure(handoffRateKey);
+
+      const srv = drivers.get(session.driverId);
+      if (!srv) {
+        return res.status(403).json({
+          error: "Seu cadastro precisa estar verificado e ativo para repassar pedidos.",
+        });
+      }
+
+      const requestId = String(req.params.requestId ?? "").trim();
+      const rawTargetDriverId =
+        typeof req.body?.targetDriverId === "string" ? req.body.targetDriverId.trim() : "";
+      const rawContactId =
+        typeof req.body?.contactId === "string" ? req.body.contactId.trim() : "";
+      if ((rawTargetDriverId && rawContactId) || (!rawTargetDriverId && !rawContactId)) {
+        return res.status(400).json({
+          error: "Informe exatamente um destino de repasse: targetDriverId (parceiro OpenRide) ou contactId (contato privado).",
+        });
+      }
+
+      const nowIso = nowFn().toISOString();
+      const snapshot = openRideBoard.getOpenRequestSnapshotForDriver(
+        requestId,
+        session.driverId,
+        nowIso,
+      );
+      if (!snapshot) {
+        return res.status(404).json({
+          code: "NOT_FOUND",
+          error: "Pedido aberto não encontrado, já fechado ou indisponível para o seu perfil.",
+        });
+      }
+
+      if (rawTargetDriverId) {
+        const resolvedTargetId =
+          auth.resolveDriverIdBySlugOrId(rawTargetDriverId) ?? rawTargetDriverId;
+        if (resolvedTargetId === session.driverId) {
+          return res.status(400).json({
+            code: "SAME_DRIVER",
+            error: "Não é possível repassar um pedido para a sua própria conta.",
+          });
+        }
+        const targetSrv = drivers.get(resolvedTargetId);
+        if (!targetSrv) {
+          return res.status(404).json({
+            code: "TARGET_DRIVER_UNAVAILABLE",
+            error: "O parceiro escolhido não está ativo/verificado na rede OpenRide neste momento.",
+          });
+        }
+        if (auth.isSameIdentityAsDriver(resolvedTargetId, snapshot.passengerId)) {
+          return res.status(403).json({
+            code: "SELF_BOOKING_FORBIDDEN",
+            error: "Não é permitido repassar um pedido para a conta do próprio passageiro.",
+          });
+        }
+
+        // Mandatory plate/vehicle readiness gate on the target partner as well
+        const targetVehReadiness = getDriverVehicleReadiness(resolvedTargetId, targetSrv.policy);
+        const targetVehInfo = auth.getVehicleInfo(resolvedTargetId);
+        if (
+          !targetVehReadiness.complete ||
+          (targetVehReadiness.required && !targetVehInfo.plate)
+        ) {
+          return res.status(409).json({
+            code: "TARGET_VEHICLE_INCOMPLETE",
+            missingVehicleFields: targetVehReadiness.missingFields,
+            error: `Não é possível repassar para ${targetSrv.policy.displayName}: este parceiro ainda precisa concluir o cadastro obrigatório do veículo (${formatMissingVehicleFieldsPtBr(targetVehReadiness.missingFields)}).`,
+          });
+        }
+
+        const reqRole = snapshot.serviceRole ?? "mobility.passenger.private";
+        const targetRoles =
+          targetSrv.policy.serviceRoles && targetSrv.policy.serviceRoles.length > 0
+            ? targetSrv.policy.serviceRoles
+            : [targetSrv.policy.primaryRole ?? "mobility.passenger.private"];
+        if (!matchesServiceRoleFilter(targetRoles, reqRole)) {
+          return res.status(409).json({
+            code: "ROLE_MISMATCH",
+            error: `${targetSrv.policy.displayName} não atua na categoria '${reqRole}'.`,
+          });
+        }
+        if (reqRole === "roadside.tow_truck" && snapshot.rolePayload) {
+          const capMatch = checkTowTruckCapabilityMatch(
+            targetSrv.policy.capabilities?.["roadside.tow_truck"] as Record<string, unknown> | undefined,
+            snapshot.rolePayload,
+          );
+          if (!capMatch.compatible) {
+            return res.status(409).json({
+              code: "CAPABILITY_MISMATCH",
+              error:
+                capMatch.violations[0]?.reason ??
+                `O equipamento de ${targetSrv.policy.displayName} não é compatível com este chamado de guincho.`,
+            });
+          }
+        }
+
+        const handoffRes = openRideBoard.handoffOpenRequestToDriver({
+          requestId,
+          fromDriverId: session.driverId,
+          targetDriverId: resolvedTargetId,
+          targetDriverDisplayName: targetSrv.policy.displayName,
+          nowIso,
+        });
+        if (!handoffRes.ok) {
+          const status =
+            handoffRes.code === "NOT_FOUND"
+              ? 404
+              : handoffRes.code === "FORBIDDEN_DIRECT_TARGET"
+                ? 403
+                : handoffRes.code === "SAME_DRIVER"
+                  ? 400
+                  : 409;
+          return res.status(status).json({ code: handoffRes.code, error: handoffRes.reason });
+        }
+
+        const enriched = enrichOpenRequestWithDispatchSummary(handoffRes.request);
+        const priceRangeTxt = `R$ ${centsToBrl(enriched.minPriceCents).toFixed(2)}–R$ ${centsToBrl(enriched.maxPriceCents).toFixed(2)}`;
+        const targets = driverAlertClients.get(resolvedTargetId);
+        if (targets && targets.size > 0) {
+          const msg = `data: ${JSON.stringify({
+            timestampIso: nowIso,
+            agentId: resolvedTargetId,
+            phase: "open_request",
+            summary: `🤝 Repasse de ${srv.policy.displayName}: ${enriched.pickup.zoneLabel} → ${enriched.dropoff.zoneLabel} (${priceRangeTxt}).`,
+            data: {
+              requestId: enriched.requestId,
+              status: "OPEN",
+              visibility: enriched.visibility,
+              handoffFromDriverId: session.driverId,
+              handoffFromDisplayName: srv.policy.displayName,
+            },
+          })}\n\n`;
+          for (const clientRes of [...targets]) {
+            safeWriteSse(clientRes, msg, () => targets.delete(clientRes));
+          }
+        }
+
+        broadcastOpenRequestEvent(requestId, {
+          type: "dispatch_update",
+          request: enriched,
+        });
+
+        void dispatchManualHandoffAlert({
+          request: enriched,
+          fromDriverDisplayName: srv.policy.displayName,
+          targetDriverId: resolvedTargetId,
+        });
+
+        return res.json({
+          ok: true,
+          mode: "openride_network",
+          targetDriverId: resolvedTargetId,
+          targetDisplayName: targetSrv.policy.displayName,
+          request: enriched,
+        });
+      }
+
+      // Branch B: private partner contact stored encrypted in auth.sqlite (LGPD-safe WhatsApp handoff, zero customer phone leak)
+      const contact = auth.getPartnerContact(session.driverId, rawContactId);
+      if (!contact) {
+        return res.status(404).json({
+          code: "CONTACT_NOT_FOUND",
+          error: "Contato parceiro não encontrado na sua agenda privada.",
+        });
+      }
+
+      const pubBase = getPublicBaseUrl(req).replace(/\/+$/, "");
+      const claimUrl = `${pubBase}/meu-painel?request=${encodeURIComponent(snapshot.requestId)}`;
+      const priceRange = `R$ ${(snapshot.minPriceCents / 100).toFixed(2).replace(".", ",")} a R$ ${(snapshot.maxPriceCents / 100).toFixed(2).replace(".", ",")}`;
+      const whenBr = new Date(snapshot.scheduledAtIso).toLocaleString("pt-BR", {
+        timeZone: "America/Sao_Paulo",
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+      const roleLabels: Record<string, string> = {
+        "roadside.tow_truck": "Guincho 24h / Reboque",
+        "mobility.passenger.private": "Corrida Particular",
+        "mobility.passenger.pet": "Pet Friendly",
+        "mobility.passenger.accessible": "Acessível (PCD)",
+        "mobility.passenger.van": "Van / Grupo",
+        "logistics.delivery": "Entrega Rápida",
+        "logistics.freight": "Frete / Mudança",
+      };
+      const roleLabel =
+        roleLabels[snapshot.serviceRole ?? "mobility.passenger.private"] ??
+        snapshot.serviceRole ??
+        "Serviço OpenRide";
+
+      const towSpecLines: string[] = [];
+      if (snapshot.serviceRole === "roadside.tow_truck" && snapshot.rolePayload) {
+        const rp = snapshot.rolePayload;
+        const specs: string[] = [];
+        if (typeof rp.targetVehicleType === "string") specs.push(`Veículo: ${rp.targetVehicleType}`);
+        if (rp.wheelsLocked || rp.requiresWheelSkates) specs.push("Rodas travadas/Patins");
+        if (rp.needsWinch || rp.requiresWinch) specs.push("Guincho/Cabo");
+        if (rp.inUndergroundGarage || typeof rp.garageHeightCm === "number") specs.push("Subsolo/Garagem");
+        if (rp.isNightEmergency) specs.push("Emergência noturna");
+        if (specs.length > 0) {
+          towSpecLines.push(`🚚 Detalhes técnicos: ${specs.join(" · ")}`);
+        }
+      }
+
+      const shareText = [
+        `🤝 Repasse de chamado OpenRide (Taxa R$ 0,00) — indicado por ${srv.policy.displayName}`,
+        `🏷️ Categoria: ${roleLabel}`,
+        `🟢 Origem aproximada: ${snapshot.pickup.zoneLabel}`,
+        `🏁 Destino aproximado: ${snapshot.dropoff.zoneLabel}`,
+        `🛣️ Trajeto: ~${snapshot.estimatedDistanceKm.toFixed(1).replace(".", ",")} km (${snapshot.estimatedDurationMin} min)`,
+        `💰 Faixa proposta pelo cliente: ${priceRange} (100% seu)`,
+        ...towSpecLines,
+        `🕒 Horário: ${whenBr} (Brasília)`,
+        "",
+        `👉 Ver e aceitar no OpenRide (com placa cadastrada): ${claimUrl}`,
+      ].join("\n");
+
+      const waDigits = contact.phoneE164.replace(/\D/g, "");
+      const whatsappUrl = `https://wa.me/${waDigits}?text=${encodeURIComponent(shareText)}`;
+
+      return res.json({
+        ok: true,
+        mode: "private_contact",
+        contact: {
+          contactId: contact.contactId,
+          displayName: contact.displayName,
+          phoneMasked: contact.phoneMasked,
+          category: contact.category,
+          linkedDriverId: contact.linkedDriverId,
+        },
+        shareText,
+        whatsappUrl,
       });
     });
 

@@ -1,9 +1,9 @@
 import { deriveBoardingCode, escapeHtml, formatCents, formatLocalPtBr, formatPayStatus, initDefaultBlockInputs, isUserEditingInside, normalizeSlugPreview, normalizeWaDigits, state } from "./state.js";
 import { applyCpkToPolicyGuard, createFinanceApiKey, deleteFinanceEntry, downloadWalletCsv, importWalletCsv, issueFinanceA2aToken, loadWalletConfigAndKeys, loadWalletSummary, onFinanceTypeChange, renderWalletPrivacyBanner, revokeFinanceApiKey, saveVehicleAndGoals, setWalletPeriod, submitFinanceEntry, submitManualShift, toggleFinanceCloudOptIn } from "./wallet.js";
-import { acceptLatestTerms, addTrustedPeer, beginTotp2faSetup, cancelTwoFaLogin, changeDriverPassword, confirmTotp2faSetup, deleteDriverAvatar, deleteMyDriverAccount, disableDriver2fa, disconnectDriverGoogleDrive, enableEmail2fa, exportMyLgpdData, initAccountListeners, loadDashboard, loadDriverVehicleCatalogOnce, loadPeers, logout, purgeServerFinanceOnly, removeTrustedPeer, renderAvatarAndPrivacy, renderDriverGoogleDriveStatus, renderGoogleLinkStatus, renderTwoFactorSection, renderWhatsAppAlertPrefs, revokeAllTrustedDevices, saveByokGateway, savePixKey, savePolicy, saveProfilePrivacy, saveVehicleInfo, saveWhatsAppAlertPrefs, sendEmailAlertTest, sendWhatsAppAlertTest, startDriverGoogleLink, unlinkDriverGoogle, uploadDriverAvatar } from "./account.js";
+import { acceptLatestTerms, addPartnerContact, addTrustedPeer, beginTotp2faSetup, cancelTwoFaLogin, changeDriverPassword, confirmTotp2faSetup, deleteDriverAvatar, deleteMyDriverAccount, deletePartnerContact, disableDriver2fa, disconnectDriverGoogleDrive, enableEmail2fa, exportMyLgpdData, initAccountListeners, loadDashboard, loadDriverVehicleCatalogOnce, loadPartnerContacts, loadPeers, logout, pickWatchCenterSuggestion, purgeServerFinanceOnly, removeTrustedPeer, renderAvatarAndPrivacy, renderDriverGoogleDriveStatus, renderGoogleLinkStatus, renderPartnerContacts, renderTwoFactorSection, renderWhatsAppAlertPrefs, revokeAllTrustedDevices, saveByokGateway, savePixKey, savePolicy, saveProfilePrivacy, saveVehicleInfo, saveWhatsAppAlertPrefs, searchWatchCenter, sendEmailAlertTest, sendWhatsAppAlertTest, startDriverGoogleLink, unlinkDriverGoogle, uploadDriverAvatar, useBaseForWatchCenter, useGpsForWatchCenter } from "./account.js";
 import { connectLiveAlerts, disableDriverWebPush, enableBrowserNotifications, enableDriverWebPush, initDriverGpsMap, initGpsPushListeners, openLiveCentralWindow, renderDriverPushButtonState, restorePersistedOnlineState, sendBasePositionOnline, sendDriverBookingNudge, toggleDriverLiveGps } from "./gps-push.js";
 import { renderKycCard, uploadKycDocument } from "./kyc.js";
-import { acceptOpenRequest, advanceOnRoute, blockWindow, cancelDriverBooking, closeDriverChat, closeDriverSafetyModal, completeBooking, confirmPaymentReceived, declineDirectRequest, initRidesChatListeners, loadOpenRequests, openDriverChat, openDriverSafetyModal, retryRefund, sendRealGps, submitDriverPassengerRecommendation, triggerDriverSos, unblockWindow, updateRideStatus } from "./rides-chat.js";
+import { acceptOpenRequest, advanceOnRoute, blockWindow, cancelDriverBooking, closeDriverChat, closeDriverSafetyModal, closeManualHandoffModal, completeBooking, confirmPaymentReceived, copyLastPrivateHandoffText, declineDirectRequest, executeManualHandoffToContact, executeManualHandoffToDriver, initRidesChatListeners, loadOpenRequests, openDriverChat, openDriverSafetyModal, openManualHandoffModal, retryRefund, sendRealGps, submitDriverPassengerRecommendation, triggerDriverSos, unblockWindow, updateRideStatus } from "./rides-chat.js";
 import { copyAgentCardUrl, copyAgentDid, initAgentIdentityListeners, publishCarpoolRoute, renderAgentIdentitySection, saveAgentIdentityProfile } from "./agent-identity.js";
 
 const COCKPIT_SHELL_BY_TAB = {
@@ -104,9 +104,13 @@ function updateSettingsStatusDots(data) {
 
   // Alertas & Rede
   const prefs = data?.alertPrefs || {};
-  const hasAlertsOn = Boolean(prefs.emailAlertsEnabled || prefs.whatsappAlertsEnabled);
+  const hasAlertsOn = Boolean(
+    prefs.emailAlertsEnabled || prefs.whatsappAlertsEnabled || prefs.watchCenterEnabled,
+  );
   setStatusDot("netDotChannels", hasAlertsOn ? "ok" : "warn");
-  const peersCount = Array.isArray(data?.trustedPeers) ? data.trustedPeers.length : 0;
+  const peersCount =
+    (Array.isArray(data?.trustedPeers) ? data.trustedPeers.length : 0) +
+    (Array.isArray(data?.partnerContacts) ? data.partnerContacts.length : 0);
   setStatusDot("netDotPeers", peersCount > 0 ? "ok" : "idle");
   setStatusDot("netDotLive", "ok");
 
@@ -360,6 +364,9 @@ export function showLoggedIn(data) {
     if (data.alertPrefs && !isUserEditingInside("whatsappAlertsCard")) {
       renderWhatsAppAlertPrefs(data.alertPrefs, data.whatsappProvider, data.emailProvider);
     }
+    if (Array.isArray(data.partnerContacts)) {
+      renderPartnerContacts(data.partnerContacts);
+    }
     if (data.agentActive) {
       document.getElementById("peersCard").classList.remove("hidden");
       document.getElementById("openRequestsCard").classList.remove("hidden");
@@ -376,6 +383,7 @@ export function showLoggedIn(data) {
         data.agentActive,
         data.missingRequiredKinds || [],
         data.vehicleReadiness || null,
+        data.roleCompliance || null,
       );
     } else {
       document.getElementById("kycCard").classList.add("hidden");
@@ -481,6 +489,7 @@ export function showLoggedIn(data) {
     }
     if (data.agentActive) {
       loadPeers();
+      loadPartnerContacts();
       loadOpenRequests();
     }
     initDefaultBlockInputs();
@@ -511,9 +520,14 @@ export function showLoggedIn(data) {
 
   document.getElementById("driverDisplayName").textContent = data.policy.displayName;
   const doneCount = Number(data.completedRidesCount || 0);
-  const doneTxt = `${doneCount} ${doneCount === 1 ? "viagem concluída" : "viagens concluídas"}`;
+  const isTowPrimary = data.primaryRole === "roadside.tow_truck";
+  const doneTxt = isTowPrimary
+    ? `${doneCount} ${doneCount === 1 ? "atendimento concluído" : "atendimentos concluídos"}`
+    : `${doneCount} ${doneCount === 1 ? "viagem concluída" : "viagens concluídas"}`;
   const vehicleClassLabels = { sedan: "Sedan", suv: "SUV", executive: "Executivo", van: "Van" };
-  const classTxt = vehicleClassLabels[data.policy.vehicleClass] || data.policy.vehicleClass;
+  const classTxt = isTowPrimary
+    ? data.jobTitle || "Guincho Plataforma & Resgate"
+    : vehicleClassLabels[data.policy.vehicleClass] || data.policy.vehicleClass;
   document.getElementById("driverSubInfo").textContent =
     `${data.policy.serviceArea.city}/${data.policy.serviceArea.state} · ${classTxt} · ${doneTxt}${data.email ? " · " + data.email : ""}`;
 
@@ -556,15 +570,17 @@ export function showLoggedIn(data) {
   if (lockedNote) lockedNote.classList.toggle("hidden", isPublicReady);
   if (lockedReason && !isPublicReady) {
     const kycApproved = !data.requireKyc || data.verification?.status === "APPROVED";
+    const cnhReqLabel = data.roleCompliance?.earRequired === false ? "CNH válida" : "CNH + EAR";
+    const vehNoun = isTowPrimary ? "caminhão / guincho" : "veículo";
     if (kycApproved && !isVehReady) {
       lockedReason.innerHTML =
-        `Sua documentação já está <strong>aprovada</strong>! Para liberar seu link para cotações e agendamentos de corrida, falta apenas cadastrar o <strong>modelo, a cor e a placa do carro</strong> (conforme o CRLV-e) em <em>Configurações → Veículo</em>.`;
+        `Sua documentação já está <strong>aprovada</strong>! Para liberar seu link para cotações e chamados, falta apenas cadastrar o <strong>modelo, a cor e a placa do ${vehNoun}</strong> (conforme o CRLV-e) em <em>Configurações → Veículo</em>.`;
     } else if (!kycApproved && !isVehReady) {
       lockedReason.innerHTML =
-        `Ele libera automaticamente assim que sua <strong>CNH + EAR</strong> e seu <strong>CRLV-e</strong> forem aprovados <strong>e</strong> você cadastrar o <strong>modelo, a cor e a placa do carro</strong>. Enquanto isso, sua aba <strong>🪙 Carteira</strong> já está liberada!`;
+        `Ele libera automaticamente assim que sua <strong>${cnhReqLabel}</strong> e seu <strong>CRLV-e</strong> forem aprovados <strong>e</strong> você cadastrar o <strong>modelo, a cor e a placa do ${vehNoun}</strong>. Enquanto isso, sua aba <strong>🪙 Carteira</strong> já está liberada!`;
     } else {
       lockedReason.innerHTML =
-        `Ele libera para seus clientes automaticamente assim que sua <strong>CNH + EAR</strong> e seu <strong>CRLV-e</strong> forem aprovados. Enquanto isso, sua aba <strong>🪙 Carteira (Lucro Real R$/h)</strong> já está 100% liberada para uso!`;
+        `Ele libera para seus clientes automaticamente assim que sua <strong>${cnhReqLabel}</strong> e seu <strong>CRLV-e</strong> forem aprovados. Enquanto isso, sua aba <strong>🪙 Carteira (Lucro Real R$/h)</strong> já está 100% liberada para uso!`;
     }
   }
   if (lockedVehBtn) {
@@ -586,6 +602,19 @@ export function showLoggedIn(data) {
     document.getElementById("minFare").value = (state.currentPolicy.minFareCents / 100).toFixed(2);
     document.getElementById("operatingCost").value = (state.currentPolicy.operatingCostPerKmCents / 100).toFixed(2);
     document.getElementById("minNetPerKm").value = (state.currentPolicy.minNetPerKmCents / 100).toFixed(2);
+    const maxDeadEl = document.getElementById("maxDeadheadKm");
+    if (maxDeadEl) maxDeadEl.value = String(state.currentPolicy.maxDeadheadKm ?? 25);
+    const extraWaitEl = document.getElementById("extraWaitPerMin");
+    if (extraWaitEl) {
+      const waitBrl = (state.currentPolicy.extraWaitPerMinCents ?? 100) / 100;
+      extraWaitEl.value = waitBrl.toFixed(2);
+      const hintEl = document.getElementById("extraWaitHourlyHint");
+      if (hintEl) hintEl.textContent = `Equivale a R$ ${(waitBrl * 60).toFixed(2).replace(".", ",")}/hora parada`;
+    }
+    const freeGraceEl = document.getElementById("freeGraceMin");
+    if (freeGraceEl) {
+      freeGraceEl.value = String(state.currentPolicy.cancellationPolicy?.freeGraceMinutesAfterBooking ?? 5);
+    }
     document.getElementById("paymentModeSelect").value =
       state.currentPolicy.defaultPaymentMode || "pix_on_pickup";
     document.getElementById("freeCancelHours").value = String(
@@ -937,9 +966,23 @@ const DRIVER_CLICK_ACTIONS = {
   createFinanceApiKey: () => createFinanceApiKey(),
   issueFinanceA2aToken: () => issueFinanceA2aToken(),
   saveWhatsAppAlertPrefs: () => saveWhatsAppAlertPrefs(),
+  searchWatchCenter: () => searchWatchCenter(),
+  useGpsForWatchCenter: () => useGpsForWatchCenter(),
+  useBaseForWatchCenter: () => useBaseForWatchCenter(),
   sendEmailAlertTest: () => sendEmailAlertTest(),
   sendWhatsAppAlertTest: () => sendWhatsAppAlertTest(),
   addTrustedPeer: () => addTrustedPeer(),
+  addPartnerContact: () => addPartnerContact(),
+  closeManualHandoffModal: () => closeManualHandoffModal(),
+  copyLastPrivateHandoffText: () => copyLastPrivateHandoffText(),
+  goToPartnerContacts: () => {
+    closeManualHandoffModal();
+    switchCockpitTab("rede");
+    selectSettingsGroup("parceiros", "rede");
+    setTimeout(() => {
+      document.getElementById("partnerContactName")?.focus();
+    }, 80);
+  },
   enableBrowserNotifications: () => enableBrowserNotifications(),
   savePolicy: () => savePolicy(),
   savePixKey: () => savePixKey(),
@@ -973,6 +1016,13 @@ const DRIVER_CLICK_ACTIONS = {
 };
 
 document.getElementById("publicSlugInput")?.addEventListener("input", () => updatePublicSlugPreview());
+document.getElementById("extraWaitPerMin")?.addEventListener("input", (ev) => {
+  const hint = document.getElementById("extraWaitHourlyHint");
+  if (!hint) return;
+  const v = Number(ev.target?.value || 0);
+  const hourly = Number.isFinite(v) && v >= 0 ? v * 60 : 0;
+  hint.textContent = `Equivale a R$ ${hourly.toFixed(2).replace(".", ",")}/hora parada`;
+});
 document.getElementById("walletAnchorDate")?.addEventListener("change", () => loadWalletSummary());
 document.getElementById("finEntryType")?.addEventListener("change", () => onFinanceTypeChange());
 document.getElementById("showAvatarPubliclyCheck")?.addEventListener("change", () => saveProfilePrivacy());
@@ -993,7 +1043,7 @@ document.addEventListener("click", (ev) => {
   const el =
     ev.target instanceof Element
       ? ev.target.closest(
-          "button[data-slot-action], button[data-settlement-action], button[data-entry-action], button[data-apikey-action], button[data-peer-action], button[data-openreq-action]",
+          "button[data-slot-action], button[data-settlement-action], button[data-entry-action], button[data-apikey-action], button[data-peer-action], button[data-partner-contact-action], button[data-watch-pick-idx], button[data-handoff-action], button[data-openreq-action]",
         )
       : null;
   if (!el) return;
@@ -1039,10 +1089,32 @@ document.addEventListener("click", (ev) => {
     if (pid) removeTrustedPeer(pid);
     return;
   }
+  if (el.getAttribute("data-partner-contact-action") === "delete") {
+    const cid = el.getAttribute("data-contact-id");
+    if (cid) deletePartnerContact(cid);
+    return;
+  }
+  const watchIdx = el.getAttribute("data-watch-pick-idx");
+  if (watchIdx !== null) {
+    pickWatchCenterSuggestion(Number(watchIdx));
+    return;
+  }
+  const handoffAction = el.getAttribute("data-handoff-action");
+  if (handoffAction) {
+    const targetDriverId = el.getAttribute("data-driver-id");
+    const contactId = el.getAttribute("data-contact-id");
+    if (handoffAction === "network" && targetDriverId) {
+      executeManualHandoffToDriver(targetDriverId, el);
+    } else if (handoffAction === "contact" && contactId) {
+      executeManualHandoffToContact(contactId, el);
+    }
+    return;
+  }
   const reqAction = el.getAttribute("data-openreq-action");
   if (reqAction) {
     const rid = el.getAttribute("data-req-id");
     if (reqAction === "accept" && rid) acceptOpenRequest(rid, el);
+    else if (reqAction === "handoff" && rid) openManualHandoffModal(rid);
     else if (reqAction === "decline" && rid) declineDirectRequest(rid, el);
   }
 });

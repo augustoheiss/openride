@@ -416,7 +416,7 @@
           <div class="or-settings-content" id="operacaoContentColumn">
         <section class="card card--elevated hidden or-settings-pane is-group-visible" id="kycCard" data-settings-group="verificacao">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-            <h2 style="margin:0;">🛡️ Verificação Obrigatória de Motorista (CNH + EAR e CRLV-e)</h2>
+            <h2 id="kycCardTitle" style="margin:0;">🛡️ Verificação Obrigatória de Motorista (CNH + EAR e CRLV-e)</h2>
             <span class="pill" id="kycStatusPill">Verificando...</span>
           </div>
           <div id="kycStatusDetails" class="muted" style="margin-top:8px;"></div>
@@ -431,7 +431,7 @@
               <div class="or-cdt-step">
                 <span class="or-cdt-step-num">2</span>
                 <strong>Exporte os 2 PDFs oficiais</strong>
-                <span class="muted">Toque em <em>Exportar</em> na sua <strong>CNH Digital (com EAR)</strong> e no <strong>CRLV Digital</strong> do veículo.</span>
+                <span id="kycCdtStep2Hint" class="muted">Toque em <em>Exportar</em> na sua <strong>CNH Digital (com EAR)</strong> e no <strong>CRLV Digital</strong> do veículo.</span>
               </div>
               <div class="or-cdt-step">
                 <span class="or-cdt-step-num">3</span>
@@ -445,12 +445,12 @@
             <div style="display:grid;gap:10px;">
               <div style="padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-subtle);">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-                  <strong>1. CNH Digital (CDT) com EAR <span style="color:var(--amber);">(Obrigatório)</span></strong>
+                  <strong id="kycSlot1Label">1. CNH Digital (CDT) com EAR <span style="color:var(--amber);">(Obrigatório)</span></strong>
                   <span class="pill demo" id="kycSlotBadge_cnh_ear">Pendente</span>
                 </div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                   <input id="kycFile_cnh_ear" type="file" accept=".pdf,image/jpeg,image/png" style="flex:1;min-width:200px;margin:0;" />
-                  <button type="button" class="green small" style="margin:0;width:auto;" data-action="uploadKycDocument" data-arg="cnh_ear">Enviar CNH + EAR</button>
+                  <button type="button" id="kycSlot1Btn" class="green small" style="margin:0;width:auto;" data-action="uploadKycDocument" data-arg="cnh_ear">Enviar CNH + EAR</button>
                 </div>
               </div>
 
@@ -1012,7 +1012,7 @@
 
           <div class="grid-2">
             <div>
-              <label for="waAlertRadiusKm">Raio máximo para alertas de viagens avulsas (km)</label>
+              <label for="waAlertRadiusKm">Raio do GPS Ao Vivo (quando Online — você é o ponto central, km)</label>
               <input id="waAlertRadiusKm" type="number" min="1" max="80" step="1" value="10" />
             </div>
             <div>
@@ -1028,6 +1028,37 @@
             <input id="waAlertFromBase" type="checkbox" checked />
             <span>Sem GPS aberto, usar minha região base cadastrada</span>
           </label>
+
+          <div style="padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-subtle);margin-top:12px;margin-bottom:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+              <strong style="font-size:0.9rem;">🎯 Ponto Central Fixo (Sempre Ativo — Radar Duplo)</strong>
+              <span class="pill" style="font-size:0.72rem;">Simultâneo ao GPS Ao Vivo</span>
+            </div>
+            <p class="muted" style="margin:0 0 8px;font-size:0.8rem;">
+              Escolha qualquer localização fixa (ex.: seu ponto, garagem, oficina ou bairro). Com esta opção ativa, você <strong>sempre recebe</strong> chamados dentro do raio deste ponto em qualquer momento — e quando ativar o GPS ao vivo, recebe <strong>nos dois lugares ao mesmo tempo</strong> (onde você está + seu ponto central).
+            </p>
+            <label class="check-row" style="margin-bottom:8px;">
+              <input id="watchCenterEnabled" type="checkbox" />
+              <span><strong>Sempre monitorar este ponto central em qualquer momento</strong></span>
+            </label>
+            <label for="watchCenterQuery">Buscar endereço ou região do ponto central</label>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <input id="watchCenterQuery" placeholder="Ex.: Centro, Santo André - SP ou Aeroporto de Guarulhos" style="flex:1;min-width:200px;margin:0;" />
+              <button type="button" class="secondary small" style="margin:0;width:auto;" data-action="searchWatchCenter">🔎 Buscar</button>
+              <button type="button" class="secondary small" style="margin:0;width:auto;" data-action="useGpsForWatchCenter">📍 Meu GPS</button>
+              <button type="button" class="secondary small" style="margin:0;width:auto;" data-action="useBaseForWatchCenter">🏠 Minha Base</button>
+            </div>
+            <div id="watchCenterSuggestions" style="margin-top:6px;display:grid;gap:4px;"></div>
+            <div id="watchCenterResolved" class="muted" style="margin-top:6px;font-size:0.8rem;">Nenhum ponto central fixo selecionado ainda.</div>
+            <input id="watchCenterLat" type="hidden" />
+            <input id="watchCenterLng" type="hidden" />
+            <input id="watchCenterLabel" type="hidden" />
+            <div style="max-width:260px;margin-top:8px;">
+              <label for="watchCenterRadiusKm">Raio do Ponto Central Fixo (km)</label>
+              <input id="watchCenterRadiusKm" type="number" min="1" max="80" step="1" value="15" />
+            </div>
+          </div>
+
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
             <button type="button" class="green small" data-action="saveWhatsAppAlertPrefs">Salvar Preferências de Alerta</button>
             <button type="button" class="secondary small" data-action="sendEmailAlertTest">Enviar Teste no Meu E-mail</button>
@@ -1039,7 +1070,7 @@
         <section class="card hidden or-settings-pane is-group-visible" id="peersCard" data-settings-group="parceiros">
           <h2>🤝 Motoristas Parceiros de Confiança</h2>
           <p class="muted" style="margin-top:0;">
-            Quando sua agenda estiver ocupada, o sistema pode repassar automaticamente o pedido do seu cliente para os motoristas parceiros abaixo.
+            Quando sua agenda estiver ocupada, o sistema pode repassar automaticamente o pedido do seu cliente para os motoristas parceiros abaixo — e você também pode clicar em <strong>🤝 Repassar</strong> manualmente em qualquer chamado do Mural.
           </p>
           <div id="peersList" class="muted" style="margin-bottom:10px;">Nenhum colega cadastrado ainda.</div>
 
@@ -1059,6 +1090,33 @@
           <input id="peerUrlInput" placeholder="https://motorista-parceiro.example.com" />
           <button type="button" class="green" data-action="addTrustedPeer">Adicionar Parceiro de Confiança</button>
           <div id="peerMsg" class="muted" style="margin-top:8px;"></div>
+
+          <hr style="border:none;border-top:1px dashed var(--border);margin:18px 0;" />
+          <h3 style="margin:0 0 6px;">📇 Meus Contatos Parceiros Privados (Banco Sensível Cifrado)</h3>
+          <p class="muted" style="margin:0 0 10px;font-size:0.82rem;">
+            Cadastre colegas, guincheiros ou motoristas parceiros direto no seu cofre privado (cifrado com AES-256-GCM · LGPD). Eles aparecem no filtro manual ao clicar em <strong>🤝 Repassar</strong> em qualquer chamado.
+          </p>
+          <div id="partnerContactsList" class="muted" style="margin-bottom:10px;">Nenhum contato parceiro salvo ainda.</div>
+          <div class="grid-2">
+            <div>
+              <label for="partnerContactName">Nome do parceiro *</label>
+              <input id="partnerContactName" maxlength="80" placeholder="Ex.: Carlos Guincho ABC" />
+            </div>
+            <div>
+              <label for="partnerContactPhone">WhatsApp / Telefone com DDD *</label>
+              <input id="partnerContactPhone" maxlength="30" placeholder="Ex.: (11) 99999-8888" />
+            </div>
+            <div>
+              <label for="partnerContactCategory">Categoria / Especialidade (opcional)</label>
+              <input id="partnerContactCategory" maxlength="64" placeholder="Ex.: Guincho 24h, Particular, Van" />
+            </div>
+            <div>
+              <label for="partnerContactNotes">Observação (opcional)</label>
+              <input id="partnerContactNotes" maxlength="200" placeholder="Ex.: Prancha 3t · Santo André e SBC" />
+            </div>
+          </div>
+          <button type="button" class="green small" style="margin-top:6px;" data-action="addPartnerContact">Salvar Contato Parceiro (Cifrado)</button>
+          <div id="partnerContactMsg" class="muted" style="margin-top:6px;"></div>
         </section>
 
         <section class="card hidden or-settings-pane is-group-visible" id="alertsCard" data-settings-group="eventos">
@@ -1205,13 +1263,35 @@
             </div>
             <div class="grid-2" style="margin-top:8px;">
               <div>
-                <label for="meTowCalloutBase">Saída Mínima (R$)</label>
-                <input id="meTowCalloutBase" type="number" min="0" step="10" value="150" />
+                <label for="meTowCalloutBase">Taxa de saída / acionamento (R$)</label>
+                <input id="meTowCalloutBase" type="number" min="0" step="5" value="150" />
               </div>
-              <div style="display:flex;flex-direction:column;justify-content:center;gap:6px;padding-top:14px;">
-                <label class="check-row" style="margin:0;"><input id="meTowHasSkates" type="checkbox" checked /><span>Patins (roda travada)</span></label>
-                <label class="check-row" style="margin:0;"><input id="meTowHasWinch" type="checkbox" checked /><span>Guincho de cabo</span></label>
+              <div>
+                <label for="meTowDeadheadPerKm">Deslocamento vazio até o local (R$/km)</label>
+                <input id="meTowDeadheadPerKm" type="number" min="0" max="500" step="0.50" value="4.50" />
               </div>
+            </div>
+            <div class="grid-2" style="margin-top:8px;">
+              <div>
+                <label for="meTowWheelSkatesAddon">Adicional de patins / roda travada (R$)</label>
+                <input id="meTowWheelSkatesAddon" type="number" min="0" max="1000" step="5" value="80" />
+              </div>
+              <div>
+                <label for="meTowWinchAddon">Adicional de guincho de cabo / rampa (R$)</label>
+                <input id="meTowWinchAddon" type="number" min="0" max="1000" step="5" value="100" />
+              </div>
+              <div>
+                <label for="meTowNightAddon">Adicional noturno 22h–06h (R$)</label>
+                <input id="meTowNightAddon" type="number" min="0" max="1000" step="5" value="50" />
+              </div>
+              <div>
+                <label for="meTowGarageAddon">Adicional de garagem / subsolo (R$)</label>
+                <input id="meTowGarageAddon" type="number" min="0" max="1000" step="5" value="70" />
+              </div>
+            </div>
+            <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;">
+              <label class="check-row" style="margin:0;"><input id="meTowHasSkates" type="checkbox" checked /><span>Possuo patins (roda travada)</span></label>
+              <label class="check-row" style="margin:0;"><input id="meTowHasWinch" type="checkbox" checked /><span>Possuo guincho de cabo</span></label>
             </div>
           </div>
 
@@ -1239,6 +1319,15 @@
               <input id="minNetPerKm" type="number" step="0.01" />
             </div>
             <div>
+              <label for="maxDeadheadKm">Raio máx. deslocamento vazio (km · PolicyGuard)</label>
+              <input id="maxDeadheadKm" type="number" step="1" min="1" max="100" value="25" />
+            </div>
+            <div>
+              <label for="extraWaitPerMin">Espera / hora parada (R$/min)</label>
+              <input id="extraWaitPerMin" type="number" step="0.10" min="0" max="50" value="1.00" />
+              <div id="extraWaitHourlyHint" class="muted" style="font-size:0.76rem;margin-top:4px;">Equivale a R$ 60,00/hora parada</div>
+            </div>
+            <div>
               <label for="paymentModeSelect">Modo de pagamento padrão</label>
               <select id="paymentModeSelect">
                 <option value="pix_on_pickup">Pagar no Embarque via Pix Direto (R$ 0,00 taxa · acerto/estorno manual direto)</option>
@@ -1250,11 +1339,15 @@
               </div>
             </div>
             <div>
-              <label for="freeCancelHours">Cancelamento grátis até (horas antes do embarque)</label>
+              <label for="freeGraceMin">Janela grátis após reservar (min · antes de sair)</label>
+              <input id="freeGraceMin" type="number" step="1" min="0" max="60" value="5" />
+            </div>
+            <div>
+              <label for="freeCancelHours">Cancelamento grátis até (horas antes do horário)</label>
               <input id="freeCancelHours" type="number" step="0.5" min="0" max="72" value="1" />
             </div>
             <div>
-              <label for="lateRefundPercent">Reembolso em cancelamento tardio pelo passageiro (%)</label>
+              <label for="lateRefundPercent">Reembolso em cancelamento tardio / já a caminho (%)</label>
               <input id="lateRefundPercent" type="number" step="1" min="0" max="100" value="80" />
             </div>
           </div>
@@ -1641,6 +1734,27 @@
           <a href="tel:190" class="or-emergency-btn">190 — Polícia</a>
           <a href="tel:192" class="or-emergency-btn">192 — SAMU</a>
         </div>
+      </div>
+    </dialog>
+
+    <!-- Repasse Manual de Chamado (Filtro de Parceiros & Contatos Privados) -->
+    <dialog id="manualHandoffDialog" class="or-dialog" aria-labelledby="manualHandoffTitle">
+      <div class="or-dialog-head">
+        <div>
+          <span class="pill" style="margin-bottom:4px;">🤝 Repasse Manual (Taxa R$ 0,00)</span>
+          <h2 id="manualHandoffTitle" style="margin:0;font-size:1.05rem;">Escolher Parceiro para Repassar</h2>
+        </div>
+        <button type="button" class="or-dialog-close" data-action="closeManualHandoffModal" aria-label="Fechar Repasse">✕</button>
+      </div>
+      <div id="manualHandoffSummary" class="notice-box" style="margin-bottom:10px;font-size:0.84rem;"></div>
+      <label for="manualHandoffSearchInput">Filtrar seus parceiros e contatos cadastrados</label>
+      <input id="manualHandoffSearchInput" type="search" autocomplete="off" placeholder="Digite nome, categoria, observação ou final do telefone..." style="margin-bottom:10px;" />
+      <div id="manualHandoffContactsList" style="display:grid;gap:8px;max-height:280px;overflow:auto;"></div>
+      <div id="manualHandoffResultBox" class="hidden" style="margin-top:10px;padding:10px;border:1px solid var(--green);border-radius:10px;background:var(--bg-subtle);"></div>
+      <div id="manualHandoffMsg" class="muted" style="margin-top:8px;font-size:0.84rem;"></div>
+      <div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="secondary small" style="margin:0;width:auto;" data-action="goToPartnerContacts">+ Gerenciar Meus Contatos Parceiros</button>
+        <button type="button" class="secondary small" style="margin:0;width:auto;" data-action="closeManualHandoffModal">Fechar</button>
       </div>
     </dialog>
 

@@ -808,6 +808,7 @@ export class DriverAgentExecutor implements AgentExecutor {
     let netPerKmCents: number;
     let effectiveDurationMin = route.tripMinutes;
     let policyAuditNote: string;
+    let pricingBreakdown: RideQuoteOffer["pricingBreakdown"];
 
     // SEC-P1-7: Enforce driver workingHours uniformly across ALL service-role cartridges
     if (
@@ -838,6 +839,14 @@ export class DriverAgentExecutor implements AgentExecutor {
           garageHeightCm:
             typeof rp.garageHeightCm === "number" ? rp.garageHeightCm : undefined,
           isNightEmergency: rp.isNightEmergency === true,
+          extraWaitMinutes:
+            typeof rp.extraWaitMinutes === "number" && Number.isFinite(rp.extraWaitMinutes)
+              ? Math.max(0, Math.min(1440, Math.round(rp.extraWaitMinutes)))
+              : 0,
+          estimatedTollsCents:
+            typeof rp.estimatedTollsCents === "number" && Number.isFinite(rp.estimatedTollsCents)
+              ? Math.max(0, Math.min(500_000, Math.round(rp.estimatedTollsCents)))
+              : 0,
           pickupZone: request.pickup.zoneLabel,
           dropoffZone: request.dropoff.zoneLabel,
           tripKm: route.tripKm,
@@ -859,6 +868,18 @@ export class DriverAgentExecutor implements AgentExecutor {
       fareCents = towEval.breakdown.fareCents;
       fareBrl = towEval.breakdown.fareBrl;
       netPerKmCents = towEval.breakdown.netPerKmCents;
+      pricingBreakdown = {
+        calloutBaseCents: towEval.breakdown.calloutBaseCents,
+        deadheadFeeCents: towEval.breakdown.deadheadFeeCents,
+        loadedDistanceFeeCents: towEval.breakdown.loadedDistanceFeeCents,
+        wheelSkatesAddonCents: towEval.breakdown.wheelSkatesAddonCents,
+        winchAddonCents: towEval.breakdown.winchAddonCents,
+        nightEmergencyAddonCents: towEval.breakdown.nightEmergencyAddonCents,
+        undergroundGarageAddonCents: towEval.breakdown.undergroundGarageAddonCents,
+        extraWaitFeeCents: towEval.breakdown.extraWaitFeeCents,
+        tollsFeeCents: towEval.breakdown.tollsFeeCents,
+        floorAdjustmentCents: towEval.breakdown.floorAdjustmentCents,
+      };
       policyAuditNote = `Deterministic Tow Truck PolicyGuard quote (net R$ ${centsToBrl(netPerKmCents).toFixed(2)}/km)`;
     } else if (effectiveRole.startsWith("logistics.delivery.")) {
       const rp = request.rolePayload ?? {};
@@ -1001,6 +1022,7 @@ export class DriverAgentExecutor implements AgentExecutor {
         guardPassed: true,
         note: policyAuditNote,
       },
+      ...(pricingBreakdown ? { pricingBreakdown } : {}),
     };
 
     this.pruneExpiredQuotesAndReceipts();
@@ -1035,8 +1057,16 @@ export class DriverAgentExecutor implements AgentExecutor {
       return;
     }
 
-    // If busy (or outside own policy) and handoff is allowed, delegate to trusted peers in parallel
-    if (request.allowHandoff && this.opts.policy.handoff.enabled && local.busy) {
+    const isHandoffEligibleFailure =
+      local.busy ||
+      local.code === "DEADHEAD_EXCEEDED" ||
+      local.code === "AVOIDED_ZONE" ||
+      local.code === "OUTSIDE_WORKING_HOURS" ||
+      local.code === "CAPABILITY_MISMATCH";
+
+    // If busy, out-of-area, outside working hours or equipment-mismatched and handoff is allowed,
+    // delegate to trusted peers in parallel.
+    if (request.allowHandoff && this.opts.policy.handoff.enabled && isHandoffEligibleFailure) {
       const handoffRes = await this.opts.handoffCoordinator.delegateToPeers(request);
       if (handoffRes.bestOffer) {
         this.publishOffer(ctx, eventBus, handoffRes.bestOffer, false);
@@ -1047,10 +1077,10 @@ export class DriverAgentExecutor implements AgentExecutor {
         kind: "openride.rejection",
         requestId: request.requestId,
         providerDriverId: this.opts.policy.driverId,
-        code: handoffRes.attemptedPeers.length > 0 ? "HANDOFF_EXHAUSTED" : "SCHEDULE_BUSY_NO_HANDOFF",
+        code: handoffRes.attemptedPeers.length > 0 ? "HANDOFF_EXHAUSTED" : local.code,
         reason:
           handoffRes.attemptedPeers.length > 0
-            ? `Driver busy and no trusted peer accepted handoff (tried: ${handoffRes.attemptedPeers.join(", ")})`
+            ? `${local.reason} Nenhum parceiro de confiança pôde atender (tentados: ${handoffRes.attemptedPeers.join(", ")}).`
             : local.reason,
         attemptedHandoffPeers: handoffRes.attemptedPeers,
         llmTokensUsed: 0,
@@ -1133,7 +1163,14 @@ export class DriverAgentExecutor implements AgentExecutor {
       return;
     }
 
-    if (local.busy && handoff.hopCount < handoff.maxHops && this.opts.policy.handoff.enabled) {
+    const canMultiHopHandoff =
+      local.busy ||
+      local.code === "DEADHEAD_EXCEEDED" ||
+      local.code === "AVOIDED_ZONE" ||
+      local.code === "OUTSIDE_WORKING_HOURS" ||
+      local.code === "CAPABILITY_MISMATCH";
+
+    if (canMultiHopHandoff && handoff.hopCount < handoff.maxHops && this.opts.policy.handoff.enabled) {
       const delegated = await this.opts.handoffCoordinator.delegateToPeers(
         handoff.rideRequest,
         handoff,

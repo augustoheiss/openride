@@ -522,11 +522,13 @@ export async function createByokCardHoldForBooking(
   status: "preauth_pending" | "preauth_held";
 } | { ok: false; reason: string }> {
   const pubBase = ctx.getPublicBaseUrl(input.req).replace(/\/+$/, "");
+  const drvSrv = ctx.drivers.get(input.driverId);
+  const serviceLabel = drvSrv?.policy.jobTitle?.trim() || "Serviço OpenRide";
   const created = await ctx.byokCardGateway.createPreAuthCheckout({
     driverId: input.driverId,
     bookingId: input.bookingId,
     amountCents: input.fareCents,
-    description: `Corrida particular com ${input.driverDisplayName} (${input.bookingId})`,
+    description: `${serviceLabel} com ${input.driverDisplayName} (${input.bookingId})`,
     successUrl: `${pubBase}/book?preauth=ok&booking=${encodeURIComponent(input.bookingId)}`,
     cancelUrl: `${pubBase}/book?preauth=cancelled&booking=${encodeURIComponent(input.bookingId)}`,
     idempotencyKey: input.idempotencyKey,
